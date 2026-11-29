@@ -7,6 +7,7 @@ pub mod commands;
 pub mod config;
 pub mod control;
 pub mod navigation;
+pub mod observation;
 pub mod planner;
 pub mod server;
 pub mod settings;
@@ -22,13 +23,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
     ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent, Flow, Hooks,
-    HostSide, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent,
-    Text,
+    HostSide, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost,
+    ServerTickEvent, Text,
 };
 
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
 static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
+static ACTIVE_SERVER_PLAYER: OnceLock<Mutex<Option<u128>>> = OnceLock::new();
 
 pub fn control_hub() -> Arc<ControlHub> {
     CONTROL_HUB
@@ -40,7 +42,11 @@ fn active_goal() -> &'static Mutex<Option<Position>> {
     ACTIVE_GOAL.get_or_init(|| Mutex::new(None))
 }
 
-/// Takes the most recent in-game request, allowing the planner and future transport adapters to share work.
+fn active_server_player() -> &'static Mutex<Option<u128>> {
+    ACTIVE_SERVER_PLAYER.get_or_init(|| Mutex::new(None))
+}
+
+/// Takes the next queued request, allowing the planner and transport adapters to share work.
 pub fn take_pending_request() -> Option<ControlRequest> {
     control_hub().take()
 }
@@ -69,45 +75,11 @@ impl Hooks for SextantMod {
         ensure_control_server();
     }
 
-    fn player_tick_pre(&self, mut host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
-        let HostSide::Client(client) = &mut host else {
-            return;
-        };
-        if let Some(request) = take_pending_request() {
-            match request.kind {
-                RequestKind::Stop => {
-                    *active_goal().lock().expect("Sextant goal state poisoned") = None;
-                }
-                RequestKind::Go { target } => {
-                    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
-                }
-                RequestKind::Status | RequestKind::Command { .. } => {}
-            }
+    fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
+        match host {
+            HostSide::Client(client) => tick_client_player(client, event),
+            HostSide::Server(server) => tick_server_player(server, event),
         }
-        let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
-            return;
-        };
-        let Some(current) = event.player.entity().position(&**client) else {
-            return;
-        };
-        let delta = navigation::direct_step(current, target);
-        let moved = client
-            .move_local_player_by(delta)
-            .ok()
-            .flatten()
-            .unwrap_or([0.0; 3]);
-        if delta == [0.0; 3] {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-        }
-        let position = Some(Position {
-            x: (current[0] + moved[0]).floor() as i32,
-            y: (current[1] + moved[1]).floor() as i32,
-            z: (current[2] + moved[2]).floor() as i32,
-        });
-        control_hub().update_state(AgentState {
-            position,
-            active: moved != [0.0; 3],
-        });
     }
 
     fn register_client_commands(
@@ -178,6 +150,94 @@ impl Hooks for SextantMod {
             ));
         }
     }
+}
+
+fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    if let Some(request) = take_pending_request() {
+        match request.kind {
+            RequestKind::Stop => {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            }
+            RequestKind::Go { target } => {
+                *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+            }
+            RequestKind::Status | RequestKind::Command { .. } => {}
+        }
+    }
+    let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        return;
+    };
+    let Some(current) = event.player.entity().position(client) else {
+        return;
+    };
+    let delta = navigation::direct_step(current, target);
+    let moved = client
+        .move_local_player_by(delta)
+        .ok()
+        .flatten()
+        .unwrap_or([0.0; 3]);
+    if delta == [0.0; 3] {
+        *active_goal().lock().expect("Sextant goal state poisoned") = None;
+    }
+    update_agent_state(current, moved);
+}
+
+fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
+    let player_id = event.player.uuid();
+    if let Some(request) = take_pending_request() {
+        match request.kind {
+            RequestKind::Stop => {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                *active_server_player()
+                    .lock()
+                    .expect("Sextant player state poisoned") = None;
+            }
+            RequestKind::Go { target } => {
+                *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                *active_server_player()
+                    .lock()
+                    .expect("Sextant player state poisoned") = Some(player_id);
+            }
+            RequestKind::Status | RequestKind::Command { .. } => {}
+        }
+    }
+    if *active_server_player()
+        .lock()
+        .expect("Sextant player state poisoned")
+        != Some(player_id)
+    {
+        return;
+    }
+    let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        return;
+    };
+    let entity = event.player.entity();
+    let Some(current) = entity.position(server) else {
+        return;
+    };
+    let delta = navigation::direct_step(current, target);
+    let moved = entity
+        .move_by(server, delta, MoveCause::SelfMovement)
+        .unwrap_or([0.0; 3]);
+    if delta == [0.0; 3] {
+        *active_goal().lock().expect("Sextant goal state poisoned") = None;
+        *active_server_player()
+            .lock()
+            .expect("Sextant player state poisoned") = None;
+    }
+    update_agent_state(current, moved);
+}
+
+fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
+    let position = Some(Position {
+        x: (current[0] + moved[0]).floor() as i32,
+        y: (current[1] + moved[1]).floor() as i32,
+        z: (current[2] + moved[2]).floor() as i32,
+    });
+    control_hub().update_state(AgentState {
+        position,
+        active: moved != [0.0; 3],
+    });
 }
 
 fn enqueue_server_request(kind: RequestKind) {

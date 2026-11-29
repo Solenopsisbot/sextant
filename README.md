@@ -18,10 +18,10 @@ The implementation is clean-room. It uses public behavior and documentation rath
 
 ## Current slice
 
-The first v2 slice contains the configuration contract, a standalone deterministic grid planner, a native
-Sunrise entrypoint, and client/server `/sextant` command registration. Commands currently enqueue transport-
-neutral requests. World observation, movement execution, and the control transports are delivered incrementally
-on top of this core.
+The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
+loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
+collision-aware goal stepping on both logical sides. Server-side goals are assigned to the player that submits
+the command. Route planning, block interaction tasks, and richer task execution build on this foundation.
 
 ## Control API
 
