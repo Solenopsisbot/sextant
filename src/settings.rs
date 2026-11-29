@@ -1,0 +1,109 @@
+use serde::{Deserialize, Serialize};
+
+/// Navigation settings use Baritone-compatible names so existing profiles can be translated without a
+/// second vocabulary. The values are consumed by the clean-room planner and action executor.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NavigationSettings {
+    #[serde(rename = "allowBreak")]
+    pub allow_break: bool,
+    #[serde(rename = "allowPlace")]
+    pub allow_place: bool,
+    #[serde(rename = "allowSprint")]
+    pub allow_sprint: bool,
+    #[serde(rename = "allowJump")]
+    pub allow_jump: bool,
+    #[serde(rename = "maxFallHeight")]
+    pub max_fall_height: u32,
+    #[serde(rename = "maxSearchNodes")]
+    pub max_search_nodes: usize,
+}
+
+impl Default for NavigationSettings {
+    fn default() -> Self {
+        Self {
+            allow_break: true,
+            allow_place: true,
+            allow_sprint: true,
+            allow_jump: true,
+            max_fall_height: 3,
+            max_search_nodes: 100_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingValue {
+    Bool(bool),
+    Number(f64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingError {
+    Unknown,
+    InvalidValue,
+}
+
+impl NavigationSettings {
+    pub fn get(&self, name: &str) -> Option<SettingValue> {
+        match name {
+            "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
+            "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
+            "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
+            "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
+            "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
+            "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
+        match (name, value) {
+            ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
+            ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
+            ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
+            ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
+            ("maxFallHeight", SettingValue::Number(value)) if value.is_finite() && value >= 0.0 => {
+                self.max_fall_height = value as u32
+            }
+            ("maxSearchNodes", SettingValue::Number(value))
+                if value.is_finite() && value >= 1.0 =>
+            {
+                self.max_search_nodes = value as usize
+            }
+            (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
+            _ => return Err(SettingError::Unknown),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_with_baritone_names() {
+        let mut settings = NavigationSettings::default();
+        settings
+            .set("allowBreak", SettingValue::Bool(false))
+            .unwrap();
+        assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("allowBreak"));
+        assert!(!json.contains("allow_break"));
+    }
+
+    #[test]
+    fn unknown_and_wrong_type_settings_are_rejected() {
+        let mut settings = NavigationSettings::default();
+        assert_eq!(
+            settings.set("unknown", SettingValue::Bool(true)),
+            Err(SettingError::Unknown)
+        );
+        assert_eq!(
+            settings.set("allowBreak", SettingValue::Number(1.0)),
+            Err(SettingError::InvalidValue)
+        );
+    }
+}

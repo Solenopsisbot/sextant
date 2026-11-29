@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::settings::NavigationSettings;
+
 /// Runtime settings shared by the in-game adapter and optional control transports.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -10,7 +12,7 @@ pub struct SextantConfig {
     pub api_key: Option<String>,
     pub http_enabled: bool,
     pub websocket_enabled: bool,
-    pub max_search_nodes: usize,
+    pub navigation: NavigationSettings,
 }
 
 impl Default for SextantConfig {
@@ -22,7 +24,7 @@ impl Default for SextantConfig {
             api_key: None,
             http_enabled: true,
             websocket_enabled: true,
-            max_search_nodes: 100_000,
+            navigation: NavigationSettings::default(),
         }
     }
 }
@@ -57,7 +59,7 @@ impl SextantConfig {
         if self.api_enabled && !self.http_enabled && !self.websocket_enabled {
             return Err(ConfigError::NoTransport);
         }
-        if self.max_search_nodes == 0 {
+        if self.navigation.max_search_nodes == 0 {
             return Err(ConfigError::ZeroSearchBudget);
         }
         Ok(())

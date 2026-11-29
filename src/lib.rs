@@ -8,11 +8,13 @@ pub mod config;
 pub mod control;
 pub mod planner;
 pub mod server;
+pub mod settings;
 
 pub use commands::{CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
+pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::sync::{Arc, OnceLock};
 

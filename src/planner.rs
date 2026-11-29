@@ -4,6 +4,8 @@ use std::collections::{BinaryHeap, HashMap};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::settings::NavigationSettings;
+
 #[derive(Clone, Copy, Debug, Deserialize, Hash, Ord, PartialEq, Eq, PartialOrd, Serialize)]
 pub struct Position {
     pub x: i32,
@@ -72,6 +74,10 @@ pub struct Planner {
 impl Planner {
     pub fn new(max_nodes: usize) -> Self {
         Self { max_nodes }
+    }
+
+    pub fn from_settings(settings: &NavigationSettings) -> Self {
+        Self::new(settings.max_search_nodes)
     }
 
     pub fn plan(&self, grid: &Grid, start: Position, goal: Position) -> Result<Route, PlanError> {
