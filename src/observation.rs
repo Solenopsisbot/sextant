@@ -27,6 +27,42 @@ pub fn observe_walk_grid(
     grid
 }
 
+/// Finds the nearest loaded block whose registry id matches `wanted_id`.
+pub fn find_block(
+    host: &dyn Host,
+    level: LevelRef,
+    center: Position,
+    radius: i32,
+    wanted_id: &str,
+) -> Option<Position> {
+    let mut nearest = None;
+    let mut nearest_distance = i64::MAX;
+    for x in center.x - radius..=center.x + radius {
+        for y in center.y - radius..=center.y + radius {
+            for z in center.z - radius..=center.z + radius {
+                let position = Position { x, y, z };
+                let Some(block) = level.block(host, [x, y, z]) else {
+                    continue;
+                };
+                let Some(id) = block.id(host) else {
+                    continue;
+                };
+                if !block_id_matches(id, wanted_id) {
+                    continue;
+                }
+                let distance = i64::from((x - center.x).abs())
+                    + i64::from((y - center.y).abs())
+                    + i64::from((z - center.z).abs());
+                if distance < nearest_distance {
+                    nearest = Some(position);
+                    nearest_distance = distance;
+                }
+            }
+        }
+    }
+    nearest
+}
+
 fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
     level
         .block(host, [position.x, position.y, position.z])
@@ -48,9 +84,14 @@ fn is_air_id(id: &str) -> bool {
     )
 }
 
+fn block_id_matches(actual: &str, wanted: &str) -> bool {
+    let wanted = wanted.strip_prefix("minecraft:").unwrap_or(wanted);
+    actual.strip_prefix("minecraft:").unwrap_or(actual) == wanted
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_air_id;
+    use super::{block_id_matches, is_air_id};
 
     #[test]
     fn recognizes_only_vanilla_air_blocks_as_empty() {
@@ -59,5 +100,15 @@ mod tests {
         assert!(is_air_id("minecraft:void_air"));
         assert!(!is_air_id("minecraft:water"));
         assert!(!is_air_id("minecraft:stone"));
+    }
+
+    #[test]
+    fn matches_namespaced_and_short_block_ids() {
+        assert!(block_id_matches("minecraft:diamond_ore", "diamond_ore"));
+        assert!(block_id_matches(
+            "minecraft:diamond_ore",
+            "minecraft:diamond_ore"
+        ));
+        assert!(!block_id_matches("minecraft:deepslate", "diamond_ore"));
     }
 }

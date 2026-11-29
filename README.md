@@ -21,8 +21,9 @@ The implementation is clean-room. It uses public behavior and documentation rath
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
-Server-side goals are assigned to the player that submits the command. Block interaction tasks and richer task
-execution build on this foundation.
+The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
+the player to an adjacent position. Server-side goals are assigned to the player that submits the command. Block
+interaction tasks and richer task execution build on this foundation.
 
 ## Control API
 
