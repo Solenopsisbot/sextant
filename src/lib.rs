@@ -11,7 +11,7 @@ pub mod planner;
 pub mod server;
 pub mod settings;
 
-pub use commands::{CommandSpec, command_catalog};
+pub use commands::{CLIENT_USAGES, CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
 pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
@@ -115,13 +115,9 @@ impl Hooks for SextantMod {
         _host: &mut dyn ClientHost,
         event: &mut RegisterClientCommandsEvent<'_>,
     ) {
-        event.commands.extend([
-            Command::new("sextant goto <x:number> <y:number> <z:number>"),
-            Command::new("sextant go <x:number> <y:number> <z:number>"),
-            Command::new("sextant stop"),
-            Command::new("sextant path"),
-            Command::new("sextant help"),
-        ]);
+        event
+            .commands
+            .extend(CLIENT_USAGES.iter().map(|usage| Command::new(usage)));
     }
 
     fn command(&self, _host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
@@ -161,6 +157,26 @@ impl Hooks for SextantMod {
                 },
             ),
         );
+        for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
+            !usage.starts_with("sextant goto")
+                && !usage.starts_with("sextant go ")
+                && *usage != "sextant stop"
+        }) {
+            let action = usage
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("unknown")
+                .to_owned();
+            event.commands.push(Command::new(usage).executes(
+                move |_host, _source, _invocation| {
+                    enqueue_server_request(RequestKind::Command {
+                        name: action.clone(),
+                        args: Vec::new(),
+                    });
+                    Ok(0)
+                },
+            ));
+        }
     }
 }
 
@@ -175,25 +191,25 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     let action = words.next()?;
+    let args: Vec<String> = words.map(str::to_owned).collect();
+    if matches!(action, "goto" | "go") && args.len() != 3 {
+        return None;
+    }
     let kind = match action {
         "goto" | "go" => RequestKind::Go {
             target: Position {
-                x: words.next()?.parse().ok()?,
-                y: words.next()?.parse().ok()?,
-                z: words.next()?.parse().ok()?,
+                x: args.first()?.parse().ok()?,
+                y: args.get(1)?.parse().ok()?,
+                z: args.get(2)?.parse().ok()?,
             },
         },
-        "stop" => RequestKind::Stop,
-        "path" => RequestKind::Status,
-        "help" => RequestKind::Command {
-            name: "help".to_owned(),
-            args: Vec::new(),
+        "stop" if args.is_empty() => RequestKind::Stop,
+        "path" if args.is_empty() => RequestKind::Status,
+        action => RequestKind::Command {
+            name: action.to_owned(),
+            args,
         },
-        _ => return None,
     };
-    if words.next().is_some() {
-        return None;
-    }
     Some(ControlRequest {
         request_id: "client-command".to_owned(),
         kind,
@@ -223,5 +239,18 @@ mod tests {
     fn ignores_commands_owned_by_other_mods() {
         assert!(parse_client_command("/help").is_none());
         assert!(parse_client_command("/sextant goto 1 2").is_none());
+    }
+
+    #[test]
+    fn queues_compatibility_commands_with_their_arguments() {
+        assert_eq!(
+            parse_client_command("sextant mine diamond_ore")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "mine".to_owned(),
+                args: vec!["diamond_ore".to_owned()],
+            }
+        );
     }
 }

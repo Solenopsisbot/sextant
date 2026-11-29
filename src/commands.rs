@@ -119,6 +119,32 @@ const COMMANDS: &[CommandSpec] = &[
     },
 ];
 
+pub const CLIENT_USAGES: &[&str] = &[
+    "sextant goto <x:number> <y:number> <z:number>",
+    "sextant go <x:number> <y:number> <z:number>",
+    "sextant stop",
+    "sextant pause",
+    "sextant resume",
+    "sextant path",
+    "sextant mine <block:word>",
+    "sextant build <blueprint:text>",
+    "sextant explore",
+    "sextant follow <target:word>",
+    "sextant farm <crop:word>",
+    "sextant tunnel",
+    "sextant surface",
+    "sextant axis <direction:word>",
+    "sextant find <block:word>",
+    "sextant portal <x:number> <y:number> <z:number>",
+    "sextant mount",
+    "sextant elytra <action:word>",
+    "sextant craft <item:word>",
+    "sextant waypoint <action:word> <name:word>",
+    "sextant set <setting:word> <value:word>",
+    "sextant get <setting:word>",
+    "sextant help",
+];
+
 pub fn command_catalog() -> &'static [CommandSpec] {
     COMMANDS
 }
