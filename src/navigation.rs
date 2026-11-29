@@ -1,0 +1,189 @@
+use crate::planner::{Grid, PlanError, Planner, Position, Route};
+use crate::settings::NavigationSettings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Position(Position),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavigationState {
+    Idle,
+    Walking { goal: Position, remaining: usize },
+    Complete { goal: Position },
+    Failed(PlanError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavigationStep {
+    Hold,
+    MoveTo(Position),
+    Arrived,
+}
+
+/// Produces one collision-aware movement request toward a block target. The client host applies the actual
+/// collision and movement rules. A later world-observation slice replaces this direct step with the planned
+/// route's next transition.
+pub fn direct_step(current: [f64; 3], target: Position) -> [f64; 3] {
+    let target = [
+        target.x as f64 + 0.5,
+        target.y as f64,
+        target.z as f64 + 0.5,
+    ];
+    let mut delta = [
+        target[0] - current[0],
+        target[1] - current[1],
+        target[2] - current[2],
+    ];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length <= 0.05 {
+        return [0.0; 3];
+    }
+    let scale = (0.3 / length).min(1.0);
+    for component in &mut delta {
+        *component *= scale;
+    }
+    delta
+}
+
+pub struct NavigationEngine {
+    planner: Planner,
+    goal: Option<Goal>,
+    route: Option<Route>,
+    cursor: usize,
+}
+
+impl NavigationEngine {
+    pub fn new(settings: &NavigationSettings) -> Self {
+        Self {
+            planner: Planner::from_settings(settings),
+            goal: None,
+            route: None,
+            cursor: 0,
+        }
+    }
+
+    pub fn set_goal(&mut self, goal: Goal) {
+        self.goal = Some(goal);
+        self.route = None;
+        self.cursor = 0;
+    }
+
+    pub fn stop(&mut self) {
+        self.goal = None;
+        self.route = None;
+        self.cursor = 0;
+    }
+
+    pub fn state(&self) -> NavigationState {
+        match (self.goal, &self.route) {
+            (None, _) => NavigationState::Idle,
+            (Some(Goal::Position(goal)), None) => NavigationState::Walking { goal, remaining: 0 },
+            (Some(Goal::Position(goal)), Some(route)) => NavigationState::Walking {
+                goal,
+                remaining: route.positions.len().saturating_sub(self.cursor + 1),
+            },
+        }
+    }
+
+    pub fn tick(&mut self, grid: &Grid, current: Position) -> (NavigationState, NavigationStep) {
+        let Some(Goal::Position(goal)) = self.goal else {
+            return (NavigationState::Idle, NavigationStep::Hold);
+        };
+        if current == goal {
+            self.goal = None;
+            self.route = None;
+            return (NavigationState::Complete { goal }, NavigationStep::Arrived);
+        }
+
+        if self.route.is_none() {
+            match self.planner.plan(grid, current, goal) {
+                Ok(route) => {
+                    self.cursor = 0;
+                    self.route = Some(route);
+                }
+                Err(error) => {
+                    self.goal = None;
+                    return (NavigationState::Failed(error), NavigationStep::Hold);
+                }
+            }
+        }
+
+        let route = self.route.as_ref().expect("route was just created");
+        let Some(current_index) = route
+            .positions
+            .iter()
+            .position(|position| *position == current)
+        else {
+            self.route = None;
+            return (
+                NavigationState::Walking { goal, remaining: 0 },
+                NavigationStep::Hold,
+            );
+        };
+        self.cursor = current_index;
+        let next = route.positions.get(current_index + 1).copied();
+        match next {
+            Some(next) => (self.state(), NavigationStep::MoveTo(next)),
+            None => {
+                self.route = None;
+                (
+                    NavigationState::Walking { goal, remaining: 0 },
+                    NavigationStep::Hold,
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planner::Tile;
+
+    fn line() -> (Grid, Position, Position) {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let goal = Position { x: 2, y: 0, z: 0 };
+        let mut grid = Grid::new();
+        for x in 0..=2 {
+            grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
+        }
+        (grid, start, goal)
+    }
+
+    #[test]
+    fn advances_one_route_step_per_tick() {
+        let (grid, start, goal) = line();
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        assert_eq!(
+            engine.tick(&grid, start).1,
+            NavigationStep::MoveTo(Position { x: 1, y: 0, z: 0 })
+        );
+        assert_eq!(
+            engine.tick(&grid, Position { x: 1, y: 0, z: 0 }).1,
+            NavigationStep::MoveTo(goal)
+        );
+        assert_eq!(engine.tick(&grid, goal).1, NavigationStep::Arrived);
+        assert_eq!(engine.state(), NavigationState::Idle);
+    }
+
+    #[test]
+    fn stop_discards_a_pending_route() {
+        let (_grid, _start, goal) = line();
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        engine.stop();
+        assert_eq!(engine.state(), NavigationState::Idle);
+    }
+
+    #[test]
+    fn direct_step_is_bounded_and_targets_block_centres() {
+        let delta = direct_step([0.5, 64.0, 0.5], Position { x: 3, y: 64, z: 0 });
+        assert!(delta[0] > 0.0 && delta[0] <= 0.3);
+        assert_eq!(
+            direct_step([3.5, 64.0, 0.5], Position { x: 3, y: 64, z: 0 }),
+            [0.0; 3]
+        );
+    }
+}

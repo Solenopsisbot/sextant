@@ -57,7 +57,7 @@ pub struct Route {
     pub positions: Vec<Position>,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum PlanError {
     #[error("the start or goal is blocked")]
     BlockedEndpoint,

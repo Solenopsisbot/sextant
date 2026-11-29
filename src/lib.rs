@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod config;
 pub mod control;
+pub mod navigation;
 pub mod planner;
 pub mod server;
 pub mod settings;
@@ -13,23 +14,30 @@ pub mod settings;
 pub use commands::{CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
+pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
     ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent, Flow, Hooks,
-    RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent, Text,
+    HostSide, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent,
+    Text,
 };
 
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
+static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
 
 pub fn control_hub() -> Arc<ControlHub> {
     CONTROL_HUB
         .get_or_init(|| Arc::new(ControlHub::default()))
         .clone()
+}
+
+fn active_goal() -> &'static Mutex<Option<Position>> {
+    ACTIVE_GOAL.get_or_init(|| Mutex::new(None))
 }
 
 /// Takes the most recent in-game request, allowing the planner and future transport adapters to share work.
@@ -59,6 +67,47 @@ impl Hooks for SextantMod {
 
     fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
         ensure_control_server();
+    }
+
+    fn player_tick_pre(&self, mut host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
+        let HostSide::Client(client) = &mut host else {
+            return;
+        };
+        if let Some(request) = take_pending_request() {
+            match request.kind {
+                RequestKind::Stop => {
+                    *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                }
+                RequestKind::Go { target } => {
+                    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                }
+                RequestKind::Status | RequestKind::Command { .. } => {}
+            }
+        }
+        let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+            return;
+        };
+        let Some(current) = event.player.entity().position(&**client) else {
+            return;
+        };
+        let delta = navigation::direct_step(current, target);
+        let moved = client
+            .move_local_player_by(delta)
+            .ok()
+            .flatten()
+            .unwrap_or([0.0; 3]);
+        if delta == [0.0; 3] {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+        }
+        let position = Some(Position {
+            x: (current[0] + moved[0]).floor() as i32,
+            y: (current[1] + moved[1]).floor() as i32,
+            z: (current[2] + moved[2]).floor() as i32,
+        });
+        control_hub().update_state(AgentState {
+            position,
+            active: moved != [0.0; 3],
+        });
     }
 
     fn register_client_commands(
