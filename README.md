@@ -22,8 +22,9 @@ The current v2 slice contains the configuration contract, a standalone determini
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
-the player to an adjacent position. Server-side goals are assigned to the player that submits the command. Block
-interaction tasks and richer task execution build on this foundation.
+the player to an adjacent position. The server-side `mine <block>` task uses the same search and route, then calls
+Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
+are scoped to their submitting player.
 
 ## Control API
 

@@ -20,6 +20,8 @@ pub enum RequestKind {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ControlRequest {
     pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<u128>,
     #[serde(flatten)]
     pub kind: RequestKind,
 }
@@ -48,12 +50,22 @@ impl ControlHub {
         request_id: impl Into<String>,
         kind: RequestKind,
     ) -> ControlResponse {
+        self.submit_for_player(request_id, None, kind)
+    }
+
+    pub fn submit_for_player(
+        &self,
+        request_id: impl Into<String>,
+        player: Option<u128>,
+        kind: RequestKind,
+    ) -> ControlResponse {
         let request_id = request_id.into();
         self.queue
             .lock()
             .expect("Sextant control queue poisoned")
             .push_back(ControlRequest {
                 request_id: request_id.clone(),
+                player,
                 kind,
             });
         ControlResponse::Accepted { request_id }
@@ -64,6 +76,14 @@ impl ControlHub {
             .lock()
             .expect("Sextant control queue poisoned")
             .pop_front()
+    }
+
+    pub fn take_for_player(&self, player: u128) -> Option<ControlRequest> {
+        let mut queue = self.queue.lock().expect("Sextant control queue poisoned");
+        let index = queue
+            .iter()
+            .position(|request| request.player.is_none() || request.player == Some(player))?;
+        queue.remove(index)
     }
 
     pub fn update_state(&self, state: AgentState) {
@@ -130,6 +150,7 @@ mod tests {
     fn requests_round_trip_as_json() {
         let request = ControlRequest {
             request_id: "r-1".to_owned(),
+            player: None,
             kind: RequestKind::Go {
                 target: Position {
                     x: 10,
@@ -174,5 +195,15 @@ mod tests {
                 active: true,
             }
         );
+    }
+
+    #[test]
+    fn targeted_requests_wait_for_their_player() {
+        let hub = ControlHub::default();
+        hub.submit_for_player("p1", Some(11), RequestKind::Stop);
+        hub.submit_for_player("any", None, RequestKind::Status);
+        assert_eq!(hub.take_for_player(22).unwrap().request_id, "any");
+        assert!(hub.take_for_player(22).is_none());
+        assert_eq!(hub.take_for_player(11).unwrap().request_id, "p1");
     }
 }

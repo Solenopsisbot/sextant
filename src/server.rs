@@ -398,6 +398,7 @@ mod tests {
         let hub = ControlHub::default();
         let body = serde_json::to_vec(&ControlRequest {
             request_id: "http-1".to_owned(),
+            player: None,
             kind: RequestKind::Stop,
         })
         .unwrap();

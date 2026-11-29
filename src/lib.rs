@@ -45,6 +45,11 @@ enum ActiveTask {
         target: Option<Position>,
         last_scan: Option<Instant>,
     },
+    Mine {
+        block: String,
+        target: Option<Position>,
+        last_scan: Option<Instant>,
+    },
 }
 
 pub fn control_hub() -> Arc<ControlHub> {
@@ -142,12 +147,15 @@ impl Hooks for SextantMod {
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-        event.commands.push(Command::new("sextant stop").executes(
-            |_host, _source, _invocation| {
-                enqueue_server_request(RequestKind::Stop);
+        event.commands.push(
+            Command::new("sextant stop").executes(|_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                enqueue_server_request(player.uuid(), RequestKind::Stop);
                 Ok(0)
-            },
-        ));
+            }),
+        );
         event.commands.push(
             Command::new("sextant goto <target:vec3_uncentered>").executes(
                 |_host, _source, invocation| {
@@ -158,13 +166,19 @@ impl Hooks for SextantMod {
                             Vec::new(),
                         )));
                     };
-                    enqueue_server_request(RequestKind::Go {
-                        target: Position {
-                            x: target[0].floor() as i32,
-                            y: target[1].floor() as i32,
-                            z: target[2].floor() as i32,
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Go {
+                            target: Position {
+                                x: target[0].floor() as i32,
+                                y: target[1].floor() as i32,
+                                z: target[2].floor() as i32,
+                            },
                         },
-                    });
+                    );
                     Ok(0)
                 },
             ),
@@ -179,26 +193,32 @@ impl Hooks for SextantMod {
                 .nth(1)
                 .unwrap_or("unknown")
                 .to_owned();
-            event.commands.push(Command::new(usage).executes(
-                move |_host, _source, _invocation| {
-                    let args = _invocation
+            event.commands.push(
+                Command::new(usage).executes(move |_host, _source, invocation| {
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    let args = invocation
                         .arguments
                         .iter()
                         .filter_map(|argument| command_argument_text(&argument.value))
                         .collect();
-                    enqueue_server_request(RequestKind::Command {
-                        name: action.clone(),
-                        args,
-                    });
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: action.clone(),
+                            args,
+                        },
+                    );
                     Ok(0)
-                },
-            ));
+                }),
+            );
         }
     }
 }
 
 fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
-    if let Some(request) = take_pending_request() {
+    if let Some(request) = take_pending_request_for(event.player.uuid()) {
         match request.kind {
             RequestKind::Stop => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -243,7 +263,7 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
         .ok()
         .flatten()
         .unwrap_or([0.0; 3]);
-    if delta == [0.0; 3] {
+    if at_goal(current, target) {
         *active_goal().lock().expect("Sextant goal state poisoned") = None;
         finish_find_task();
     }
@@ -252,7 +272,7 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
 
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
-    if let Some(request) = take_pending_request() {
+    if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
             RequestKind::Stop => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -283,6 +303,16 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
+    if active_server_player()
+        .lock()
+        .expect("Sextant player state poisoned")
+        .is_none()
+        && is_block_task()
+    {
+        *active_server_player()
+            .lock()
+            .expect("Sextant player state poisoned") = Some(player_id);
+    }
     if *active_paused()
         .lock()
         .expect("Sextant pause state poisoned")
@@ -309,12 +339,19 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
     let moved = entity
         .move_by(server, delta, MoveCause::SelfMovement)
         .unwrap_or([0.0; 3]);
-    if delta == [0.0; 3] {
-        *active_goal().lock().expect("Sextant goal state poisoned") = None;
-        finish_find_task();
-        *active_server_player()
-            .lock()
-            .expect("Sextant player state poisoned") = None;
+    if at_goal(current, target) {
+        let complete = active_mine_target().map_or(true, |block| {
+            event
+                .player
+                .destroy_block(server, [block.x, block.y, block.z], false)
+        });
+        if complete {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            finish_block_task();
+            *active_server_player()
+                .lock()
+                .expect("Sextant player state poisoned") = None;
+        }
     }
     update_agent_state(current, moved);
 }
@@ -344,11 +381,18 @@ fn resolve_find_task(
         z: current[2].floor() as i32,
     };
     let mut task = active_task().lock().expect("Sextant task state poisoned");
-    let Some(ActiveTask::Find {
-        block,
-        target,
-        last_scan,
-    }) = task.as_mut()
+    let Some(
+        ActiveTask::Find {
+            block,
+            target,
+            last_scan,
+        }
+        | ActiveTask::Mine {
+            block,
+            target,
+            last_scan,
+        },
+    ) = task.as_mut()
     else {
         return;
     };
@@ -379,6 +423,15 @@ fn resolve_find_task(
         .set_goal(Goal::Position(goal));
 }
 
+fn finish_block_task() {
+    if matches!(
+        *active_task().lock().expect("Sextant task state poisoned"),
+        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. })
+    ) {
+        *active_task().lock().expect("Sextant task state poisoned") = None;
+    }
+}
+
 fn finish_find_task() {
     if matches!(
         *active_task().lock().expect("Sextant task state poisoned"),
@@ -386,6 +439,27 @@ fn finish_find_task() {
     ) {
         *active_task().lock().expect("Sextant task state poisoned") = None;
     }
+}
+
+fn is_block_task() -> bool {
+    matches!(
+        *active_task().lock().expect("Sextant task state poisoned"),
+        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. })
+    )
+}
+
+fn active_mine_target() -> Option<Position> {
+    match *active_task().lock().expect("Sextant task state poisoned") {
+        Some(ActiveTask::Mine {
+            target: Some(target),
+            ..
+        }) => Some(target),
+        _ => None,
+    }
+}
+
+fn at_goal(current: [f64; 3], target: Position) -> bool {
+    navigation::direct_step(current, target) == [0.0; 3]
 }
 
 fn client_step(
@@ -397,6 +471,9 @@ fn client_step(
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
+    if matches!(engine.state(), NavigationState::Idle) {
+        engine.set_goal(Goal::Position(target));
+    }
     planned_step(host, level, current, target, &mut engine)
 }
 
@@ -409,6 +486,9 @@ fn server_step(
     let mut engine = server_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
+    if matches!(engine.state(), NavigationState::Idle) {
+        engine.set_goal(Goal::Position(target));
+    }
     planned_step(host, level, current, target, &mut engine)
 }
 
@@ -473,6 +553,22 @@ fn apply_command(name: &str, args: &[String]) {
                 .expect("Sextant navigation state poisoned")
                 .stop();
         }
+        "mine" if args.len() == 1 => {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Mine {
+                block: args[0].clone(),
+                target: None,
+                last_scan: None,
+            });
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+        }
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -505,8 +601,16 @@ fn parse_setting_value(value: &str) -> Option<SettingValue> {
     }
 }
 
-fn enqueue_server_request(kind: RequestKind) {
-    control_hub().submit_with_id("server-command", kind);
+fn enqueue_server_request(player: u128, kind: RequestKind) {
+    control_hub().submit_for_player("server-command", Some(player), kind);
+}
+
+fn player_required() -> Box<Text> {
+    Box::new(Text::translate("permissions.requires.player", Vec::new()))
+}
+
+pub fn take_pending_request_for(player: u128) -> Option<ControlRequest> {
+    control_hub().take_for_player(player)
 }
 
 fn command_argument_text(value: &CommandArgumentValue) -> Option<String> {
@@ -548,6 +652,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     };
     Some(ControlRequest {
         request_id: "client-command".to_owned(),
+        player: None,
         kind,
     })
 }
