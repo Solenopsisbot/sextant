@@ -369,4 +369,23 @@ mod tests {
             (200, r#"{"ok":true}"#.to_owned())
         );
     }
+
+    #[test]
+    fn routes_commands_into_the_shared_hub() {
+        let hub = ControlHub::default();
+        let body = serde_json::to_vec(&ControlRequest {
+            request_id: "http-1".to_owned(),
+            kind: RequestKind::Stop,
+        })
+        .unwrap();
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/command".to_owned(),
+            headers: HashMap::new(),
+            body,
+        };
+        let (status, _) = route_http(&request, &hub);
+        assert_eq!(status, 200);
+        assert_eq!(hub.take().unwrap().request_id, "http-1");
+    }
 }
