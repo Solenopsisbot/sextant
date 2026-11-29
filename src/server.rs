@@ -130,6 +130,10 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/health") => (200, r#"{"ok":true}"#.to_owned()),
         ("GET", "/state") => json_response(&hub.state("http-state")),
+        ("GET", "/settings") => json_response(&ControlResponse::Settings {
+            request_id: "http-settings".to_owned(),
+            settings: crate::navigation_settings(),
+        }),
         ("POST", "/command") => match serde_json::from_slice::<ControlRequest>(&request.body) {
             Ok(request) => json_response(&handle_control_request(hub, request)),
             Err(_) => (400, r#"{"error":"invalid_request"}"#.to_owned()),
@@ -139,10 +143,15 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
 }
 
 fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlResponse {
-    if matches!(request.kind, RequestKind::Status) {
-        hub.state(request.request_id)
-    } else {
-        hub.submit_with_id(request.request_id, request.kind)
+    match request.kind {
+        RequestKind::Status => hub.state(request.request_id),
+        RequestKind::Command { ref name, ref args } if name == "get" && args.len() == 1 => {
+            ControlResponse::Settings {
+                request_id: request.request_id,
+                settings: crate::navigation_settings(),
+            }
+        }
+        kind => hub.submit_with_id(request.request_id, kind),
     }
 }
 
@@ -368,6 +377,20 @@ mod tests {
             route_http(&request, &hub),
             (200, r#"{"ok":true}"#.to_owned())
         );
+    }
+
+    #[test]
+    fn exposes_runtime_settings_for_control_clients() {
+        let hub = ControlHub::default();
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/settings".to_owned(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        };
+        let (status, body) = route_http(&request, &hub);
+        assert_eq!(status, 200);
+        assert!(body.contains("allowBreak"));
     }
 
     #[test]

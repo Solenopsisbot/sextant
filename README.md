@@ -36,10 +36,11 @@ SEXTANT_API_PORT=8765 \
 SEXTANT_API_KEY=change-me
 ```
 
-HTTP exposes `GET /health`, `GET /state`, and `POST /command`. WebSocket clients connect to `/ws`. Requests
-use the same JSON shape on both transports. Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API
-key is configured. The API server is started from both the client and authoritative server tick hooks, so it
-works in single-player, integrated-server, and dedicated-server runs.
+HTTP exposes `GET /health`, `GET /state`, `GET /settings`, and `POST /command`. WebSocket clients connect to
+`/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
+Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API key is configured. The API server is started
+from both the client and authoritative server tick hooks, so it works in single-player, integrated-server, and
+dedicated-server runs.
 
 ## Build
 

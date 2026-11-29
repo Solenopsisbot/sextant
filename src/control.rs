@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::planner::Position;
+use crate::settings::NavigationSettings;
 
 /// Transport-neutral commands shared by the HTTP and WebSocket adapters.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -89,6 +90,10 @@ pub enum ControlResponse {
         request_id: String,
         position: Option<Position>,
         active: bool,
+    },
+    Settings {
+        request_id: String,
+        settings: NavigationSettings,
     },
     Rejected {
         request_id: String,
