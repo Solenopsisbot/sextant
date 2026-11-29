@@ -5,9 +5,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22.1"
 sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+sha1 = "0.10.6"
 thiserror = "2.0.17"
 
 [dev-dependencies]

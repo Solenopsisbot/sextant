@@ -28,6 +28,25 @@ impl Default for SextantConfig {
 }
 
 impl SextantConfig {
+    pub fn from_env() -> Self {
+        let mut config = Self::default();
+        config.api_enabled = std::env::var("SEXTANT_API")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        if let Ok(host) = std::env::var("SEXTANT_API_HOST") {
+            config.api_host = host;
+        }
+        if let Some(port) = std::env::var("SEXTANT_API_PORT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+        {
+            config.api_port = port;
+        }
+        config.api_key = std::env::var("SEXTANT_API_KEY")
+            .ok()
+            .filter(|key| !key.is_empty());
+        config
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.api_port == 0 {
             return Err(ConfigError::InvalidPort);
@@ -74,5 +93,12 @@ mod tests {
             ..SextantConfig::default()
         };
         assert_eq!(config.validate(), Err(ConfigError::NoTransport));
+    }
+
+    #[test]
+    fn defaults_are_the_source_for_environment_configuration() {
+        let config = SextantConfig::default();
+        assert_eq!(config.api_host, "127.0.0.1");
+        assert_eq!(config.api_port, 8765);
     }
 }

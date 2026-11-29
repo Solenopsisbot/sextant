@@ -23,6 +23,22 @@ Sunrise entrypoint, and client/server `/sextant` command registration. Commands 
 neutral requests. World observation, movement execution, and the control transports are delivered incrementally
 on top of this core.
 
+## Control API
+
+The optional API is disabled by default. Enable it for an instance with environment settings before launch:
+
+```sh
+SEXTANT_API=1 \
+SEXTANT_API_HOST=127.0.0.1 \
+SEXTANT_API_PORT=8765 \
+SEXTANT_API_KEY=change-me
+```
+
+HTTP exposes `GET /health`, `GET /state`, and `POST /command`. WebSocket clients connect to `/ws`. Requests
+use the same JSON shape on both transports. Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API
+key is configured. The API server is started from both the client and authoritative server tick hooks, so it
+works in single-player, integrated-server, and dedicated-server runs.
+
 ## Build
 
 Run `cargo test` for the standalone core. Native packaging requires the Sunrise launcher and the exact build

@@ -7,31 +7,43 @@ pub mod commands;
 pub mod config;
 pub mod control;
 pub mod planner;
+pub mod server;
 
 pub use commands::{CommandSpec, command_catalog};
 pub use config::SextantConfig;
-pub use control::{ControlRequest, ControlResponse, RequestKind};
+pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use mod_api::{
     ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent, Flow, Hooks,
-    RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, Text,
+    RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent, Text,
 };
 
-static PENDING_REQUEST: OnceLock<Mutex<Option<ControlRequest>>> = OnceLock::new();
+static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
+static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
 
-fn pending_request() -> &'static Mutex<Option<ControlRequest>> {
-    PENDING_REQUEST.get_or_init(|| Mutex::new(None))
+pub fn control_hub() -> Arc<ControlHub> {
+    CONTROL_HUB
+        .get_or_init(|| Arc::new(ControlHub::default()))
+        .clone()
 }
 
 /// Takes the most recent in-game request, allowing the planner and future transport adapters to share work.
 pub fn take_pending_request() -> Option<ControlRequest> {
-    pending_request()
-        .lock()
-        .expect("Sextant request state poisoned")
-        .take()
+    control_hub().take()
+}
+
+fn ensure_control_server() {
+    CONTROL_SERVER.get_or_init(|| {
+        let config = SextantConfig::from_env();
+        if config.api_enabled {
+            server::ControlServer::start(config, control_hub()).ok()
+        } else {
+            None
+        }
+    });
 }
 
 #[derive(Default)]
@@ -39,7 +51,13 @@ struct SextantMod;
 
 #[mod_api::sunrise_mod]
 impl Hooks for SextantMod {
-    fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {}
+    fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
+        ensure_control_server();
+    }
+
+    fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
+        ensure_control_server();
+    }
 
     fn register_client_commands(
         &self,
@@ -57,9 +75,8 @@ impl Hooks for SextantMod {
 
     fn command(&self, _host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
         if let Some(request) = parse_client_command(event.command) {
-            *pending_request()
-                .lock()
-                .expect("Sextant request state poisoned") = Some(request);
+            let hub = control_hub();
+            hub.submit_with_id(request.request_id, request.kind);
             return Flow::Cancel;
         }
         Flow::Continue
@@ -97,12 +114,7 @@ impl Hooks for SextantMod {
 }
 
 fn enqueue_server_request(kind: RequestKind) {
-    *pending_request()
-        .lock()
-        .expect("Sextant request state poisoned") = Some(ControlRequest {
-        request_id: "server-command".to_owned(),
-        kind,
-    });
+    control_hub().submit_with_id("server-command", kind);
 }
 
 fn parse_client_command(command: &str) -> Option<ControlRequest> {
