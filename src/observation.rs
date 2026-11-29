@@ -1,4 +1,4 @@
-use mod_api::{ClientHost, LevelRef};
+use mod_api::{Host, LevelRef};
 
 use crate::planner::{Grid, Position, Tile};
 
@@ -7,7 +7,7 @@ use crate::planner::{Grid, Position, Tile};
 /// A cell is walkable only when its block is known air and the block below it is known non-air. A missing block
 /// query stays blocked, so route planning never treats unloaded terrain as empty space.
 pub fn observe_walk_grid(
-    host: &dyn ClientHost,
+    host: &dyn Host,
     level: LevelRef,
     center: Position,
     horizontal_radius: i32,
@@ -27,14 +27,14 @@ pub fn observe_walk_grid(
     grid
 }
 
-fn is_air(host: &dyn ClientHost, level: LevelRef, position: Position) -> bool {
+fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
     level
         .block(host, [position.x, position.y, position.z])
         .and_then(|block| block.id(host))
         .is_some_and(is_air_id)
 }
 
-fn is_known_solid(host: &dyn ClientHost, level: LevelRef, position: [i32; 3]) -> bool {
+fn is_known_solid(host: &dyn Host, level: LevelRef, position: [i32; 3]) -> bool {
     level
         .block(host, position)
         .and_then(|block| block.id(host))

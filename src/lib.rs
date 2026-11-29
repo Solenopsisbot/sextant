@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
     ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent, Flow, Hooks,
-    HostSide, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost,
+    HostSide, LevelRef, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost,
     ServerTickEvent, Text,
 };
 
@@ -33,6 +33,8 @@ static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
 static ACTIVE_SERVER_PLAYER: OnceLock<Mutex<Option<u128>>> = OnceLock::new();
 static ACTIVE_PAUSED: OnceLock<Mutex<bool>> = OnceLock::new();
 static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new();
+static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
+static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 
 pub fn control_hub() -> Arc<ControlHub> {
     CONTROL_HUB
@@ -59,6 +61,14 @@ pub fn navigation_settings() -> NavigationSettings {
         .lock()
         .expect("Sextant settings poisoned")
         .clone()
+}
+
+fn client_navigation() -> &'static Mutex<NavigationEngine> {
+    CLIENT_NAVIGATION.get_or_init(|| Mutex::new(NavigationEngine::new(&navigation_settings())))
+}
+
+fn server_navigation() -> &'static Mutex<NavigationEngine> {
+    SERVER_NAVIGATION.get_or_init(|| Mutex::new(NavigationEngine::new(&navigation_settings())))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -175,9 +185,17 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
                 *active_paused()
                     .lock()
                     .expect("Sextant pause state poisoned") = false;
+                client_navigation()
+                    .lock()
+                    .expect("Sextant navigation state poisoned")
+                    .stop();
             }
             RequestKind::Go { target } => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                client_navigation()
+                    .lock()
+                    .expect("Sextant navigation state poisoned")
+                    .set_goal(Goal::Position(target));
             }
             RequestKind::Status => {}
             RequestKind::Command { name, args } => apply_command(&name, &args),
@@ -195,7 +213,7 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
     let Some(current) = event.player.entity().position(client) else {
         return;
     };
-    let delta = navigation::direct_step(current, target);
+    let delta = client_step(client, event.player.level(client), current, target);
     let moved = client
         .move_local_player_by(delta)
         .ok()
@@ -216,12 +234,20 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
                 *active_paused()
                     .lock()
                     .expect("Sextant pause state poisoned") = false;
+                server_navigation()
+                    .lock()
+                    .expect("Sextant navigation state poisoned")
+                    .stop();
                 *active_server_player()
                     .lock()
                     .expect("Sextant player state poisoned") = None;
             }
             RequestKind::Go { target } => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                server_navigation()
+                    .lock()
+                    .expect("Sextant navigation state poisoned")
+                    .set_goal(Goal::Position(target));
                 *active_server_player()
                     .lock()
                     .expect("Sextant player state poisoned") = Some(player_id);
@@ -250,7 +276,7 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
     let Some(current) = entity.position(server) else {
         return;
     };
-    let delta = navigation::direct_step(current, target);
+    let delta = server_step(server, event.player.level(server), current, target);
     let moved = entity
         .move_by(server, delta, MoveCause::SelfMovement)
         .unwrap_or([0.0; 3]);
@@ -261,6 +287,63 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
             .expect("Sextant player state poisoned") = None;
     }
     update_agent_state(current, moved);
+}
+
+const LOCAL_PLAN_RADIUS: i32 = 8;
+
+fn client_step(
+    host: &dyn ClientHost,
+    level: Option<LevelRef>,
+    current: [f64; 3],
+    target: Position,
+) -> [f64; 3] {
+    let mut engine = client_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned");
+    planned_step(host, level, current, target, &mut engine)
+}
+
+fn server_step(
+    host: &dyn ServerHost,
+    level: Option<LevelRef>,
+    current: [f64; 3],
+    target: Position,
+) -> [f64; 3] {
+    let mut engine = server_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned");
+    planned_step(host, level, current, target, &mut engine)
+}
+
+fn planned_step(
+    host: &dyn mod_api::Host,
+    level: Option<LevelRef>,
+    current: [f64; 3],
+    target: Position,
+    engine: &mut NavigationEngine,
+) -> [f64; 3] {
+    let current_block = Position {
+        x: current[0].floor() as i32,
+        y: current[1].floor() as i32,
+        z: current[2].floor() as i32,
+    };
+    let near_target = (target.x - current_block.x).abs() <= LOCAL_PLAN_RADIUS
+        && (target.y - current_block.y).abs() <= LOCAL_PLAN_RADIUS
+        && (target.z - current_block.z).abs() <= LOCAL_PLAN_RADIUS;
+    let Some(level) = level.filter(|_| near_target) else {
+        return navigation::direct_step(current, target);
+    };
+    let grid = observation::observe_walk_grid(
+        host,
+        level,
+        current_block,
+        LOCAL_PLAN_RADIUS,
+        LOCAL_PLAN_RADIUS,
+    );
+    match engine.tick(&grid, current_block).1 {
+        NavigationStep::MoveTo(next) => navigation::direct_step(current, next),
+        NavigationStep::Arrived | NavigationStep::Hold => [0.0; 3],
+    }
 }
 
 fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
