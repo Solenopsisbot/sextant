@@ -1,0 +1,78 @@
+use serde::{Deserialize, Serialize};
+
+/// Runtime settings shared by the in-game adapter and optional control transports.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SextantConfig {
+    pub api_enabled: bool,
+    pub api_host: String,
+    pub api_port: u16,
+    pub api_key: Option<String>,
+    pub http_enabled: bool,
+    pub websocket_enabled: bool,
+    pub max_search_nodes: usize,
+}
+
+impl Default for SextantConfig {
+    fn default() -> Self {
+        Self {
+            api_enabled: false,
+            api_host: "127.0.0.1".to_owned(),
+            api_port: 8765,
+            api_key: None,
+            http_enabled: true,
+            websocket_enabled: true,
+            max_search_nodes: 100_000,
+        }
+    }
+}
+
+impl SextantConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.api_port == 0 {
+            return Err(ConfigError::InvalidPort);
+        }
+        if self.api_enabled && self.api_host.trim().is_empty() {
+            return Err(ConfigError::EmptyHost);
+        }
+        if self.api_enabled && !self.http_enabled && !self.websocket_enabled {
+            return Err(ConfigError::NoTransport);
+        }
+        if self.max_search_nodes == 0 {
+            return Err(ConfigError::ZeroSearchBudget);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    InvalidPort,
+    EmptyHost,
+    NoTransport,
+    ZeroSearchBudget,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_keep_the_api_off_and_bind_to_loopback() {
+        let config = SextantConfig::default();
+        assert!(!config.api_enabled);
+        assert_eq!(config.api_host, "127.0.0.1");
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn enabled_api_requires_a_transport() {
+        let config = SextantConfig {
+            api_enabled: true,
+            http_enabled: false,
+            websocket_enabled: false,
+            ..SextantConfig::default()
+        };
+        assert_eq!(config.validate(), Err(ConfigError::NoTransport));
+    }
+}
