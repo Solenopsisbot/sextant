@@ -31,6 +31,8 @@ static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
 static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
 static ACTIVE_SERVER_PLAYER: OnceLock<Mutex<Option<u128>>> = OnceLock::new();
+static ACTIVE_PAUSED: OnceLock<Mutex<bool>> = OnceLock::new();
+static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new();
 
 pub fn control_hub() -> Arc<ControlHub> {
     CONTROL_HUB
@@ -44,6 +46,19 @@ fn active_goal() -> &'static Mutex<Option<Position>> {
 
 fn active_server_player() -> &'static Mutex<Option<u128>> {
     ACTIVE_SERVER_PLAYER.get_or_init(|| Mutex::new(None))
+}
+
+fn active_paused() -> &'static Mutex<bool> {
+    ACTIVE_PAUSED.get_or_init(|| Mutex::new(false))
+}
+
+/// Returns the live Baritone-compatible navigation settings used by future planner and action slices.
+pub fn navigation_settings() -> NavigationSettings {
+    NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(SextantConfig::from_env().navigation.clone()))
+        .lock()
+        .expect("Sextant settings poisoned")
+        .clone()
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -157,12 +172,22 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
         match request.kind {
             RequestKind::Stop => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                *active_paused()
+                    .lock()
+                    .expect("Sextant pause state poisoned") = false;
             }
             RequestKind::Go { target } => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
             }
-            RequestKind::Status | RequestKind::Command { .. } => {}
+            RequestKind::Status => {}
+            RequestKind::Command { name, args } => apply_command(&name, &args),
         }
+    }
+    if *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned")
+    {
+        return;
     }
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         return;
@@ -188,6 +213,9 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         match request.kind {
             RequestKind::Stop => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                *active_paused()
+                    .lock()
+                    .expect("Sextant pause state poisoned") = false;
                 *active_server_player()
                     .lock()
                     .expect("Sextant player state poisoned") = None;
@@ -198,8 +226,15 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
                     .lock()
                     .expect("Sextant player state poisoned") = Some(player_id);
             }
-            RequestKind::Status | RequestKind::Command { .. } => {}
+            RequestKind::Status => {}
+            RequestKind::Command { name, args } => apply_command(&name, &args),
         }
+    }
+    if *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned")
+    {
+        return;
     }
     if *active_server_player()
         .lock()
@@ -238,6 +273,40 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
         position,
         active: moved != [0.0; 3],
     });
+}
+
+fn apply_command(name: &str, args: &[String]) {
+    match name {
+        "pause" if args.is_empty() => {
+            *active_paused()
+                .lock()
+                .expect("Sextant pause state poisoned") = true;
+        }
+        "resume" if args.is_empty() => {
+            *active_paused()
+                .lock()
+                .expect("Sextant pause state poisoned") = false;
+        }
+        "set" if args.len() == 2 => {
+            let Some(value) = parse_setting_value(&args[1]) else {
+                return;
+            };
+            let _ = NAVIGATION_SETTINGS
+                .get_or_init(|| Mutex::new(SextantConfig::from_env().navigation.clone()))
+                .lock()
+                .expect("Sextant settings poisoned")
+                .set(&args[0], value);
+        }
+        _ => {}
+    }
+}
+
+fn parse_setting_value(value: &str) -> Option<SettingValue> {
+    match value {
+        "true" => Some(SettingValue::Bool(true)),
+        "false" => Some(SettingValue::Bool(false)),
+        value => value.parse().ok().map(SettingValue::Number),
+    }
 }
 
 fn enqueue_server_request(kind: RequestKind) {
@@ -312,5 +381,16 @@ mod tests {
                 args: vec!["diamond_ore".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn parses_setting_values_without_accepting_ambiguous_text() {
+        assert_eq!(parse_setting_value("true"), Some(SettingValue::Bool(true)));
+        assert_eq!(
+            parse_setting_value("false"),
+            Some(SettingValue::Bool(false))
+        );
+        assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
+        assert_eq!(parse_setting_value("yes"), None);
     }
 }

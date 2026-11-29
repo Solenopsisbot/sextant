@@ -63,11 +63,17 @@ impl NavigationSettings {
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
-            ("maxFallHeight", SettingValue::Number(value)) if value.is_finite() && value >= 0.0 => {
+            ("maxFallHeight", SettingValue::Number(value))
+                if value.is_finite()
+                    && (0.0..=u32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
                 self.max_fall_height = value as u32
             }
             ("maxSearchNodes", SettingValue::Number(value))
-                if value.is_finite() && value >= 1.0 =>
+                if value.is_finite()
+                    && (1.0..=usize::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
             {
                 self.max_search_nodes = value as usize
             }
@@ -103,6 +109,10 @@ mod tests {
         );
         assert_eq!(
             settings.set("allowBreak", SettingValue::Number(1.0)),
+            Err(SettingError::InvalidValue)
+        );
+        assert_eq!(
+            settings.set("maxSearchNodes", SettingValue::Number(1.5)),
             Err(SettingError::InvalidValue)
         );
     }
