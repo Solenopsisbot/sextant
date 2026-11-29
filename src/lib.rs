@@ -181,9 +181,14 @@ impl Hooks for SextantMod {
                 .to_owned();
             event.commands.push(Command::new(usage).executes(
                 move |_host, _source, _invocation| {
+                    let args = _invocation
+                        .arguments
+                        .iter()
+                        .filter_map(|argument| command_argument_text(&argument.value))
+                        .collect();
                     enqueue_server_request(RequestKind::Command {
                         name: action.clone(),
-                        args: Vec::new(),
+                        args,
                     });
                     Ok(0)
                 },
@@ -504,6 +509,17 @@ fn enqueue_server_request(kind: RequestKind) {
     control_hub().submit_with_id("server-command", kind);
 }
 
+fn command_argument_text(value: &CommandArgumentValue) -> Option<String> {
+    match value {
+        CommandArgumentValue::String(value) => Some(value.clone()),
+        CommandArgumentValue::Integer(value) => Some(value.to_string()),
+        CommandArgumentValue::Long(value) => Some(value.to_string()),
+        CommandArgumentValue::Number(value) => Some(value.to_string()),
+        CommandArgumentValue::Boolean(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
 fn parse_client_command(command: &str) -> Option<ControlRequest> {
     let mut words = command.trim_start_matches('/').split_whitespace();
     let root = words.next()?;
@@ -583,5 +599,21 @@ mod tests {
         );
         assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
         assert_eq!(parse_setting_value("yes"), None);
+    }
+
+    #[test]
+    fn preserves_scalar_server_command_arguments() {
+        assert_eq!(
+            command_argument_text(&CommandArgumentValue::String("diamond_ore".to_owned())),
+            Some("diamond_ore".to_owned())
+        );
+        assert_eq!(
+            command_argument_text(&CommandArgumentValue::Integer(4)),
+            Some("4".to_owned())
+        );
+        assert_eq!(
+            command_argument_text(&CommandArgumentValue::Vec3([1.0, 2.0, 3.0])),
+            None
+        );
     }
 }
