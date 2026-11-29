@@ -18,9 +18,10 @@ The implementation is clean-room. It uses public behavior and documentation rath
 
 ## Current slice
 
-The first v2 slice contains the configuration contract and a standalone deterministic grid planner. Sunrise
-hook wiring, command registration, world observation, movement execution, and the control transports are
-delivered incrementally on top of this core.
+The first v2 slice contains the configuration contract, a standalone deterministic grid planner, a native
+Sunrise entrypoint, and client/server `/sextant` command registration. Commands currently enqueue transport-
+neutral requests. World observation, movement execution, and the control transports are delivered incrementally
+on top of this core.
 
 ## Build
 

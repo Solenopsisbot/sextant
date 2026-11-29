@@ -3,8 +3,9 @@ name = "Sextant"
 version = "2.0.0"
 api = "0.2"
 side = "both"
+capabilities = ["registries"]
 
 [native]
 game = "26.3"
-sunrise = "23d644cab3a877cf70736af7e3766157969d7664"
+sunrise = "3d34bbe63d71bb24c098c1e4021ef866be12fe2d"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

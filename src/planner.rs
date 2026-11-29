@@ -30,7 +30,9 @@ pub struct Grid {
 
 impl Grid {
     pub fn new() -> Self {
-        Self { tiles: HashMap::new() }
+        Self {
+            tiles: HashMap::new(),
+        }
     }
 
     pub fn set(&mut self, position: Position, tile: Tile) {
@@ -80,11 +82,16 @@ impl Planner {
         let mut frontier = BinaryHeap::new();
         let mut came_from = HashMap::new();
         let mut cost = HashMap::from([(start, 0_u32)]);
-        frontier.push(Node { position: start, priority: start.manhattan(goal) });
+        frontier.push(Node {
+            position: start,
+            priority: start.manhattan(goal),
+        });
 
         while let Some(Node { position, .. }) = frontier.pop() {
             if position == goal {
-                return Ok(Route { positions: reconstruct(&came_from, start, goal) });
+                return Ok(Route {
+                    positions: reconstruct(&came_from, start, goal),
+                });
             }
             if cost.len() >= self.max_nodes {
                 return Err(PlanError::SearchBudgetExceeded);
@@ -98,7 +105,10 @@ impl Planner {
                 if next_cost < cost.get(&next).copied().unwrap_or(u32::MAX) {
                     cost.insert(next, next_cost);
                     came_from.insert(next, position);
-                    frontier.push(Node { position: next, priority: next_cost + next.manhattan(goal) });
+                    frontier.push(Node {
+                        position: next,
+                        priority: next_cost + next.manhattan(goal),
+                    });
                 }
             }
         }
@@ -115,7 +125,10 @@ struct Node {
 
 impl Ord for Node {
     fn cmp(&self, other: &Self) -> Ordering {
-        other.priority.cmp(&self.priority).then_with(|| other.position.cmp(&self.position))
+        other
+            .priority
+            .cmp(&self.priority)
+            .then_with(|| other.position.cmp(&self.position))
     }
 }
 
@@ -127,16 +140,38 @@ impl PartialOrd for Node {
 
 fn neighbors(position: Position) -> [Position; 6] {
     [
-        Position { x: position.x + 1, ..position },
-        Position { x: position.x - 1, ..position },
-        Position { y: position.y + 1, ..position },
-        Position { y: position.y - 1, ..position },
-        Position { z: position.z + 1, ..position },
-        Position { z: position.z - 1, ..position },
+        Position {
+            x: position.x + 1,
+            ..position
+        },
+        Position {
+            x: position.x - 1,
+            ..position
+        },
+        Position {
+            y: position.y + 1,
+            ..position
+        },
+        Position {
+            y: position.y - 1,
+            ..position
+        },
+        Position {
+            z: position.z + 1,
+            ..position
+        },
+        Position {
+            z: position.z - 1,
+            ..position
+        },
     ]
 }
 
-fn reconstruct(came_from: &HashMap<Position, Position>, start: Position, goal: Position) -> Vec<Position> {
+fn reconstruct(
+    came_from: &HashMap<Position, Position>,
+    start: Position,
+    goal: Position,
+) -> Vec<Position> {
     let mut path = vec![goal];
     let mut current = goal;
     while current != start {
@@ -165,14 +200,23 @@ mod tests {
     fn finds_a_shortest_route() {
         let (grid, start, goal) = open_line();
         let route = Planner::new(32).plan(&grid, start, goal).unwrap();
-        assert_eq!(route.positions, vec![start, Position { x: 1, y: 0, z: 0 }, goal]);
+        assert_eq!(
+            route.positions,
+            vec![start, Position { x: 1, y: 0, z: 0 }, goal]
+        );
     }
 
     #[test]
     fn refuses_a_blocked_endpoint() {
         let (grid, start, goal) = open_line();
         let blocked = Position { x: 9, y: 0, z: 0 };
-        assert_eq!(Planner::new(32).plan(&grid, start, blocked), Err(PlanError::BlockedEndpoint));
-        assert_eq!(Planner::new(32).plan(&grid, blocked, goal), Err(PlanError::BlockedEndpoint));
+        assert_eq!(
+            Planner::new(32).plan(&grid, start, blocked),
+            Err(PlanError::BlockedEndpoint)
+        );
+        assert_eq!(
+            Planner::new(32).plan(&grid, blocked, goal),
+            Err(PlanError::BlockedEndpoint)
+        );
     }
 }

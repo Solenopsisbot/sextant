@@ -7,28 +7,116 @@ pub struct CommandSpec {
 }
 
 const COMMANDS: &[CommandSpec] = &[
-    CommandSpec { name: "goto", aliases: &["go"], usage: "goto <x> <y> <z>" },
-    CommandSpec { name: "stop", aliases: &["cancel"], usage: "stop" },
-    CommandSpec { name: "pause", aliases: &[], usage: "pause" },
-    CommandSpec { name: "resume", aliases: &[], usage: "resume" },
-    CommandSpec { name: "path", aliases: &[], usage: "path" },
-    CommandSpec { name: "mine", aliases: &[], usage: "mine <block>" },
-    CommandSpec { name: "build", aliases: &[], usage: "build <blueprint>" },
-    CommandSpec { name: "explore", aliases: &[], usage: "explore" },
-    CommandSpec { name: "follow", aliases: &[], usage: "follow <target>" },
-    CommandSpec { name: "farm", aliases: &[], usage: "farm <crop>" },
-    CommandSpec { name: "tunnel", aliases: &[], usage: "tunnel" },
-    CommandSpec { name: "surface", aliases: &[], usage: "surface" },
-    CommandSpec { name: "axis", aliases: &[], usage: "axis <direction>" },
-    CommandSpec { name: "find", aliases: &[], usage: "find <block>" },
-    CommandSpec { name: "portal", aliases: &[], usage: "portal <x> <y> <z>" },
-    CommandSpec { name: "mount", aliases: &[], usage: "mount [entity]" },
-    CommandSpec { name: "elytra", aliases: &[], usage: "elytra <launch|boost>" },
-    CommandSpec { name: "craft", aliases: &[], usage: "craft <item>" },
-    CommandSpec { name: "waypoint", aliases: &[], usage: "waypoint <save|go|delete> <name>" },
-    CommandSpec { name: "set", aliases: &[], usage: "set <setting> <value>" },
-    CommandSpec { name: "get", aliases: &[], usage: "get <setting>" },
-    CommandSpec { name: "help", aliases: &["sextant"], usage: "help" },
+    CommandSpec {
+        name: "goto",
+        aliases: &["go"],
+        usage: "goto <x> <y> <z>",
+    },
+    CommandSpec {
+        name: "stop",
+        aliases: &["cancel"],
+        usage: "stop",
+    },
+    CommandSpec {
+        name: "pause",
+        aliases: &[],
+        usage: "pause",
+    },
+    CommandSpec {
+        name: "resume",
+        aliases: &[],
+        usage: "resume",
+    },
+    CommandSpec {
+        name: "path",
+        aliases: &[],
+        usage: "path",
+    },
+    CommandSpec {
+        name: "mine",
+        aliases: &[],
+        usage: "mine <block>",
+    },
+    CommandSpec {
+        name: "build",
+        aliases: &[],
+        usage: "build <blueprint>",
+    },
+    CommandSpec {
+        name: "explore",
+        aliases: &[],
+        usage: "explore",
+    },
+    CommandSpec {
+        name: "follow",
+        aliases: &[],
+        usage: "follow <target>",
+    },
+    CommandSpec {
+        name: "farm",
+        aliases: &[],
+        usage: "farm <crop>",
+    },
+    CommandSpec {
+        name: "tunnel",
+        aliases: &[],
+        usage: "tunnel",
+    },
+    CommandSpec {
+        name: "surface",
+        aliases: &[],
+        usage: "surface",
+    },
+    CommandSpec {
+        name: "axis",
+        aliases: &[],
+        usage: "axis <direction>",
+    },
+    CommandSpec {
+        name: "find",
+        aliases: &[],
+        usage: "find <block>",
+    },
+    CommandSpec {
+        name: "portal",
+        aliases: &[],
+        usage: "portal <x> <y> <z>",
+    },
+    CommandSpec {
+        name: "mount",
+        aliases: &[],
+        usage: "mount [entity]",
+    },
+    CommandSpec {
+        name: "elytra",
+        aliases: &[],
+        usage: "elytra <launch|boost>",
+    },
+    CommandSpec {
+        name: "craft",
+        aliases: &[],
+        usage: "craft <item>",
+    },
+    CommandSpec {
+        name: "waypoint",
+        aliases: &[],
+        usage: "waypoint <save|go|delete> <name>",
+    },
+    CommandSpec {
+        name: "set",
+        aliases: &[],
+        usage: "set <setting> <value>",
+    },
+    CommandSpec {
+        name: "get",
+        aliases: &[],
+        usage: "get <setting>",
+    },
+    CommandSpec {
+        name: "help",
+        aliases: &["sextant"],
+        usage: "help",
+    },
 ];
 
 pub fn command_catalog() -> &'static [CommandSpec] {
@@ -36,7 +124,9 @@ pub fn command_catalog() -> &'static [CommandSpec] {
 }
 
 pub fn find_command(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|command| command.name == name || command.aliases.contains(&name))
+    COMMANDS
+        .iter()
+        .find(|command| command.name == name || command.aliases.contains(&name))
 }
 
 #[cfg(test)]
@@ -46,7 +136,10 @@ mod tests {
     #[test]
     fn catalog_has_baritone_style_navigation_aliases() {
         assert_eq!(find_command("go").map(|command| command.name), Some("goto"));
-        assert_eq!(find_command("cancel").map(|command| command.name), Some("stop"));
+        assert_eq!(
+            find_command("cancel").map(|command| command.name),
+            Some("stop")
+        );
     }
 
     #[test]
