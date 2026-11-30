@@ -550,7 +550,12 @@ fn finish_block_task() {
 fn finish_navigation_task() {
     let mut task = active_task().lock().expect("Sextant task state poisoned");
     match task.as_mut() {
-        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. } | ActiveTask::Tunnel { .. }) => {
+        Some(
+            ActiveTask::Find { .. }
+            | ActiveTask::Surface { .. }
+            | ActiveTask::Tunnel { .. }
+            | ActiveTask::Build { .. },
+        ) => {
             *task = None;
         }
         Some(ActiveTask::Explore { target }) => *target = None,
