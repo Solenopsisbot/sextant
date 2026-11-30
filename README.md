@@ -28,7 +28,8 @@ the goal and starts walking immediately. `invert` creates an escape target in th
 goal and starts walking toward it.
 Navigation honors the `allowSprint`, `allowJump`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
 `allowLava`, `maxFallHeight`, and `maxSearchNodes`
-settings on both logical sides. Water and lava traversal remain disabled by default. `reload` reapplies the settings
+settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain
+independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine [count] <block>...` and `mine <block>... [count]` forms accept several target ids, uses

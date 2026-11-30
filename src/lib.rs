@@ -42,7 +42,8 @@ static ACTIVE_PATHING: OnceLock<Mutex<bool>> = OnceLock::new();
 static ACTIVE_PAUSED: OnceLock<Mutex<bool>> = OnceLock::new();
 static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new();
 static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
-static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
+type ServerNavigations = HashMap<u128, NavigationEngine>;
+static SERVER_NAVIGATIONS: OnceLock<Mutex<ServerNavigations>> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
 static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
@@ -226,8 +227,29 @@ fn client_navigation() -> &'static Mutex<NavigationEngine> {
     CLIENT_NAVIGATION.get_or_init(|| Mutex::new(NavigationEngine::new(&navigation_settings())))
 }
 
-fn server_navigation() -> &'static Mutex<NavigationEngine> {
-    SERVER_NAVIGATION.get_or_init(|| Mutex::new(NavigationEngine::new(&navigation_settings())))
+fn server_navigations() -> &'static Mutex<ServerNavigations> {
+    SERVER_NAVIGATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_server_navigation<R>(
+    player: u128,
+    operation: impl FnOnce(&mut NavigationEngine) -> R,
+) -> R {
+    let mut navigations = server_navigations()
+        .lock()
+        .expect("Sextant server navigation state poisoned");
+    let navigation = navigations
+        .entry(player)
+        .or_insert_with(|| NavigationEngine::new(&navigation_settings()));
+    operation(navigation)
+}
+
+fn stop_server_navigation(player: u128) {
+    with_server_navigation(player, NavigationEngine::stop);
+}
+
+fn server_navigation_state(player: u128) -> NavigationState {
+    with_server_navigation(player, |navigation| navigation.state())
 }
 
 fn active_task() -> &'static Mutex<Option<ActiveTask>> {
@@ -1091,21 +1113,7 @@ fn apply_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, ar
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
     load_server_player_state(player_id);
-    server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .stop();
-    if *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned")
-    {
-        if let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") {
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .set_goal(Goal::Position(goal));
-        }
-    }
+    sync_server_navigation(player_id);
     tick_server_player_inner(server, event);
     save_server_player_state(player_id);
 }
@@ -1124,6 +1132,24 @@ fn load_server_player_state(player_id: u128) {
     *active_paused()
         .lock()
         .expect("Sextant pause state poisoned") = state.paused;
+}
+
+fn sync_server_navigation(player_id: u128) {
+    let pathing = *active_pathing()
+        .lock()
+        .expect("Sextant pathing state poisoned");
+    let goal = (*active_goal().lock().expect("Sextant goal state poisoned")).map(Goal::Position);
+    with_server_navigation(player_id, |navigation| {
+        if !pathing {
+            navigation.stop();
+        } else if navigation.goal() != goal {
+            if let Some(goal) = goal {
+                navigation.set_goal(goal);
+            } else {
+                navigation.stop();
+            }
+        }
+    });
 }
 
 fn save_server_player_state(player_id: u128) {
@@ -1145,6 +1171,10 @@ fn save_server_player_state(player_id: u128) {
         .expect("Sextant server player states poisoned");
     if state.goal.is_none() && !state.pathing && state.task.is_none() && !state.paused {
         states.remove(&player_id);
+        server_navigations()
+            .lock()
+            .expect("Sextant server navigation state poisoned")
+            .remove(&player_id);
     } else {
         states.insert(player_id, state);
     }
@@ -1163,10 +1193,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 *active_paused()
                     .lock()
                     .expect("Sextant pause state poisoned") = false;
-                server_navigation()
-                    .lock()
-                    .expect("Sextant navigation state poisoned")
-                    .stop();
+                stop_server_navigation(player_id);
             }
             RequestKind::Go { target } => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
@@ -1174,10 +1201,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .lock()
                     .expect("Sextant pathing state poisoned") = true;
                 *active_task().lock().expect("Sextant task state poisoned") = None;
-                server_navigation()
-                    .lock()
-                    .expect("Sextant navigation state poisoned")
-                    .set_goal(Goal::Position(target));
+                with_server_navigation(player_id, |navigation| {
+                    navigation.set_goal(Goal::Position(target));
+                });
             }
             RequestKind::Status => apply_server_status(server, event.player),
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
@@ -1202,7 +1228,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
                 if let Some(position) = event.player.entity().position(server) {
-                    set_goal_only(block_position(position));
+                    set_goal_only_for_scope(block_position(position), Some(player_id));
                 }
             }
             RequestKind::Command { name, args }
@@ -1210,7 +1236,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             {
                 let current = event.player.entity().position(server).map(block_position);
                 if let Some(target) = parse_relative_position(&args, current) {
-                    begin_goal(target);
+                    begin_goal_for_scope(target, Some(player_id));
                 }
             }
             RequestKind::Command { name, args }
@@ -1218,7 +1244,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             {
                 let current = event.player.entity().position(server).map(block_position);
                 if let Some(target) = parse_goal_position(&args, current) {
-                    set_goal_only(target);
+                    set_goal_only_for_scope(target, Some(player_id));
                 }
             }
             RequestKind::Command { name, args } if name == "help" && args.len() <= 1 => {
@@ -1351,7 +1377,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
-    let delta = server_step(server, level, current, target);
+    let delta = server_step(server, level, current, target, player_id);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = entity
         .move_by(server, delta, MoveCause::SelfMovement)
@@ -1758,15 +1784,18 @@ fn resolve_find_task(
         }
     };
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(goal);
-    let engine = if server_side {
-        server_navigation()
+    if server_side {
+        if let Some(player) = scope {
+            with_server_navigation(player, |navigation| {
+                navigation.set_goal(Goal::Position(goal));
+            });
+        }
     } else {
         client_navigation()
-    };
-    engine
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .set_goal(Goal::Position(goal));
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .set_goal(Goal::Position(goal));
+    }
 }
 
 fn finish_block_task() {
@@ -2073,14 +2102,14 @@ fn server_step(
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Position,
+    player: u128,
 ) -> [f64; 3] {
-    let mut engine = server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned");
-    if matches!(engine.state(), NavigationState::Idle) {
-        engine.set_goal(Goal::Position(target));
-    }
-    planned_step(host, level, current, target, &mut engine)
+    with_server_navigation(player, |engine| {
+        if matches!(engine.state(), NavigationState::Idle) {
+            engine.set_goal(Goal::Position(target));
+        }
+        planned_step(host, level, current, target, engine)
+    })
 }
 
 fn planned_step(
@@ -2122,7 +2151,7 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
         z: (current[2] + moved[2]).floor() as i32,
     });
     let remaining = match player {
-        Some(_) => navigation_remaining(server_navigation()),
+        Some(player) => navigation_remaining_state(server_navigation_state(player)),
         None => navigation_remaining(client_navigation()),
     };
     if active_goal()
@@ -2158,11 +2187,15 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
 }
 
 fn navigation_remaining(engine: &Mutex<NavigationEngine>) -> Option<usize> {
-    match engine
+    let state = engine
         .lock()
         .expect("Sextant navigation state poisoned")
-        .state()
-    {
+        .state();
+    navigation_remaining_state(state)
+}
+
+fn navigation_remaining_state(state: NavigationState) -> Option<usize> {
+    match state {
         NavigationState::Walking { remaining, .. } => (remaining > 0).then_some(remaining),
         NavigationState::Idle | NavigationState::Complete { .. } | NavigationState::Failed(_) => {
             None
@@ -2172,7 +2205,7 @@ fn navigation_remaining(engine: &Mutex<NavigationEngine>) -> Option<usize> {
 
 fn route_progress_text(player: Option<u128>) -> Text {
     let remaining = match player {
-        Some(_) => navigation_remaining(server_navigation()),
+        Some(player) => navigation_remaining_state(server_navigation_state(player)),
         None => navigation_remaining(client_navigation()),
     };
     match remaining {
@@ -2185,7 +2218,7 @@ fn route_progress_text(player: Option<u128>) -> Text {
 
 fn process_text(player: Option<u128>) -> Text {
     let remaining = match player {
-        Some(_) => navigation_remaining(server_navigation()),
+        Some(player) => navigation_remaining_state(server_navigation_state(player)),
         None => navigation_remaining(client_navigation()),
     }
     .map_or_else(|| "none".to_owned(), |remaining| remaining.to_string());
@@ -2599,17 +2632,23 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
 
 fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
     if args == ["players"] {
-        begin_task(ActiveTask::FollowPlayers {
-            target: None,
-            allowed: None,
-        });
+        begin_task_for_scope(
+            ActiveTask::FollowPlayers {
+                target: None,
+                allowed: None,
+            },
+            Some(player.uuid()),
+        );
         return;
     }
     if args == ["entities"] {
-        begin_task(ActiveTask::FollowEntities {
-            selectors: Vec::new(),
-            target: None,
-        });
+        begin_task_for_scope(
+            ActiveTask::FollowEntities {
+                selectors: Vec::new(),
+                target: None,
+            },
+            Some(player.uuid()),
+        );
         return;
     }
     if args.len() >= 2 && args[0] == "entity" {
@@ -2619,10 +2658,13 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
             .cloned()
             .collect::<Vec<_>>();
         if !selectors.is_empty() {
-            begin_task(ActiveTask::FollowEntities {
-                selectors,
-                target: None,
-            });
+            begin_task_for_scope(
+                ActiveTask::FollowEntities {
+                    selectors,
+                    target: None,
+                },
+                Some(player.uuid()),
+            );
             return;
         }
     }
@@ -2658,13 +2700,16 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
     wanted.dedup();
     if multiple {
         if !wanted.is_empty() {
-            begin_task(ActiveTask::FollowPlayers {
-                target: None,
-                allowed: Some(wanted),
-            });
+            begin_task_for_scope(
+                ActiveTask::FollowPlayers {
+                    target: None,
+                    allowed: Some(wanted),
+                },
+                Some(player.uuid()),
+            );
         }
     } else if let Some(uuid) = wanted.first().copied() {
-        begin_task(ActiveTask::Follow { player: uuid });
+        begin_task_for_scope(ActiveTask::Follow { player: uuid }, Some(player.uuid()));
     }
 }
 
@@ -2826,14 +2871,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             *active_paused()
                 .lock()
                 .expect("Sextant pause state poisoned") = false;
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
+            stop_navigation_for_scope(scope);
         }
         "goal" if args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset") => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -2841,34 +2879,51 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .lock()
                 .expect("Sextant pathing state poisoned") = false;
             *active_task().lock().expect("Sextant task state poisoned") = None;
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
+            stop_navigation_for_scope(scope);
         }
-        "goto" | "go" | "find" if args.len() == 1 => {
-            begin_task(ActiveTask::Find {
-                block: args[0].clone(),
-                target: None,
-                last_scan: None,
-            });
+        "find" if args.len() == 1 => {
+            begin_task_for_scope(
+                ActiveTask::Find {
+                    block: args[0].clone(),
+                    target: None,
+                    last_scan: None,
+                },
+                scope,
+            );
         }
         "goto" | "go" if args.len() == 1 => {
-            let Some(base) = remembered_position(scope) else {
-                return;
-            };
-            let Some(y) = parse_coordinate(&args[0], base.y) else {
-                return;
-            };
-            begin_goal(Position {
-                x: base.x,
-                y,
-                z: base.z,
-            });
+            if let Some(target) = waypoint_position(scope, &args[0]) {
+                begin_goal_for_scope(target, scope);
+            } else if let Some(base) = remembered_position(scope) {
+                if let Some(y) = parse_coordinate_or_absolute(&args[0], Some(base.y)) {
+                    begin_goal_for_scope(
+                        Position {
+                            x: base.x,
+                            y,
+                            z: base.z,
+                        },
+                        scope,
+                    );
+                } else {
+                    begin_task_for_scope(
+                        ActiveTask::Find {
+                            block: args[0].clone(),
+                            target: None,
+                            last_scan: None,
+                        },
+                        scope,
+                    );
+                }
+            } else {
+                begin_task_for_scope(
+                    ActiveTask::Find {
+                        block: args[0].clone(),
+                        target: None,
+                        last_scan: None,
+                    },
+                    scope,
+                );
+            }
         }
         "goto" | "go" if args.len() == 2 => {
             let Some(base) = remembered_position(scope) else {
@@ -2881,30 +2936,36 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 return;
             };
             let y = base.y;
-            begin_goal(Position { x, y, z });
+            begin_goal_for_scope(Position { x, y, z }, scope);
         }
         "mine" if !args.is_empty() => {
             let Some((block, remaining)) = mine_arguments(args) else {
                 return;
             };
-            begin_task(ActiveTask::Mine {
-                block,
-                target: None,
-                last_scan: None,
-                remaining,
-            });
+            begin_task_for_scope(
+                ActiveTask::Mine {
+                    block,
+                    target: None,
+                    last_scan: None,
+                    remaining,
+                },
+                scope,
+            );
         }
         "sel" if (1..=4).contains(&args.len()) => apply_selection_command(args, scope),
         "cleararea" if args.len() == 1 && args[0] == "selection" => {
             let Some((min, max)) = selection_bounds(scope) else {
                 return;
             };
-            begin_task(ActiveTask::ClearSelection {
-                min,
-                max,
-                target: None,
-                last_scan: None,
-            });
+            begin_task_for_scope(
+                ActiveTask::ClearSelection {
+                    min,
+                    max,
+                    target: None,
+                    last_scan: None,
+                },
+                scope,
+            );
         }
         "blacklist" if (1..=2).contains(&args.len()) => {
             apply_blacklist_command(args, scope);
@@ -2917,11 +2978,14 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             else {
                 return;
             };
-            begin_task(ActiveTask::ClearArea {
-                radius,
-                target: None,
-                last_scan: None,
-            });
+            begin_task_for_scope(
+                ActiveTask::ClearArea {
+                    radius,
+                    target: None,
+                    last_scan: None,
+                },
+                scope,
+            );
         }
         "build" if args.len() == 1 || args.len() == 4 => {
             let blueprint = args[0]
@@ -2948,54 +3012,63 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 })
                 .collect::<Vec<_>>();
             if !placements.is_empty() {
-                begin_task(ActiveTask::Build {
-                    placements,
-                    index: 0,
-                });
+                begin_task_for_scope(
+                    ActiveTask::Build {
+                        placements,
+                        index: 0,
+                    },
+                    scope,
+                );
             }
         }
         "farm" if args.len() <= 2 => {
             let Some((crop, remaining)) = farm_arguments(args) else {
                 return;
             };
-            begin_task(ActiveTask::Farm {
-                crop,
-                target_crop: None,
-                target: None,
-                last_scan: None,
-                remaining,
-            });
+            begin_task_for_scope(
+                ActiveTask::Farm {
+                    crop,
+                    target_crop: None,
+                    target: None,
+                    last_scan: None,
+                    remaining,
+                },
+                scope,
+            );
         }
         "portal" if args.len() == 3 => {
             let Some(target) = parse_position(args) else {
                 return;
             };
-            begin_goal(target);
+            begin_goal_for_scope(target, scope);
         }
         "go" if args.len() == 3 => {
             let Some(target) = parse_position(args) else {
                 return;
             };
-            begin_goal(target);
+            begin_goal_for_scope(target, scope);
         }
         "goal" if args.len() == 1 => {
             let Some(base) = remembered_position(scope) else {
                 return;
             };
-            let Some(y) = parse_coordinate(&args[0], base.y) else {
+            let Some(y) = parse_coordinate_or_absolute(&args[0], Some(base.y)) else {
                 return;
             };
-            set_goal_only(Position {
-                x: base.x,
-                y,
-                z: base.z,
-            });
+            set_goal_only_for_scope(
+                Position {
+                    x: base.x,
+                    y,
+                    z: base.z,
+                },
+                scope,
+            );
         }
         "goal" if args.len() == 3 => {
             let Some(target) = parse_relative_position(args, remembered_position(scope)) else {
                 return;
             };
-            set_goal_only(target);
+            set_goal_only_for_scope(target, scope);
         }
         "goal" if args.len() == 2 => {
             let Some(base) = remembered_position(scope) else {
@@ -3008,40 +3081,49 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 return;
             };
             let y = base.y;
-            set_goal_only(Position { x, y, z });
+            set_goal_only_for_scope(Position { x, y, z }, scope);
         }
-        "path" if args.is_empty() => start_path(),
+        "path" if args.is_empty() => start_path(scope),
         "invert" if args.is_empty() => invert_goal(scope),
         "thisway" | "forward" if args.len() == 1 => {
             let Some(distance) = args[0].parse::<i32>().ok() else {
                 return;
             };
-            begin_task(ActiveTask::ThisWay {
-                distance: distance.max(0),
-                target: None,
-            });
+            begin_task_for_scope(
+                ActiveTask::ThisWay {
+                    distance: distance.max(0),
+                    target: None,
+                },
+                scope,
+            );
         }
         "axis" | "highway" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
                 return;
             };
-            begin_task(ActiveTask::Axis { step });
+            begin_task_for_scope(ActiveTask::Axis { step }, scope);
         }
-        "explore" if args.is_empty() => begin_task(ActiveTask::Explore {
-            origin: None,
-            target: None,
-            step: 0,
-        }),
+        "explore" if args.is_empty() => begin_task_for_scope(
+            ActiveTask::Explore {
+                origin: None,
+                target: None,
+                step: 0,
+            },
+            scope,
+        ),
         "explore" if args.len() == 2 => {
             let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
                 return;
             };
             let y = remembered_position(scope).map_or(0, |position| position.y);
-            begin_task(ActiveTask::Explore {
-                origin: Some(Position { x, y, z }),
-                target: None,
-                step: 0,
-            });
+            begin_task_for_scope(
+                ActiveTask::Explore {
+                    origin: Some(Position { x, y, z }),
+                    target: None,
+                    step: 0,
+                },
+                scope,
+            );
         }
         "explorefilter" if args.len() == 1 || args.len() == 2 => {
             apply_explore_filter(args, scope);
@@ -3050,17 +3132,20 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             let Some(player) = args[0].parse().ok() else {
                 return;
             };
-            begin_task(ActiveTask::Follow { player });
+            begin_task_for_scope(ActiveTask::Follow { player }, scope);
         }
-        "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel {
-            height: 2,
-            width: 1,
-            length: None,
-            origin: None,
-            direction: None,
-            index: 0,
-            target: None,
-        }),
+        "tunnel" if args.is_empty() => begin_task_for_scope(
+            ActiveTask::Tunnel {
+                height: 2,
+                width: 1,
+                length: None,
+                origin: None,
+                direction: None,
+                index: 0,
+                target: None,
+            },
+            scope,
+        ),
         "tunnel" if args.len() == 3 => {
             let (Ok(height), Ok(width), Ok(length)) = (
                 args[0].parse::<u32>(),
@@ -3072,17 +3157,22 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             if height == 0 || width == 0 || length == 0 {
                 return;
             }
-            begin_task(ActiveTask::Tunnel {
-                height,
-                width,
-                length: Some(length),
-                origin: None,
-                direction: None,
-                index: 0,
-                target: None,
-            });
+            begin_task_for_scope(
+                ActiveTask::Tunnel {
+                    height,
+                    width,
+                    length: Some(length),
+                    origin: None,
+                    direction: None,
+                    index: 0,
+                    target: None,
+                },
+                scope,
+            );
         }
-        "surface" | "top" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
+        "surface" | "top" if args.is_empty() => {
+            begin_task_for_scope(ActiveTask::Surface { target: None }, scope)
+        }
         "waypoint" | "waypoints" | "wp" if args.len() == 2 || args.len() == 3 => {
             apply_waypoint_command_args(&args[0], &args[1..], scope)
         }
@@ -3108,25 +3198,11 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         "set" if args.len() == 2 && args[0] == "toggle" => toggle_setting(&args[1]),
         "reload" if args.is_empty() => reload_navigation_settings(),
         "repack" if args.is_empty() => {
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .replan();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .replan();
+            replan_navigation_for_scope(scope);
         }
         "reloadall" if args.is_empty() => {
             reload_navigation_settings();
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .replan();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .replan();
+            replan_navigation_for_scope(scope);
         }
         "saveall" if args.is_empty() => {
             persist_navigation_settings(&navigation_settings());
@@ -3248,7 +3324,7 @@ fn apply_waypoint_command_args(action: &str, names: &[String], scope: Option<u12
             let Some(target) = target else {
                 return;
             };
-            begin_goal(target);
+            begin_goal_for_scope(target, scope);
         }
         _ => {}
     }
@@ -3380,10 +3456,13 @@ fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str) {
     let Some(placements) = selection_build_placements(min, max, mode, block) else {
         return;
     };
-    begin_task(ActiveTask::Build {
-        placements,
-        index: 0,
-    });
+    begin_task_for_scope(
+        ActiveTask::Build {
+            placements,
+            index: 0,
+        },
+        scope,
+    );
 }
 
 fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &str) {
@@ -3393,10 +3472,13 @@ fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &st
     let Some(placements) = selection_shape_placements(min, max, mode, block, axis) else {
         return;
     };
-    begin_task(ActiveTask::Build {
-        placements,
-        index: 0,
-    });
+    begin_task_for_scope(
+        ActiveTask::Build {
+            placements,
+            index: 0,
+        },
+        scope,
+    );
 }
 
 fn selection_build_placements(
@@ -3796,81 +3878,98 @@ fn remembered_position(scope: Option<u128>) -> Option<Position> {
     }
 }
 
+fn stop_navigation_for_scope(scope: Option<u128>) {
+    match scope {
+        Some(player) => stop_server_navigation(player),
+        None => client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .stop(),
+    }
+}
+
+fn replan_navigation_for_scope(scope: Option<u128>) {
+    match scope {
+        Some(player) => with_server_navigation(player, NavigationEngine::replan),
+        None => client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .replan(),
+    }
+}
+
 fn refresh_navigation_settings() {
     let settings = navigation_settings();
     client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned")
         .update_settings(&settings);
-    server_navigation()
+    server_navigations()
         .lock()
-        .expect("Sextant navigation state poisoned")
-        .update_settings(&settings);
+        .expect("Sextant server navigation state poisoned")
+        .values_mut()
+        .for_each(|navigation| navigation.update_settings(&settings));
 }
 
-fn begin_task(task: ActiveTask) {
+fn begin_task_for_scope(task: ActiveTask, scope: Option<u128>) {
     *active_goal().lock().expect("Sextant goal state poisoned") = None;
     *active_pathing()
         .lock()
         .expect("Sextant pathing state poisoned") = true;
     *active_task().lock().expect("Sextant task state poisoned") = Some(task);
-    client_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .stop();
-    server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .stop();
+    stop_navigation_for_scope(scope);
 }
 
 fn begin_goal(target: Position) {
+    begin_goal_for_scope(target, None);
+}
+
+fn begin_goal_for_scope(target: Position, scope: Option<u128>) {
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
     *active_pathing()
         .lock()
         .expect("Sextant pathing state poisoned") = true;
     *active_task().lock().expect("Sextant task state poisoned") = None;
-    client_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .set_goal(Goal::Position(target));
-    server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .set_goal(Goal::Position(target));
+    match scope {
+        Some(player) => with_server_navigation(player, |navigation| {
+            navigation.set_goal(Goal::Position(target));
+        }),
+        None => client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .set_goal(Goal::Position(target)),
+    }
 }
 
 fn set_goal_only(target: Position) {
+    set_goal_only_for_scope(target, None);
+}
+
+fn set_goal_only_for_scope(target: Position, scope: Option<u128>) {
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
     *active_pathing()
         .lock()
         .expect("Sextant pathing state poisoned") = false;
     *active_task().lock().expect("Sextant task state poisoned") = None;
-    client_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .stop();
-    server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .stop();
+    stop_navigation_for_scope(scope);
 }
 
-fn start_path() {
+fn start_path(scope: Option<u128>) {
     *active_pathing()
         .lock()
         .expect("Sextant pathing state poisoned") = true;
     let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         return;
     };
-    client_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .set_goal(Goal::Position(goal));
-    server_navigation()
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .set_goal(Goal::Position(goal));
+    match scope {
+        Some(player) => with_server_navigation(player, |navigation| {
+            navigation.set_goal(Goal::Position(goal));
+        }),
+        None => client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .set_goal(Goal::Position(goal)),
+    }
 }
 
 fn invert_goal(scope: Option<u128>) {
@@ -3887,11 +3986,14 @@ fn invert_goal(scope: Option<u128>) {
     } else {
         (x_direction, z_direction)
     };
-    begin_goal(Position {
-        x: current.x.saturating_add(x_direction.saturating_mul(64)),
-        y: current.y,
-        z: current.z.saturating_add(z_direction.saturating_mul(64)),
-    });
+    begin_goal_for_scope(
+        Position {
+            x: current.x.saturating_add(x_direction.saturating_mul(64)),
+            y: current.y,
+            z: current.z.saturating_add(z_direction.saturating_mul(64)),
+        },
+        scope,
+    );
 }
 
 fn parse_position(args: &[String]) -> Option<Position> {
@@ -4957,6 +5059,29 @@ mod tests {
     }
 
     #[test]
+    fn server_navigation_routes_are_isolated_by_player() {
+        server_navigations().lock().unwrap().clear();
+        let first_goal = Goal::Position(Position { x: 1, y: 64, z: 2 });
+        let second_goal = Goal::Position(Position { x: 8, y: 70, z: -4 });
+        with_server_navigation(11, |navigation| navigation.set_goal(first_goal));
+        with_server_navigation(22, |navigation| navigation.set_goal(second_goal));
+        assert_eq!(
+            with_server_navigation(11, |navigation| navigation.goal()),
+            Some(first_goal)
+        );
+        assert_eq!(
+            with_server_navigation(22, |navigation| navigation.goal()),
+            Some(second_goal)
+        );
+        with_server_navigation(11, NavigationEngine::stop);
+        assert_eq!(
+            with_server_navigation(22, |navigation| navigation.goal()),
+            Some(second_goal)
+        );
+        server_navigations().lock().unwrap().clear();
+    }
+
+    #[test]
     fn waypoint_scopes_are_isolated_by_player() {
         waypoints().lock().unwrap().clear();
         save_waypoint(Some(1), "home", Position { x: 1, y: 2, z: 3 });
@@ -5097,7 +5222,7 @@ mod tests {
     #[test]
     fn goal_waits_for_path_until_path_command_is_received() {
         client_navigation().lock().unwrap().stop();
-        server_navigation().lock().unwrap().stop();
+        server_navigations().lock().unwrap().clear();
         *active_task().lock().unwrap() = None;
         *active_paused().lock().unwrap() = false;
         apply_command(
@@ -5117,8 +5242,56 @@ mod tests {
         apply_command("path", &[], None);
         assert!(*active_pathing().lock().unwrap());
         client_navigation().lock().unwrap().stop();
-        server_navigation().lock().unwrap().stop();
+        server_navigations().lock().unwrap().clear();
         *active_goal().lock().unwrap() = None;
+        *active_pathing().lock().unwrap() = false;
+    }
+
+    #[test]
+    fn single_argument_goto_resolves_height_waypoints_and_blocks() {
+        let scope = Some(0x51CE_u128);
+        control_hub().update_state_for_player(
+            scope.unwrap(),
+            AgentState {
+                position: Some(Position { x: 4, y: 70, z: 9 }),
+                ..AgentState::default()
+            },
+        );
+        apply_command("goto", &["120".to_owned()], scope);
+        assert_eq!(
+            *active_goal().lock().unwrap(),
+            Some(Position { x: 4, y: 120, z: 9 })
+        );
+        assert!(active_task().lock().unwrap().is_none());
+
+        save_waypoint(
+            scope,
+            "home",
+            Position {
+                x: 20,
+                y: 65,
+                z: -3,
+            },
+        );
+        apply_command("goto", &["home".to_owned()], scope);
+        assert_eq!(
+            *active_goal().lock().unwrap(),
+            Some(Position {
+                x: 20,
+                y: 65,
+                z: -3
+            })
+        );
+
+        apply_command("goto", &["diamond_ore".to_owned()], scope);
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Find { ref block, .. }) if block == "diamond_ore"
+        ));
+
+        waypoints().lock().unwrap().remove(&scope);
+        *active_goal().lock().unwrap() = None;
+        *active_task().lock().unwrap() = None;
         *active_pathing().lock().unwrap() = false;
     }
 

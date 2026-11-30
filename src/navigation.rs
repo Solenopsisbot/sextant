@@ -82,6 +82,10 @@ impl NavigationEngine {
         self.cursor = 0;
     }
 
+    pub fn goal(&self) -> Option<Goal> {
+        self.goal
+    }
+
     pub fn replan(&mut self) {
         self.route = None;
         self.cursor = 0;
