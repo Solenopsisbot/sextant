@@ -35,7 +35,6 @@ use mod_api::{
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
 static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
-static ACTIVE_SERVER_PLAYER: OnceLock<Mutex<Option<u128>>> = OnceLock::new();
 static ACTIVE_PAUSED: OnceLock<Mutex<bool>> = OnceLock::new();
 static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new();
 static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
@@ -104,10 +103,6 @@ pub fn control_hub() -> Arc<ControlHub> {
 
 fn active_goal() -> &'static Mutex<Option<Position>> {
     ACTIVE_GOAL.get_or_init(|| Mutex::new(None))
-}
-
-fn active_server_player() -> &'static Mutex<Option<u128>> {
-    ACTIVE_SERVER_PLAYER.get_or_init(|| Mutex::new(None))
 }
 
 fn active_paused() -> &'static Mutex<bool> {
@@ -431,9 +426,6 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
     load_server_player_state(player_id);
-    *active_server_player()
-        .lock()
-        .expect("Sextant player state poisoned") = Some(player_id);
     server_navigation()
         .lock()
         .expect("Sextant navigation state poisoned")
@@ -496,9 +488,6 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .lock()
                     .expect("Sextant navigation state poisoned")
                     .stop();
-                *active_server_player()
-                    .lock()
-                    .expect("Sextant player state poisoned") = None;
             }
             RequestKind::Go { target } => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
@@ -507,9 +496,6 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .lock()
                     .expect("Sextant navigation state poisoned")
                     .set_goal(Goal::Position(target));
-                *active_server_player()
-                    .lock()
-                    .expect("Sextant player state poisoned") = Some(player_id);
             }
             RequestKind::Status => {}
             RequestKind::Command { name, args } if name == "mount" => {
@@ -521,26 +507,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
-    if active_server_player()
-        .lock()
-        .expect("Sextant player state poisoned")
-        .is_none()
-        && is_active_task()
-    {
-        *active_server_player()
-            .lock()
-            .expect("Sextant player state poisoned") = Some(player_id);
-    }
     if *active_paused()
         .lock()
         .expect("Sextant pause state poisoned")
-    {
-        return;
-    }
-    if *active_server_player()
-        .lock()
-        .expect("Sextant player state poisoned")
-        != Some(player_id)
     {
         return;
     }
@@ -590,11 +559,6 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 advance_build_task();
             } else {
                 finish_navigation_task();
-            }
-            if !repeats_after_arrival() {
-                *active_server_player()
-                    .lock()
-                    .expect("Sextant player state poisoned") = None;
             }
         }
     }
@@ -781,35 +745,6 @@ fn finish_navigation_task() {
         Some(ActiveTask::Explore { target }) => *target = None,
         _ => {}
     }
-}
-
-fn is_active_task() -> bool {
-    matches!(
-        *active_task().lock().expect("Sextant task state poisoned"),
-        Some(
-            ActiveTask::Find { .. }
-                | ActiveTask::Mine { .. }
-                | ActiveTask::Farm { .. }
-                | ActiveTask::Axis { .. }
-                | ActiveTask::Explore { .. }
-                | ActiveTask::Follow { .. }
-                | ActiveTask::Tunnel { .. }
-                | ActiveTask::Build { .. }
-                | ActiveTask::Surface { .. }
-        )
-    )
-}
-
-fn repeats_after_arrival() -> bool {
-    matches!(
-        *active_task().lock().expect("Sextant task state poisoned"),
-        Some(
-            ActiveTask::Axis { .. }
-                | ActiveTask::Explore { .. }
-                | ActiveTask::Follow { .. }
-                | ActiveTask::Tunnel { .. },
-        )
-    )
 }
 
 fn active_mine_target() -> Option<Position> {
