@@ -433,6 +433,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
+    release_client_actions(client);
     if *active_paused()
         .lock()
         .expect("Sextant pause state poisoned")
@@ -455,10 +456,160 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         .flatten()
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
-        *active_goal().lock().expect("Sextant goal state poisoned") = None;
-        finish_navigation_task();
+        if let Some((position, wanted)) = active_client_break_target() {
+            if level.is_some_and(|level| {
+                client_target_is_gone(client, level, position, wanted.as_deref())
+            }) {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                finish_block_task();
+            } else {
+                let _ = client_block_action(client, event.player, position, false, None);
+            }
+        } else if let Some(placement) = active_build_target() {
+            let placed = level
+                .and_then(|level| {
+                    let expected = mod_api::prelude::BlockStatesHost::block_state_id(
+                        client,
+                        &placement.block,
+                    )?;
+                    Some(
+                        level.block_state(
+                            client,
+                            [
+                                placement.position.x,
+                                placement.position.y,
+                                placement.position.z,
+                            ],
+                        ) == Some(expected),
+                    )
+                })
+                .unwrap_or(false);
+            if placed {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                advance_build_task();
+            } else {
+                let _ = client_block_action(
+                    client,
+                    event.player,
+                    placement.position,
+                    true,
+                    Some(&placement.block),
+                );
+            }
+        } else {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            finish_navigation_task();
+        }
     }
     update_agent_state(current, moved, None);
+}
+
+fn active_client_break_target() -> Option<(Position, Option<String>)> {
+    match &*active_task().lock().expect("Sextant task state poisoned") {
+        Some(ActiveTask::Mine {
+            block,
+            target: Some(target),
+            ..
+        }) => Some((*target, Some(block.clone()))),
+        Some(ActiveTask::Farm {
+            crop,
+            target: Some(target),
+            ..
+        }) => observation::crop_spec(crop).map(|(block, _, _)| (*target, Some(block.to_owned()))),
+        Some(ActiveTask::Tunnel {
+            target: Some(target),
+        }) => Some((*target, None)),
+        _ => None,
+    }
+}
+
+fn client_target_is_gone(
+    client: &dyn ClientHost,
+    level: LevelRef,
+    position: Position,
+    wanted: Option<&str>,
+) -> bool {
+    let Some(block) = level.block(client, [position.x, position.y, position.z]) else {
+        return false;
+    };
+    let Some(actual) = block.id(client) else {
+        return false;
+    };
+    match wanted {
+        Some(wanted) => {
+            actual.strip_prefix("minecraft:").unwrap_or(actual)
+                != wanted.strip_prefix("minecraft:").unwrap_or(wanted)
+        }
+        None => matches!(
+            actual,
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+        ),
+    }
+}
+
+fn release_client_actions(client: &mut dyn ClientHost) {
+    set_client_key(client, "key.attack", false);
+    set_client_key(client, "key.use", false);
+}
+
+fn set_client_key(client: &mut dyn ClientHost, name: &str, down: bool) {
+    if let Ok(mapping) = client.vanilla_key_mapping(name) {
+        let _ = mapping.set_down(client, down);
+    }
+}
+
+fn client_block_action(
+    client: &mut dyn ClientHost,
+    player: mod_api::PlayerRef,
+    target: Position,
+    use_item: bool,
+    item: Option<&str>,
+) -> bool {
+    if let Some(item) = item {
+        let item = item
+            .split_once('[')
+            .map_or(item, |(name, _)| name)
+            .strip_prefix("minecraft:")
+            .unwrap_or(item);
+        select_client_item(client, player, item);
+    }
+    let Some(current) = player.entity().position(client) else {
+        return false;
+    };
+    let dx = f64::from(target.x) + 0.5 - current[0];
+    let dy = f64::from(target.y) + 0.5 - (current[1] + 1.62);
+    let dz = f64::from(target.z) + 0.5 - current[2];
+    let horizontal = dx.hypot(dz);
+    if !horizontal.is_finite() || !dx.is_finite() || !dy.is_finite() || !dz.is_finite() {
+        return false;
+    }
+    let yaw = (-dx).atan2(dz).to_degrees() as f32;
+    let pitch = (-dy).atan2(horizontal).to_degrees() as f32;
+    if client.set_local_rotation(yaw, pitch).is_err() {
+        return false;
+    }
+    set_client_key(
+        client,
+        if use_item { "key.use" } else { "key.attack" },
+        true,
+    );
+    true
+}
+
+fn select_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, wanted: &str) {
+    let slot = player.with_inventory(client, |inventory: mod_api::InventoryView<'_>| {
+        inventory.iter().find_map(|(slot, stack)| {
+            if slot >= 9 {
+                return None;
+            }
+            let id = stack.item().id(client)?;
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            (id == wanted).then_some(slot as u8)
+        })
+    });
+    if let Some(Some(slot)) = slot {
+        let _ = client.select_hotbar_slot(slot);
+    }
 }
 
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
