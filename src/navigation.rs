@@ -69,6 +69,13 @@ impl NavigationEngine {
         self.cursor = 0;
     }
 
+    /// Applies updated planner settings while preserving the current goal.
+    pub fn update_settings(&mut self, settings: &NavigationSettings) {
+        self.planner = Planner::from_settings(settings);
+        self.route = None;
+        self.cursor = 0;
+    }
+
     pub fn stop(&mut self) {
         self.goal = None;
         self.route = None;
@@ -175,6 +182,20 @@ mod tests {
         engine.set_goal(Goal::Position(goal));
         engine.stop();
         assert_eq!(engine.state(), NavigationState::Idle);
+    }
+
+    #[test]
+    fn settings_update_rebuilds_the_planner_without_dropping_the_goal() {
+        let (grid, start, goal) = line();
+        let mut constrained = NavigationSettings::default();
+        constrained.max_search_nodes = 1;
+        let mut engine = NavigationEngine::new(&constrained);
+        engine.set_goal(Goal::Position(goal));
+        engine.update_settings(&NavigationSettings::default());
+        assert_eq!(
+            engine.tick(&grid, start).1,
+            NavigationStep::MoveTo(Position { x: 1, y: 0, z: 0 })
+        );
     }
 
     #[test]

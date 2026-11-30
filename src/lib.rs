@@ -639,14 +639,29 @@ fn apply_command(name: &str, args: &[String]) {
             let Some(value) = parse_setting_value(&args[1]) else {
                 return;
             };
-            let _ = NAVIGATION_SETTINGS
+            let updated = NAVIGATION_SETTINGS
                 .get_or_init(|| Mutex::new(SextantConfig::from_env().navigation.clone()))
                 .lock()
                 .expect("Sextant settings poisoned")
                 .set(&args[0], value);
+            if updated.is_ok() {
+                refresh_navigation_settings();
+            }
         }
         _ => {}
     }
+}
+
+fn refresh_navigation_settings() {
+    let settings = navigation_settings();
+    client_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .update_settings(&settings);
+    server_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .update_settings(&settings);
 }
 
 fn begin_task(task: ActiveTask) {
