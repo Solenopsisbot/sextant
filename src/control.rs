@@ -37,6 +37,9 @@ pub struct ControlHub {
 pub struct AgentState {
     pub position: Option<Position>,
     pub active: bool,
+    pub goal: Option<Position>,
+    pub task: Option<String>,
+    pub paused: bool,
 }
 
 impl ControlHub {
@@ -121,6 +124,9 @@ impl ControlHub {
             player,
             position: state.position,
             active: state.active,
+            goal: state.goal,
+            task: state.task,
+            paused: state.paused,
         }
     }
 }
@@ -137,6 +143,9 @@ pub enum ControlResponse {
         player: Option<u128>,
         position: Option<Position>,
         active: bool,
+        goal: Option<Position>,
+        task: Option<String>,
+        paused: bool,
     },
     Settings {
         request_id: String,
@@ -213,6 +222,9 @@ mod tests {
         hub.update_state(AgentState {
             position: Some(Position { x: 1, y: 2, z: 3 }),
             active: true,
+            goal: None,
+            task: None,
+            paused: false,
         });
         assert_eq!(
             hub.state("state-1"),
@@ -221,6 +233,9 @@ mod tests {
                 player: None,
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
+                goal: None,
+                task: None,
+                paused: false,
             }
         );
     }
@@ -233,6 +248,9 @@ mod tests {
             AgentState {
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
+                goal: None,
+                task: None,
+                paused: false,
             },
         );
         hub.update_state_for_player(
@@ -240,6 +258,9 @@ mod tests {
             AgentState {
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
+                goal: Some(Position { x: 8, y: 9, z: 10 }),
+                task: Some("follow".to_owned()),
+                paused: true,
             },
         );
         assert_eq!(
@@ -249,6 +270,9 @@ mod tests {
                 player: Some(11),
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
+                goal: None,
+                task: None,
+                paused: false,
             }
         );
         assert_eq!(
@@ -258,6 +282,9 @@ mod tests {
                 player: Some(22),
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
+                goal: Some(Position { x: 8, y: 9, z: 10 }),
+                task: Some("follow".to_owned()),
+                paused: true,
             }
         );
     }

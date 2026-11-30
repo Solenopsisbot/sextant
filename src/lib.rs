@@ -940,11 +940,34 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
     let state = AgentState {
         position,
         active: moved != [0.0; 3],
+        goal: *active_goal().lock().expect("Sextant goal state poisoned"),
+        task: active_task_name(),
+        paused: *active_paused()
+            .lock()
+            .expect("Sextant pause state poisoned"),
     };
     match player {
         Some(player) => control_hub().update_state_for_player(player, state),
         None => control_hub().update_state(state),
     }
+}
+
+fn active_task_name() -> Option<String> {
+    let task = active_task().lock().expect("Sextant task state poisoned");
+    Some(
+        match task.as_ref()? {
+            ActiveTask::Find { .. } => "find",
+            ActiveTask::Mine { .. } => "mine",
+            ActiveTask::Farm { .. } => "farm",
+            ActiveTask::Axis { .. } => "axis",
+            ActiveTask::Explore { .. } => "explore",
+            ActiveTask::Follow { .. } => "follow",
+            ActiveTask::Tunnel { .. } => "tunnel",
+            ActiveTask::Build { .. } => "build",
+            ActiveTask::Surface { .. } => "surface",
+        }
+        .to_owned(),
+    )
 }
 
 fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
