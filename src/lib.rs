@@ -895,7 +895,10 @@ fn apply_command(name: &str, args: &[String]) {
                 .stop();
         }
         "build" if args.len() == 1 => {
-            let Ok(blueprint) = Blueprint::parse(&args[0]) else {
+            let blueprint = args[0]
+                .strip_prefix('@')
+                .map_or_else(|| Blueprint::parse(&args[0]), Blueprint::load);
+            let Ok(blueprint) = blueprint else {
                 return;
             };
             let origin = remembered_position().unwrap_or(Position { x: 0, y: 0, z: 0 });
