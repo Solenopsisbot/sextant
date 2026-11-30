@@ -62,7 +62,8 @@ SEXTANT_API_KEY=change-me
 HTTP exposes `GET /health`, `GET /state`, `GET /settings`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
 Use `/state?player=<uuid-as-decimal>` or include `"player"` in a `status` request to read an individual
-server player's snapshot. An unqualified state request reads the client snapshot.
+server player's snapshot. An unqualified state request reads the client snapshot. State responses include
+position, goal, active movement, pause state, and the current task kind.
 For example, a targeted navigation request is
 
 ```json
