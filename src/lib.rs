@@ -546,6 +546,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     .set_goal(Goal::Position(target));
             }
             RequestKind::Status => apply_client_status(client, event.player),
+            RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
+                let _ = client.chat_line(route_progress_text(None));
+            }
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
@@ -865,6 +868,11 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .set_goal(Goal::Position(target));
             }
             RequestKind::Status => apply_server_status(server, event.player),
+            RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
+                let _ = event
+                    .player
+                    .tell(server, route_progress_text(Some(player_id)));
+            }
             RequestKind::Command { name, args } if name == "mount" => {
                 apply_server_mount(server, event.player, &args);
             }
@@ -1570,6 +1578,19 @@ fn navigation_remaining(engine: &Mutex<NavigationEngine>) -> Option<usize> {
         NavigationState::Idle | NavigationState::Complete { .. } | NavigationState::Failed(_) => {
             None
         }
+    }
+}
+
+fn route_progress_text(player: Option<u128>) -> Text {
+    let remaining = match player {
+        Some(_) => navigation_remaining(server_navigation()),
+        None => navigation_remaining(client_navigation()),
+    };
+    match remaining {
+        Some(remaining) => {
+            Text::translate("sextant.eta", vec![Text::literal(&remaining.to_string())])
+        }
+        None => Text::translate("sextant.eta.none", Vec::new()),
     }
 }
 
@@ -2514,6 +2535,13 @@ mod tests {
         assert_eq!(
             parse_baritone_chat("#path").unwrap().kind,
             RequestKind::Status
+        );
+        assert_eq!(
+            parse_baritone_chat("#eta").unwrap().kind,
+            RequestKind::Command {
+                name: "eta".to_owned(),
+                args: Vec::new(),
+            }
         );
     }
 

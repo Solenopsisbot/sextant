@@ -62,6 +62,8 @@ container protocol, including hotbar swaps and creative cloning where vanilla pe
 `SEXTANT_WAYPOINTS_FILE` to persist waypoint JSON atomically across launches.
 The server-only `portal <dimension> <x> <y> <z>` form uses Sunrise’s dimension transfer path and retains
 the normal travel hooks.
+`eta` reports the number of planned route steps through in-game chat. The same value is available as `remaining` in
+control API state snapshots.
 
 ## Control API
 

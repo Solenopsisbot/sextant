@@ -50,6 +50,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "path",
     },
     CommandSpec {
+        name: "eta",
+        aliases: &[],
+        usage: "eta",
+    },
+    CommandSpec {
         name: "mine",
         aliases: &[],
         usage: "mine <block> [count]",
@@ -196,6 +201,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant pause",
     "sextant resume",
     "sextant path",
+    "sextant eta",
     "sextant mine <block:word> [count:integer]",
     "sextant cleararea <radius:integer>",
     "sextant cleararea selection",
@@ -256,6 +262,10 @@ mod tests {
             Some("goal <x> <y> <z>|clear|reset|get")
         );
         assert!(find_command("thisway").is_some());
+        assert_eq!(
+            find_command("eta").map(|command| command.usage),
+            Some("eta")
+        );
         assert_eq!(
             find_command("wp").map(|command| command.name),
             Some("waypoint")
