@@ -2359,6 +2359,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant pause state poisoned") = false;
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
+        "reset" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
         "reload" if args.is_empty() => reload_navigation_settings(),
         "set" if args.len() == 2 => {
@@ -2377,6 +2378,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 refresh_navigation_settings();
             }
         }
+        name if args.is_empty() => toggle_setting(name),
         _ => {}
     }
 }
@@ -2411,6 +2413,20 @@ fn reset_setting(name: &str) {
         .lock()
         .expect("Sextant settings poisoned")
         .set(name, value)
+        .is_ok();
+    if updated {
+        let settings = navigation_settings();
+        persist_navigation_settings(&settings);
+        refresh_navigation_settings();
+    }
+}
+
+fn toggle_setting(name: &str) {
+    let updated = NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(load_navigation_settings()))
+        .lock()
+        .expect("Sextant settings poisoned")
+        .toggle(name)
         .is_ok();
     if updated {
         let settings = navigation_settings();
@@ -2987,6 +3003,20 @@ mod tests {
             RequestKind::Command {
                 name: "tunnel".to_owned(),
                 args: vec!["3".to_owned(), "2".to_owned(), "10".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#allowBreak").unwrap().kind,
+            RequestKind::Command {
+                name: "allowBreak".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#reset").unwrap().kind,
+            RequestKind::Command {
+                name: "reset".to_owned(),
+                args: Vec::new(),
             }
         );
         assert_eq!(

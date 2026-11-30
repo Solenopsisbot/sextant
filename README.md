@@ -110,7 +110,8 @@ from both the client and authoritative server tick hooks, so it works in single-
 dedicated-server runs.
 
 Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible navigation settings. `set reset` restores
-all defaults, and `set reset <name>` restores one setting.
+all defaults, `reset` is its Baritone alias, and `set reset <name>` restores one setting. Boolean settings can also
+be toggled directly, for example `#allowBreak`.
 
 ## Build
 

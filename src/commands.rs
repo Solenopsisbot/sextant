@@ -180,6 +180,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "set <setting> <value>|reset|reset <name>",
     },
     CommandSpec {
+        name: "reset",
+        aliases: &[],
+        usage: "reset",
+    },
+    CommandSpec {
         name: "get",
         aliases: &[],
         usage: "get <setting>",
@@ -263,6 +268,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant home <name:word>",
     "sextant set <setting:word> <value:word>",
     "sextant set reset",
+    "sextant reset",
     "sextant get <setting:word>",
     "sextant reload",
     "sextant help",
@@ -330,6 +336,10 @@ mod tests {
         assert_eq!(
             find_command("tunnel").map(|command| command.usage),
             Some("tunnel [height width length]")
+        );
+        assert_eq!(
+            find_command("reset").map(|command| command.usage),
+            Some("reset")
         );
         assert_eq!(
             find_command("top").map(|command| command.name),

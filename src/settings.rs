@@ -106,6 +106,14 @@ impl NavigationSettings {
         }
         Ok(())
     }
+
+    pub fn toggle(&mut self, name: &str) -> Result<(), SettingError> {
+        match self.get(name) {
+            Some(SettingValue::Bool(value)) => self.set(name, SettingValue::Bool(!value)),
+            Some(SettingValue::Number(_)) => Err(SettingError::InvalidValue),
+            None => Err(SettingError::Unknown),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +154,12 @@ mod tests {
         );
         assert_eq!(
             settings.set("maxSearchNodes", SettingValue::Number(1.5)),
+            Err(SettingError::InvalidValue)
+        );
+        settings.toggle("allowBreak").unwrap();
+        assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
+        assert_eq!(
+            settings.toggle("maxSearchNodes"),
             Err(SettingError::InvalidValue)
         );
     }
