@@ -304,6 +304,10 @@ impl Hooks for SextantMod {
                     apply_client_modified(host);
                     return Flow::Cancel;
                 }
+                if name == "set" && args.as_slice() == ["list"] {
+                    apply_client_modified(host);
+                    return Flow::Cancel;
+                }
                 if name == "reload" && args.is_empty() {
                     apply_client_reload(host);
                     return Flow::Cancel;
@@ -362,6 +366,10 @@ impl Hooks for SextantMod {
                 return Flow::Cancel;
             }
             if name == "modified" && args.is_empty() {
+                apply_client_modified(host);
+                return Flow::Cancel;
+            }
+            if name == "set" && args.as_slice() == ["list"] {
                 apply_client_modified(host);
                 return Flow::Cancel;
             }
@@ -1064,6 +1072,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 apply_server_setting_get(server, event.player, &args[0]);
             }
             RequestKind::Command { name, args } if name == "modified" && args.is_empty() => {
+                apply_server_modified(server, event.player);
+            }
+            RequestKind::Command { name, args } if name == "set" && args == ["list"] => {
                 apply_server_modified(server, event.player);
             }
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
@@ -2577,6 +2588,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant pause state poisoned") = false;
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
+        "set" if args.len() == 1 && args[0] == "list" => {}
         "reset" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
         "reload" if args.is_empty() => reload_navigation_settings(),
@@ -3284,6 +3296,13 @@ mod tests {
             RequestKind::Command {
                 name: "wp".to_owned(),
                 args: vec!["goal".to_owned(), "home".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#set list").unwrap().kind,
+            RequestKind::Command {
+                name: "set".to_owned(),
+                args: vec!["list".to_owned()],
             }
         );
         assert_eq!(

@@ -115,7 +115,7 @@ Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible naviga
 all defaults, `reset` is its Baritone alias, and `set reset <name>` restores one setting. Boolean settings can also
 be toggled directly, for example `#allowBreak`. `chatControl` enables unprefixed chat commands, and
 `prefixControl` controls the `#` form. Their defaults are `false` and `true`.
-`modified` lists settings that differ from their defaults.
+`modified` and `set list` list settings that differ from their defaults.
 
 ## Build
 
