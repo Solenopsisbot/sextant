@@ -168,6 +168,10 @@ mod tests {
             NavigationStep::MoveTo(Position { x: 1, y: 0, z: 0 })
         );
         assert_eq!(
+            engine.state(),
+            NavigationState::Walking { goal, remaining: 2 }
+        );
+        assert_eq!(
             engine.tick(&grid, Position { x: 1, y: 0, z: 0 }).1,
             NavigationStep::MoveTo(goal)
         );

@@ -38,6 +38,7 @@ pub struct AgentState {
     pub position: Option<Position>,
     pub active: bool,
     pub goal: Option<Position>,
+    pub remaining: Option<usize>,
     pub task: Option<String>,
     pub paused: bool,
 }
@@ -125,6 +126,7 @@ impl ControlHub {
             position: state.position,
             active: state.active,
             goal: state.goal,
+            remaining: state.remaining,
             task: state.task,
             paused: state.paused,
         }
@@ -144,6 +146,7 @@ pub enum ControlResponse {
         position: Option<Position>,
         active: bool,
         goal: Option<Position>,
+        remaining: Option<usize>,
         task: Option<String>,
         paused: bool,
     },
@@ -223,6 +226,7 @@ mod tests {
             position: Some(Position { x: 1, y: 2, z: 3 }),
             active: true,
             goal: None,
+            remaining: None,
             task: None,
             paused: false,
         });
@@ -234,6 +238,7 @@ mod tests {
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
                 goal: None,
+                remaining: None,
                 task: None,
                 paused: false,
             }
@@ -249,6 +254,7 @@ mod tests {
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
                 goal: None,
+                remaining: None,
                 task: None,
                 paused: false,
             },
@@ -259,6 +265,7 @@ mod tests {
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
                 goal: Some(Position { x: 8, y: 9, z: 10 }),
+                remaining: Some(4),
                 task: Some("follow".to_owned()),
                 paused: true,
             },
@@ -271,6 +278,7 @@ mod tests {
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
                 goal: None,
+                remaining: None,
                 task: None,
                 paused: false,
             }
@@ -283,6 +291,7 @@ mod tests {
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
                 goal: Some(Position { x: 8, y: 9, z: 10 }),
+                remaining: Some(4),
                 task: Some("follow".to_owned()),
                 paused: true,
             }

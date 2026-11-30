@@ -460,6 +460,7 @@ mod tests {
                 position: Some(crate::planner::Position { x: 4, y: 5, z: 6 }),
                 active: true,
                 goal: None,
+                remaining: None,
                 task: None,
                 paused: false,
             },

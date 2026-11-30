@@ -1540,10 +1540,15 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
         y: (current[1] + moved[1]).floor() as i32,
         z: (current[2] + moved[2]).floor() as i32,
     });
+    let remaining = match player {
+        Some(_) => navigation_remaining(server_navigation()),
+        None => navigation_remaining(client_navigation()),
+    };
     let state = AgentState {
         position,
         active: moved != [0.0; 3],
         goal: *active_goal().lock().expect("Sextant goal state poisoned"),
+        remaining,
         task: active_task_name(),
         paused: *active_paused()
             .lock()
@@ -1552,6 +1557,19 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
     match player {
         Some(player) => control_hub().update_state_for_player(player, state),
         None => control_hub().update_state(state),
+    }
+}
+
+fn navigation_remaining(engine: &Mutex<NavigationEngine>) -> Option<usize> {
+    match engine
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .state()
+    {
+        NavigationState::Walking { remaining, .. } => (remaining > 0).then_some(remaining),
+        NavigationState::Idle | NavigationState::Complete { .. } | NavigationState::Failed(_) => {
+            None
+        }
     }
 }
 
