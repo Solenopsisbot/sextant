@@ -1638,6 +1638,7 @@ fn resolve_find_task(
             else {
                 return;
             };
+            let target = follow_offset_position(target);
             if within_follow_radius(current, target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
@@ -1684,6 +1685,7 @@ fn resolve_find_task(
                 *target = None;
                 return;
             };
+            let target = follow_offset_position(target);
             if within_follow_radius(current, target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
@@ -1737,6 +1739,7 @@ fn resolve_find_task(
                 *target = None;
                 return;
             };
+            let target = follow_offset_position(target);
             if within_follow_radius(current, target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
@@ -2128,7 +2131,7 @@ fn advance_build_task() {
 }
 
 fn follow_target_position(host: &dyn mod_api::Host, task: &ActiveTask) -> Option<[f64; 3]> {
-    match task {
+    let target = match task {
         ActiveTask::Follow { player } => host
             .player(*player)
             .and_then(|player| player.entity().position(host)),
@@ -2139,7 +2142,26 @@ fn follow_target_position(host: &dyn mod_api::Host, task: &ActiveTask) -> Option
             target.as_ref().and_then(|target| target.position(host))
         }
         _ => None,
-    }
+    }?;
+    Some(follow_offset_position(target))
+}
+
+fn follow_offset_position(target: [f64; 3]) -> [f64; 3] {
+    let settings = navigation_settings();
+    offset_position(
+        target,
+        settings.follow_offset_distance,
+        settings.follow_offset_direction,
+    )
+}
+
+fn offset_position(target: [f64; 3], distance: f64, direction: f32) -> [f64; 3] {
+    let angle = f64::from(direction).to_radians();
+    [
+        target[0] + angle.sin() * distance,
+        target[1],
+        target[2] + angle.cos() * distance,
+    ]
 }
 
 fn at_goal(current: [f64; 3], target: Position) -> bool {
@@ -4988,6 +5010,14 @@ mod tests {
         assert!(within_follow_radius([13.0, -200.0, -4.0], target, 3));
         assert!(!within_follow_radius([14.0, 90.0, -4.0], target, 3));
         assert!(within_follow_radius([12.0, 12.0, -2.0], target, 3));
+    }
+
+    #[test]
+    fn follow_offset_uses_degrees_and_preserves_height() {
+        let offset = offset_position([10.0, 90.0, -4.0], 4.0, 90.0);
+        assert!((offset[0] - 14.0).abs() < 1e-9);
+        assert_eq!(offset[1], 90.0);
+        assert!((offset[2] + 4.0).abs() < 1e-9);
     }
 
     #[test]

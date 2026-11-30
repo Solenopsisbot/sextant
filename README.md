@@ -27,7 +27,7 @@ position and also waits for `path`. `goal x z` and `goto x z` retain the current
 the goal and starts walking immediately. `invert` creates an escape target in the opposite direction from the current
 goal and starts walking toward it.
 Navigation honors the `allowSprint`, `allowJump`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
-`allowLava`, `maxFallHeight`, `maxSearchNodes`, and `followRadius`
+`allowLava`, `maxFallHeight`, `maxSearchNodes`, `followRadius`, `followOffsetDistance`, and `followOffsetDirection`
 settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain
 independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
@@ -53,7 +53,9 @@ and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints persist ato
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
 case-insensitive name and refreshes its target each tick. The explicit `follow player <name> [name ...]` and
 `follow players` forms are also accepted, with the latter tracking the nearest other player. Following stops within
-the configured horizontal `followRadius` (default `3`), matching Baritone's nearby-follow behavior. `follow entity <type ...>`
+the configured horizontal `followRadius` (default `3`), matching Baritone's nearby-follow behavior. The optional
+`followOffsetDistance` and degree-valued `followOffsetDirection` settings keep a follow target at a deterministic
+horizontal offset. `follow entity <type ...>`
 can track the nearest entity matching any of several registry types.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
 selection through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,

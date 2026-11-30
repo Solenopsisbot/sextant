@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Navigation settings use Baritone-compatible names so existing profiles can be translated without a
 /// second vocabulary. The values are consumed by the clean-room planner and action executor.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct NavigationSettings {
     #[serde(rename = "chatControl")]
@@ -33,6 +33,10 @@ pub struct NavigationSettings {
     pub max_search_nodes: usize,
     #[serde(rename = "followRadius")]
     pub follow_radius: u32,
+    #[serde(rename = "followOffsetDistance")]
+    pub follow_offset_distance: f64,
+    #[serde(rename = "followOffsetDirection")]
+    pub follow_offset_direction: f32,
 }
 
 impl Default for NavigationSettings {
@@ -52,6 +56,8 @@ impl Default for NavigationSettings {
             max_fall_height: 3,
             max_search_nodes: 100_000,
             follow_radius: 3,
+            follow_offset_distance: 0.0,
+            follow_offset_direction: 0.0,
         }
     }
 }
@@ -98,6 +104,10 @@ impl NavigationSettings {
             "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
+            "followOffsetDistance" => Some(SettingValue::Number(self.follow_offset_distance)),
+            "followOffsetDirection" => {
+                Some(SettingValue::Number(self.follow_offset_direction as f64))
+            }
             _ => None,
         }
     }
@@ -141,6 +151,16 @@ impl NavigationSettings {
             {
                 self.follow_radius = value as u32
             }
+            ("followOffsetDistance", SettingValue::Number(value))
+                if value.is_finite() && value >= 0.0 =>
+            {
+                self.follow_offset_distance = value
+            }
+            ("followOffsetDirection", SettingValue::Number(value))
+                if value.is_finite() && (f32::MIN as f64..=f32::MAX as f64).contains(&value) =>
+            {
+                self.follow_offset_direction = value as f32
+            }
             (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
             _ => return Err(SettingError::Unknown),
         }
@@ -171,6 +191,8 @@ const SETTING_NAMES: &[&str] = &[
     "maxFallHeight",
     "maxSearchNodes",
     "followRadius",
+    "followOffsetDistance",
+    "followOffsetDirection",
 ];
 
 fn canonical_name(name: &str) -> Option<&'static str> {
@@ -196,6 +218,10 @@ mod tests {
         assert_eq!(
             settings.get("followRadius"),
             Some(SettingValue::Number(3.0))
+        );
+        assert_eq!(
+            settings.get("followOffsetDistance"),
+            Some(SettingValue::Number(0.0))
         );
         assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
         assert_eq!(
@@ -245,6 +271,16 @@ mod tests {
             Some(SettingValue::Number(5.0))
         );
         assert!(settings.modified_names().contains(&"followRadius"));
+        settings
+            .set("followOffsetDistance", SettingValue::Number(4.5))
+            .unwrap();
+        settings
+            .set("followOffsetDirection", SettingValue::Number(90.0))
+            .unwrap();
+        assert_eq!(
+            settings.get("followOffsetDirection"),
+            Some(SettingValue::Number(90.0))
+        );
         settings
             .set("ALLOWBREAK", SettingValue::Bool(true))
             .unwrap();

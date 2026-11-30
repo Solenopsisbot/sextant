@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::NavigationSettings;
 
 /// Runtime settings shared by the in-game adapter and optional control transports.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct SextantConfig {
     pub api_enabled: bool,
