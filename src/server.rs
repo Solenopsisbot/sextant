@@ -143,15 +143,17 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
 }
 
 fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlResponse {
+    let player = request.player;
+    let request_id = request.request_id;
     match request.kind {
-        RequestKind::Status => hub.state(request.request_id),
+        RequestKind::Status => hub.state(request_id),
         RequestKind::Command { ref name, ref args } if name == "get" && args.len() == 1 => {
             ControlResponse::Settings {
-                request_id: request.request_id,
+                request_id,
                 settings: crate::navigation_settings(),
             }
         }
-        kind => hub.submit_with_id(request.request_id, kind),
+        kind => hub.submit_for_player(request_id, player, kind),
     }
 }
 
@@ -398,7 +400,7 @@ mod tests {
         let hub = ControlHub::default();
         let body = serde_json::to_vec(&ControlRequest {
             request_id: "http-1".to_owned(),
-            player: None,
+            player: Some(42),
             kind: RequestKind::Stop,
         })
         .unwrap();
@@ -410,6 +412,8 @@ mod tests {
         };
         let (status, _) = route_http(&request, &hub);
         assert_eq!(status, 200);
-        assert_eq!(hub.take().unwrap().request_id, "http-1");
+        let queued = hub.take_for_player(42).unwrap();
+        assert_eq!(queued.request_id, "http-1");
+        assert_eq!(queued.player, Some(42));
     }
 }
