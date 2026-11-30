@@ -38,10 +38,14 @@ for the current process. `follow <uuid>` tracks an online player by UUID and ref
 and places its validated blocks in deterministic support-first order on the server.
 Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
 `farm <crop>` finds a mature supported vanilla crop, harvests it through the player destroy path, collects the
-drop into inventory, and replants it from a matching seed or crop item when available.
+drop into inventory, and replants it from a matching seed or crop item when available. `craft <item>` uses
+Sunrise's vanilla recipe transfer path in the open crafting screen, with an optional `all` argument for the
+shift-style maximum transfer.
 `portal <x> <y> <z>` navigates to portal coordinates, `mount <entity-id>` uses the server ride path, bare
 `mount` dismounts, and client `elytra launch` starts fall flying through Sunrise’s player API. Set
 `SEXTANT_WAYPOINTS_FILE` to persist waypoint JSON atomically across launches.
+The server-only `portal <dimension> <x> <y> <z>` form uses Sunrise’s dimension transfer path and retains
+the normal travel hooks.
 
 ## Control API
 
@@ -56,6 +60,12 @@ SEXTANT_API_KEY=change-me
 
 HTTP exposes `GET /health`, `GET /state`, `GET /settings`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
+For example, a targeted navigation request is
+
+```json
+{"request_id":"r1","player":123,"type":"go","target":{"x":10,"y":64,"z":-4}}
+```
+
 Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API key is configured. The API server is started
 from both the client and authoritative server tick hooks, so it works in single-player, integrated-server, and
 dedicated-server runs.

@@ -139,7 +139,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant mount",
     "sextant mount <entity:word>",
     "sextant elytra <action:word>",
-    "sextant craft <item:word>",
+    "sextant craft <item:word> [all:word]",
     "sextant waypoint <action:word> <name:word>",
     "sextant set <setting:word> <value:word>",
     "sextant get <setting:word>",

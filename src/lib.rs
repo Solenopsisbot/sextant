@@ -176,8 +176,14 @@ impl Hooks for SextantMod {
             .extend(CLIENT_USAGES.iter().map(|usage| Command::new(usage)));
     }
 
-    fn command(&self, _host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
+    fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
         if let Some(request) = parse_client_command(event.command) {
+            if let RequestKind::Command { name, args } = &request.kind {
+                if name == "craft" {
+                    apply_client_craft(host, args);
+                    return Flow::Cancel;
+                }
+            }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
             return Flow::Cancel;
@@ -221,6 +227,53 @@ impl Hooks for SextantMod {
                     Ok(0)
                 },
             ),
+        );
+        event.commands.push(
+            Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>")
+                .executes(|_host, _source, invocation| {
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    let Some(CommandArgumentValue::String(dimension)) =
+                        invocation.argument("dimension")
+                    else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: "portal".to_owned(),
+                            args: vec![
+                                dimension.clone(),
+                                x.to_string(),
+                                y.to_string(),
+                                z.to_string(),
+                            ],
+                        },
+                    );
+                    Ok(0)
+                }),
         );
         for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
             !usage.starts_with("sextant goto")
@@ -345,6 +398,9 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
             RequestKind::Status => {}
             RequestKind::Command { name, args } if name == "mount" => {
                 apply_server_mount(server, event.player, &args);
+            }
+            RequestKind::Command { name, args } if name == "portal" && args.len() == 4 => {
+                apply_server_portal(server, event.player, &args);
             }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
@@ -845,6 +901,21 @@ fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, 
     }
 }
 
+fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
+    let Some(item) = args.first() else {
+        return;
+    };
+    let item = if item.contains(':') {
+        item.clone()
+    } else {
+        format!("minecraft:{item}")
+    };
+    let all = args
+        .get(1)
+        .is_some_and(|value| matches!(value.as_str(), "all" | "max" | "true"));
+    client.transfer_recipe_id(&item, all);
+}
+
 fn apply_server_mount(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
     let entity = player.entity();
     if args.is_empty() {
@@ -858,6 +929,24 @@ fn apply_server_mount(server: &mut dyn ServerHost, player: mod_api::PlayerRef, a
         return;
     };
     let _ = entity.start_riding(server, vehicle, false);
+}
+
+fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    let Some(dimension) = args.first() else {
+        return;
+    };
+    let Some(x) = args.get(1).and_then(|value| value.parse::<f64>().ok()) else {
+        return;
+    };
+    let Some(y) = args.get(2).and_then(|value| value.parse::<f64>().ok()) else {
+        return;
+    };
+    let Some(z) = args.get(3).and_then(|value| value.parse::<f64>().ok()) else {
+        return;
+    };
+    let _ = player
+        .entity()
+        .teleport_to_level(server, dimension, [x, y, z], None);
 }
 
 fn apply_command(name: &str, args: &[String]) {
