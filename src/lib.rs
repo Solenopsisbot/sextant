@@ -765,6 +765,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
             }
+            RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
+                let _ = client.chat_line(process_text(None));
+            }
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
@@ -1121,6 +1124,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 let _ = event
                     .player
                     .tell(server, route_progress_text(Some(player_id)));
+            }
+            RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
+                let _ = event.player.tell(server, process_text(Some(player_id)));
             }
             RequestKind::Command { name, args } if name == "mount" => {
                 apply_server_mount(server, event.player, &args);
@@ -2046,6 +2052,19 @@ fn route_progress_text(player: Option<u128>) -> Text {
         }
         None => Text::translate("sextant.eta.none", Vec::new()),
     }
+}
+
+fn process_text(player: Option<u128>) -> Text {
+    let remaining = match player {
+        Some(_) => navigation_remaining(server_navigation()),
+        None => navigation_remaining(client_navigation()),
+    }
+    .map_or_else(|| "none".to_owned(), |remaining| remaining.to_string());
+    let task = active_task_name().unwrap_or_else(|| "idle".to_owned());
+    Text::translate(
+        "sextant.process",
+        vec![Text::literal(&task), Text::literal(&remaining)],
+    )
 }
 
 fn active_task_name() -> Option<String> {
@@ -3532,6 +3551,13 @@ mod tests {
             parse_baritone_chat("#eta").unwrap().kind,
             RequestKind::Command {
                 name: "eta".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#proc").unwrap().kind,
+            RequestKind::Command {
+                name: "proc".to_owned(),
                 args: Vec::new(),
             }
         );

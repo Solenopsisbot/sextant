@@ -70,6 +70,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "eta",
     },
     CommandSpec {
+        name: "proc",
+        aliases: &[],
+        usage: "proc",
+    },
+    CommandSpec {
         name: "mine",
         aliases: &[],
         usage: "mine [count] <block>...|<block>... [count]",
@@ -244,6 +249,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant path",
     "sextant invert",
     "sextant eta",
+    "sextant proc",
     "sextant mine <block:word> [count:integer]",
     "sextant mine <count:integer> <block:word>",
     "sextant cleararea <radius:integer>",
