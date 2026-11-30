@@ -605,6 +605,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "click" && args.is_empty() => {
                 apply_client_crosshair_click(client);
             }
+            RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
+                if let Some(position) = event.player.entity().position(client) {
+                    set_goal_only(block_position(position));
+                }
+            }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
             }
@@ -962,6 +967,11 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "portal" && args.len() == 4 => {
                 apply_server_portal(server, event.player, &args);
+            }
+            RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
+                if let Some(position) = event.player.entity().position(server) {
+                    set_goal_only(block_position(position));
+                }
             }
             RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
                 apply_server_help(server, event.player);
@@ -2602,7 +2612,8 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     if action == "goal"
-        && !(args.len() == 3
+        && !(args.is_empty()
+            || args.len() == 3
             || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset" | "get")))
     {
         return None;
@@ -2739,6 +2750,13 @@ mod tests {
             parse_baritone_chat("#inventory").unwrap().kind,
             RequestKind::Command {
                 name: "inventory".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#goal").unwrap().kind,
+            RequestKind::Command {
+                name: "goal".to_owned(),
                 args: Vec::new(),
             }
         );

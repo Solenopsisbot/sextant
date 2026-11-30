@@ -22,8 +22,8 @@ The implementation is clean-room. It uses public behavior and documentation rath
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
-`goal x y z` stores a goal, while `path` starts walking toward it. `goto x y z` stores the goal and starts walking
-immediately.
+`goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
+position and also waits for `path`. `goto x y z` stores the goal and starts walking immediately.
 Navigation honors the `allowSprint`, `allowJump`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
 `allowLava`, `maxFallHeight`, and `maxSearchNodes`
 settings on both logical sides. Water and lava traversal remain disabled by default. `reload` reapplies the settings
