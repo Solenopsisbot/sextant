@@ -96,6 +96,10 @@ enum ActiveTask {
     FollowPlayers {
         target: Option<u128>,
     },
+    FollowEntities {
+        selector: String,
+        target: Option<mod_api::EntityRef>,
+    },
     Tunnel {
         height: u32,
         width: u32,
@@ -1372,6 +1376,54 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
+        ActiveTask::FollowEntities { selector, target } => {
+            if target.is_none() {
+                let mut nearest: Option<(f64, u32, mod_api::EntityRef)> = None;
+                let _ = level.visit_all_entities(host, &mut |candidate| {
+                    let Some(position) = candidate.position(host) else {
+                        return ControlFlow::Continue(());
+                    };
+                    let distance = (position[0] - current[0]).powi(2)
+                        + (position[1] - current[1]).powi(2)
+                        + (position[2] - current[2]).powi(2);
+                    if distance <= 1.0 {
+                        return ControlFlow::Continue(());
+                    }
+                    if !selector.is_empty() {
+                        let Some(kind) = candidate.kind(host) else {
+                            return ControlFlow::Continue(());
+                        };
+                        let Some(type_name) = kind.id(host) else {
+                            return ControlFlow::Continue(());
+                        };
+                        let type_name = type_name.as_str();
+                        let type_name = type_name.strip_prefix("minecraft:").unwrap_or(type_name);
+                        let selector_name = selector.strip_prefix("minecraft:").unwrap_or(selector);
+                        if !type_name.eq_ignore_ascii_case(selector_name) {
+                            return ControlFlow::Continue(());
+                        }
+                    }
+                    let id = candidate.id();
+                    let should_replace = nearest.is_none_or(|(best, best_id, _)| {
+                        distance < best || (distance == best && id < best_id)
+                    });
+                    if should_replace {
+                        nearest = Some((distance, id, candidate));
+                    }
+                    ControlFlow::Continue(())
+                });
+                *target = nearest.map(|(_, _, entity)| entity);
+            }
+            let Some(target) = target.and_then(|target| target.position(host)) else {
+                *target = None;
+                return;
+            };
+            Position {
+                x: target[0].floor() as i32,
+                y: target[1].floor() as i32,
+                z: target[2].floor() as i32,
+            }
+        }
         ActiveTask::Tunnel {
             height,
             width,
@@ -1551,6 +1603,7 @@ fn finish_navigation_task() {
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
         Some(ActiveTask::Explore { target }) => *target = None,
         Some(ActiveTask::FollowPlayers { target }) => *target = None,
+        Some(ActiveTask::FollowEntities { target, .. }) => *target = None,
         _ => {}
     }
 }
@@ -1887,6 +1940,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Explore { .. } => "explore",
             ActiveTask::Follow { .. } => "follow",
             ActiveTask::FollowPlayers { .. } => "follow",
+            ActiveTask::FollowEntities { .. } => "follow",
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
             ActiveTask::Surface { .. } => "surface",
@@ -2044,6 +2098,22 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
     if args == ["players"] {
         begin_task(ActiveTask::FollowPlayers { target: None });
         return;
+    }
+    if args == ["entities"] {
+        begin_task(ActiveTask::FollowEntities {
+            selector: String::new(),
+            target: None,
+        });
+        return;
+    }
+    if let [kind, selector] = args {
+        if kind == "entity" && !selector.is_empty() {
+            begin_task(ActiveTask::FollowEntities {
+                selector: selector.clone(),
+                target: None,
+            });
+            return;
+        }
     }
     let target = match args {
         [target] => target,
@@ -3114,6 +3184,13 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["players".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#follow entity pig").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["entity".to_owned(), "pig".to_owned()],
             }
         );
         assert_eq!(

@@ -87,7 +87,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "follow",
         aliases: &[],
-        usage: "follow <uuid>|player <name>|players",
+        usage: "follow <uuid>|player <name>|players|entities|entity <type>",
     },
     CommandSpec {
         name: "farm",
@@ -244,6 +244,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant follow <uuid:word>",
     "sextant follow player <name:word>",
     "sextant follow players",
+    "sextant follow entities",
+    "sextant follow entity <type:word>",
     "sextant farm <crop:word> [count:integer]",
     "sextant tunnel",
     "sextant tunnel <height:integer> <width:integer> <length:integer>",
@@ -334,7 +336,7 @@ mod tests {
         );
         assert_eq!(
             find_command("follow").map(|command| command.usage),
-            Some("follow <uuid>|player <name>|players")
+            Some("follow <uuid>|player <name>|players|entities|entity <type>")
         );
         assert_eq!(
             find_command("explore").map(|command| command.usage),
