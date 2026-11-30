@@ -2169,6 +2169,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             begin_task(ActiveTask::Axis { step });
         }
         "explore" if args.is_empty() => begin_task(ActiveTask::Explore { target: None }),
+        "explore" if args.len() == 2 => {
+            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
+                return;
+            };
+            let y = remembered_position(scope).map_or(0, |position| position.y);
+            begin_task(ActiveTask::Explore {
+                target: Some(Position { x, y, z }),
+            });
+        }
         "follow" if args.len() == 1 => {
             let Some(player) = args[0].parse().ok() else {
                 return;
@@ -2788,6 +2797,13 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["player".to_owned(), "Alex".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#explore 120 -40").unwrap().kind,
+            RequestKind::Command {
+                name: "explore".to_owned(),
+                args: vec!["120".to_owned(), "-40".to_owned()],
             }
         );
         assert_eq!(
