@@ -330,6 +330,10 @@ impl Hooks for SextantMod {
                     forward_client_follow(host, args);
                     return Flow::Cancel;
                 }
+                if name == "mount" || (name == "portal" && args.len() == 4) {
+                    forward_client_server_command(host, name, args);
+                    return Flow::Cancel;
+                }
                 if name == "click" && !args.is_empty() {
                     if let Some(player) = host.local_player() {
                         apply_client_click(host, player, args);
@@ -403,6 +407,10 @@ impl Hooks for SextantMod {
             }
             if name == "follow" && !args.is_empty() {
                 forward_client_follow(host, args);
+                return Flow::Cancel;
+            }
+            if name == "mount" || (name == "portal" && args.len() == 4) {
+                forward_client_server_command(host, name, args);
                 return Flow::Cancel;
             }
             if name == "click" && !args.is_empty() {
@@ -721,6 +729,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "follow" && !args.is_empty() => {
                 forward_client_follow(client, &args);
+            }
+            RequestKind::Command { name, args }
+                if name == "mount" || (name == "portal" && args.len() == 4) =>
+            {
+                forward_client_server_command(client, &name, &args);
             }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
                 click_client_key(client, "key.inventory");
@@ -2099,6 +2112,15 @@ fn forward_client_follow(client: &mut dyn ClientHost, args: &[String]) {
         return;
     }
     let _ = client.send_chat(&format!("/sextant follow {}", args.join(" ")));
+}
+
+fn forward_client_server_command(client: &mut dyn ClientHost, name: &str, args: &[String]) {
+    let command = if args.is_empty() {
+        format!("/sextant {name}")
+    } else {
+        format!("/sextant {name} {}", args.join(" "))
+    };
+    let _ = client.send_chat(&command);
 }
 
 fn apply_client_crosshair_click(client: &mut dyn ClientHost) {
@@ -3684,6 +3706,27 @@ mod tests {
                     "1".to_owned(),
                     "2".to_owned(),
                     "3".to_owned(),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#mount 42").unwrap().kind,
+            RequestKind::Command {
+                name: "mount".to_owned(),
+                args: vec!["42".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#portal minecraft:the_nether 10 64 -4")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "portal".to_owned(),
+                args: vec![
+                    "minecraft:the_nether".to_owned(),
+                    "10".to_owned(),
+                    "64".to_owned(),
+                    "-4".to_owned(),
                 ],
             }
         );
