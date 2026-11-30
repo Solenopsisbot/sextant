@@ -266,6 +266,12 @@ impl Hooks for SextantMod {
                     }
                     return Flow::Cancel;
                 }
+                if name == "item" && args.len() == 1 {
+                    if let Some(player) = host.local_player() {
+                        apply_client_item(host, player, args);
+                    }
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -302,6 +308,12 @@ impl Hooks for SextantMod {
             if name == "click" && !args.is_empty() {
                 if let Some(player) = host.local_player() {
                     apply_client_click(host, player, args);
+                }
+                return Flow::Cancel;
+            }
+            if name == "item" && args.len() == 1 {
+                if let Some(player) = host.local_player() {
+                    apply_client_item(host, player, args);
                 }
                 return Flow::Cancel;
             }
@@ -740,6 +752,12 @@ fn select_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, w
     });
     if let Some(Some(slot)) = slot {
         let _ = client.select_hotbar_slot(slot);
+    }
+}
+
+fn apply_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
+    if let Some(item) = args.first() {
+        select_client_item(client, player, item);
     }
 }
 
@@ -2308,6 +2326,15 @@ mod tests {
             RequestKind::Command {
                 name: "click".to_owned(),
                 args: vec!["5".to_owned(), "quick".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant item minecraft:diamond_pickaxe")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "item".to_owned(),
+                args: vec!["minecraft:diamond_pickaxe".to_owned()],
             }
         );
     }
