@@ -2473,7 +2473,10 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
     let Some(level) = player.level(server) else {
         return;
     };
-    let center = [position[0].floor() as i32 >> 4, position[2].floor() as i32 >> 4];
+    let center = [
+        position[0].floor() as i32 >> 4,
+        position[2].floor() as i32 >> 4,
+    ];
     let mut resent = 0_u32;
     for chunk_x in center[0].saturating_sub(2)..=center[0].saturating_add(2) {
         for chunk_z in center[1].saturating_sub(2)..=center[1].saturating_add(2) {
@@ -2487,10 +2490,7 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
     }
     let _ = player.tell(
         server,
-        Text::translate(
-            "sextant.rendered",
-            vec![Text::literal(&resent.to_string())],
-        ),
+        Text::translate("sextant.rendered", vec![Text::literal(&resent.to_string())]),
     );
 }
 
@@ -3209,7 +3209,9 @@ fn selection_build_placements(
     let width = i64::from(max.x) - i64::from(min.x) + 1;
     let height = i64::from(max.y) - i64::from(min.y) + 1;
     let depth = i64::from(max.z) - i64::from(min.z) + 1;
-    let Some(volume) = width.checked_mul(height).and_then(|value| value.checked_mul(depth))
+    let Some(volume) = width
+        .checked_mul(height)
+        .and_then(|value| value.checked_mul(depth))
     else {
         return None;
     };
@@ -3228,9 +3230,7 @@ fn selection_build_placements(
                     || y == max.y;
                 let include = match mode {
                     "set" => true,
-                    "walls" => {
-                        x == min.x || x == max.x || z == min.z || z == max.z
-                    }
+                    "walls" => x == min.x || x == max.x || z == min.z || z == max.z,
                     "shell" => boundary,
                     _ => false,
                 };
@@ -3307,7 +3307,9 @@ fn apply_explore_filter(args: &[String], scope: Option<u128>) {
     let Some(path) = args.first() else {
         return;
     };
-    let invert = args.get(1).is_some_and(|value| value.eq_ignore_ascii_case("invert"));
+    let invert = args
+        .get(1)
+        .is_some_and(|value| value.eq_ignore_ascii_case("invert"));
     let Ok(bytes) = std::fs::read(path) else {
         return;
     };
@@ -3625,6 +3627,19 @@ fn next_explore_target(
                     };
                 }
             }
+        }
+    }
+    for distance in 1..=64_i32 {
+        let chunk = [
+            origin_chunk[0].saturating_add(distance),
+            origin_chunk[1].saturating_add(distance),
+        ];
+        if candidate(chunk) {
+            return Position {
+                x: chunk[0].saturating_mul(16).saturating_add(8),
+                y: origin.y,
+                z: chunk[1].saturating_mul(16).saturating_add(8),
+            };
         }
     }
     let distance = (step.saturating_add(1) as i32).saturating_mul(32);
@@ -4291,18 +4306,27 @@ mod tests {
         let filled = selection_build_placements(min, max, "set", "minecraft:stone").unwrap();
         assert_eq!(filled.len(), 18);
         assert_eq!(filled.first().unwrap().position, min);
-        assert_eq!(filled.last().unwrap().position, Position { x: 2, y: 1, z: 2 });
+        assert_eq!(
+            filled.last().unwrap().position,
+            Position { x: 2, y: 1, z: 2 }
+        );
         let walls = selection_build_placements(min, max, "walls", "minecraft:stone").unwrap();
         assert_eq!(walls.len(), 16);
         let shell = selection_build_placements(min, max, "shell", "minecraft:stone").unwrap();
         assert_eq!(shell.len(), 18);
-        assert!(selection_build_placements(
-            min,
-            Position { x: 100, y: 100, z: 100 },
-            "set",
-            "minecraft:stone"
-        )
-        .is_none());
+        assert!(
+            selection_build_placements(
+                min,
+                Position {
+                    x: 100,
+                    y: 100,
+                    z: 100
+                },
+                "set",
+                "minecraft:stone"
+            )
+            .is_none()
+        );
     }
 
     #[test]
