@@ -119,7 +119,8 @@ be toggled directly, for example `#allowBreak`. `chatControl` enables unprefixed
 their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes the current settings file, and
 `setting` and `settings` are aliases for the settings listing.
 `repack` invalidates active routes for fresh loaded-world planning, `reloadall` reloads settings and replans, and
-`saveall` persists settings and waypoints.
+`saveall` persists settings and waypoints. `render` resends nearby loaded chunks through Sunrise's authoritative
+server chunk path, fixing stale client chunk visuals without restarting the world.
 
 ## Build
 

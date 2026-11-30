@@ -225,6 +225,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "saveall",
     },
     CommandSpec {
+        name: "render",
+        aliases: &[],
+        usage: "render",
+    },
+    CommandSpec {
         name: "help",
         aliases: &["sextant"],
         usage: "help [command]",
@@ -328,6 +333,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant repack",
     "sextant reloadall",
     "sextant saveall",
+    "sextant render",
     "sextant help",
     "sextant help <command:word>",
     "sextant version",
@@ -422,6 +428,10 @@ mod tests {
         assert_eq!(
             find_command("wp").map(|command| command.name),
             Some("waypoint")
+        );
+        assert_eq!(
+            find_command("render").map(|command| command.usage),
+            Some("render")
         );
         assert_eq!(
             find_command("waypoint").map(|command| command.usage),

@@ -1,10 +1,11 @@
 {
   "sextant.command.invalid": "Invalid Sextant command.",
-  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get, reload.",
+  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get, reload, render.",
   "sextant.version": "Sextant 2.0.0",
   "sextant.setting.value": "Sextant setting {0} = {1}",
   "sextant.status": "Sextant position {0}, goal {1}, task {2}",
   "sextant.eta": "Sextant route has {0} planned steps remaining.",
   "sextant.eta.none": "Sextant has no planned route.",
-  "sextant.settings.reloaded": "Sextant settings reloaded."
+  "sextant.settings.reloaded": "Sextant settings reloaded.",
+  "sextant.rendered": "Sextant resent {0} nearby chunks."
 }

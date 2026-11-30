@@ -738,6 +738,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             {
                 forward_client_server_command(client, &name, &args);
             }
+            RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
+                forward_client_server_command(client, &name, &args);
+            }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
                 click_client_key(client, "key.inventory");
             }
@@ -1193,6 +1196,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
                 apply_server_reload(server, event.player);
+            }
+            RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
+                apply_server_render(server, event.player);
             }
             RequestKind::Command { name, args } if name == "follow" => {
                 apply_server_follow(server, event.player, &args);
@@ -2418,6 +2424,34 @@ fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
     let _ = player.tell(
         server,
         Text::translate("sextant.settings.reloaded", Vec::new()),
+    );
+}
+
+fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let Some(position) = player.entity().position(server) else {
+        return;
+    };
+    let Some(level) = player.level(server) else {
+        return;
+    };
+    let center = [position[0].floor() as i32 >> 4, position[2].floor() as i32 >> 4];
+    let mut resent = 0_u32;
+    for chunk_x in center[0].saturating_sub(2)..=center[0].saturating_add(2) {
+        for chunk_z in center[1].saturating_sub(2)..=center[1].saturating_add(2) {
+            let Some(chunk) = level.chunk_ref(server, [chunk_x, chunk_z]) else {
+                continue;
+            };
+            if chunk.resend(server).is_ok() {
+                resent = resent.saturating_add(1);
+            }
+        }
+    }
+    let _ = player.tell(
+        server,
+        Text::translate(
+            "sextant.rendered",
+            vec![Text::literal(&resent.to_string())],
+        ),
     );
 }
 
