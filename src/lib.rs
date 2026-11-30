@@ -375,6 +375,7 @@ impl Hooks for SextantMod {
         for (usage, name, argument) in [
             ("sextant goal clear", "goal", "clear"),
             ("sextant goal reset", "goal", "reset"),
+            ("sextant goal get", "goal", "get"),
             ("sextant set reset", "set", "reset"),
         ] {
             let argument = argument.to_owned();
@@ -400,6 +401,7 @@ impl Hooks for SextantMod {
                 && *usage != "sextant stop"
                 && *usage != "sextant goal clear"
                 && *usage != "sextant goal reset"
+                && *usage != "sextant goal get"
                 && *usage != "sextant set reset"
         }) {
             let action = usage
@@ -487,6 +489,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Status => apply_client_status(client, event.player),
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
+            }
+            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
+                apply_client_status(client, event.player);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -786,6 +791,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "get" && args.len() == 1 => {
                 apply_server_setting_get(server, event.player, &args[0]);
+            }
+            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
+                apply_server_status(server, event.player);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -2031,7 +2039,8 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     if action == "goal"
-        && !(args.len() == 3 || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset")))
+        && !(args.len() == 3
+            || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset" | "get")))
     {
         return None;
     }
@@ -2100,6 +2109,13 @@ mod tests {
             RequestKind::Command {
                 name: "goal".to_owned(),
                 args: vec!["clear".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant goal get").unwrap().kind,
+            RequestKind::Command {
+                name: "goal".to_owned(),
+                args: vec!["get".to_owned()],
             }
         );
         assert_eq!(
