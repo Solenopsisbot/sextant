@@ -305,7 +305,17 @@ impl Hooks for SextantMod {
                     return Flow::Cancel;
                 }
                 if name == "set" && args.as_slice() == ["list"] {
-                    apply_client_modified(host);
+                    apply_client_settings_list(host);
+                    return Flow::Cancel;
+                }
+                if (name == "set" && args.as_slice() == ["modified"])
+                    || (matches!(name.as_str(), "setting" | "settings") && args.is_empty())
+                {
+                    if name == "set" {
+                        apply_client_modified(host);
+                    } else {
+                        apply_client_settings_list(host);
+                    }
                     return Flow::Cancel;
                 }
                 if name == "reload" && args.is_empty() {
@@ -370,7 +380,17 @@ impl Hooks for SextantMod {
                 return Flow::Cancel;
             }
             if name == "set" && args.as_slice() == ["list"] {
-                apply_client_modified(host);
+                apply_client_settings_list(host);
+                return Flow::Cancel;
+            }
+            if (name == "set" && args.as_slice() == ["modified"])
+                || (matches!(name.as_str(), "setting" | "settings") && args.is_empty())
+            {
+                if name == "set" {
+                    apply_client_modified(host);
+                } else {
+                    apply_client_settings_list(host);
+                }
                 return Flow::Cancel;
             }
             if name == "reload" && args.is_empty() {
@@ -1075,7 +1095,15 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 apply_server_modified(server, event.player);
             }
             RequestKind::Command { name, args } if name == "set" && args == ["list"] => {
+                apply_server_settings_list(server, event.player);
+            }
+            RequestKind::Command { name, args } if name == "set" && args == ["modified"] => {
                 apply_server_modified(server, event.player);
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "setting" | "settings") && args.is_empty() =>
+            {
+                apply_server_settings_list(server, event.player);
             }
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
                 apply_server_reload(server, event.player);
@@ -2069,6 +2097,22 @@ fn apply_client_modified(client: &mut dyn ClientHost) {
     }
 }
 
+fn apply_client_settings_list(client: &mut dyn ClientHost) {
+    let settings = navigation_settings();
+    for name in NavigationSettings::names() {
+        if let Some(value) = settings.get(name) {
+            let value = match value {
+                SettingValue::Bool(value) => value.to_string(),
+                SettingValue::Number(value) => value.to_string(),
+            };
+            let _ = client.chat_line(Text::translate(
+                "sextant.setting.value",
+                vec![Text::literal(*name), Text::literal(&value)],
+            ));
+        }
+    }
+}
+
 fn apply_client_waypoint_list(client: &mut dyn ClientHost, scope: Option<u128>) {
     let names = waypoint_names(scope);
     if names.is_empty() {
@@ -2115,6 +2159,25 @@ fn apply_server_modified(server: &mut dyn ServerHost, player: mod_api::PlayerRef
     for name in names {
         if let Some(value) = setting_value_text(name) {
             let _ = player.tell(server, value);
+        }
+    }
+}
+
+fn apply_server_settings_list(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let settings = navigation_settings();
+    for name in NavigationSettings::names() {
+        if let Some(value) = settings.get(name) {
+            let value = match value {
+                SettingValue::Bool(value) => value.to_string(),
+                SettingValue::Number(value) => value.to_string(),
+            };
+            let _ = player.tell(
+                server,
+                Text::translate(
+                    "sextant.setting.value",
+                    vec![Text::literal(*name), Text::literal(&value)],
+                ),
+            );
         }
     }
 }
@@ -2588,9 +2651,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant pause state poisoned") = false;
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
-        "set" if args.len() == 1 && args[0] == "list" => {}
+        "set" if args.len() == 1 && matches!(args[0].as_str(), "list" | "modified" | "save") => {
+            if args[0] == "save" {
+                persist_navigation_settings(&navigation_settings());
+            }
+        }
+        "setting" | "settings" if args.is_empty() => {}
         "reset" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
+        "set" if args.len() == 2 && args[0] == "toggle" => toggle_setting(&args[1]),
         "reload" if args.is_empty() => reload_navigation_settings(),
         "set" if args.len() == 2 => {
             let Some(value) = parse_setting_value(&args[1]) else {
@@ -3303,6 +3372,20 @@ mod tests {
             RequestKind::Command {
                 name: "set".to_owned(),
                 args: vec!["list".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#set toggle allowBreak").unwrap().kind,
+            RequestKind::Command {
+                name: "set".to_owned(),
+                args: vec!["toggle".to_owned(), "allowBreak".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#settings").unwrap().kind,
+            RequestKind::Command {
+                name: "settings".to_owned(),
+                args: Vec::new(),
             }
         );
         assert_eq!(

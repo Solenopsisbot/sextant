@@ -63,6 +63,10 @@ pub enum SettingError {
 }
 
 impl NavigationSettings {
+    pub fn names() -> &'static [&'static str] {
+        SETTING_NAMES
+    }
+
     pub fn modified_names(&self) -> Vec<&'static str> {
         let defaults = Self::default();
         SETTING_NAMES
