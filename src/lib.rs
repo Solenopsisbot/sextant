@@ -255,6 +255,10 @@ impl Hooks for SextantMod {
                     apply_client_setting_get(host, &args[0]);
                     return Flow::Cancel;
                 }
+                if name == "reload" && args.is_empty() {
+                    apply_client_reload(host);
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -282,6 +286,10 @@ impl Hooks for SextantMod {
             }
             if name == "get" && args.len() == 1 {
                 apply_client_setting_get(host, &args[0]);
+                return Flow::Cancel;
+            }
+            if name == "reload" && args.is_empty() {
+                apply_client_reload(host);
                 return Flow::Cancel;
             }
         }
@@ -811,6 +819,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "get" && args.len() == 1 => {
                 apply_server_setting_get(server, event.player, &args[0]);
+            }
+            RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
+                apply_server_reload(server, event.player);
             }
             RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
                 apply_server_status(server, event.player);
@@ -1490,6 +1501,11 @@ fn apply_client_setting_get(client: &mut dyn ClientHost, name: &str) {
     }
 }
 
+fn apply_client_reload(client: &mut dyn ClientHost) {
+    reload_navigation_settings();
+    let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
+}
+
 fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
     let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
 }
@@ -1507,6 +1523,14 @@ fn apply_server_setting_get(server: &mut dyn ServerHost, player: mod_api::Player
     if let Some(value) = setting_value_text(name) {
         let _ = player.tell(server, value);
     }
+}
+
+fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    reload_navigation_settings();
+    let _ = player.tell(
+        server,
+        Text::translate("sextant.settings.reloaded", Vec::new()),
+    );
 }
 
 fn setting_value_text(name: &str) -> Option<Text> {
@@ -1769,6 +1793,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
+        "reload" if args.is_empty() => reload_navigation_settings(),
         "set" if args.len() == 2 => {
             let Some(value) = parse_setting_value(&args[1]) else {
                 return;
@@ -1796,6 +1821,16 @@ fn reset_all_settings() {
         .lock()
         .expect("Sextant settings poisoned") = settings.clone();
     persist_navigation_settings(&settings);
+    refresh_navigation_settings();
+}
+
+fn reload_navigation_settings() {
+    let settings = load_navigation_settings();
+    let initial_settings = settings.clone();
+    *NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(initial_settings))
+        .lock()
+        .expect("Sextant settings poisoned") = settings;
     refresh_navigation_settings();
 }
 
@@ -2201,6 +2236,13 @@ mod tests {
             RequestKind::Command {
                 name: "cleararea".to_owned(),
                 args: vec!["5".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant reload").unwrap().kind,
+            RequestKind::Command {
+                name: "reload".to_owned(),
+                args: Vec::new(),
             }
         );
     }

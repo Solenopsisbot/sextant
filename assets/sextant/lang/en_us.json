@@ -1,7 +1,8 @@
 {
   "sextant.command.invalid": "Invalid Sextant command.",
-  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get.",
+  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get, reload.",
   "sextant.version": "Sextant 2.0.0",
   "sextant.setting.value": "Sextant setting {0} = {1}",
-  "sextant.status": "Sextant position {0}, goal {1}, task {2}"
+  "sextant.status": "Sextant position {0}, goal {1}, task {2}",
+  "sextant.settings.reloaded": "Sextant settings reloaded."
 }
