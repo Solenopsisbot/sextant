@@ -588,6 +588,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     .set_goal(Goal::Position(target));
             }
             RequestKind::Status => apply_client_status(client, event.player),
+            RequestKind::Command { name, args } if name == "come" && args.is_empty() => {
+                apply_client_come(client);
+            }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
             }
@@ -1732,6 +1735,13 @@ fn apply_client_status(client: &mut dyn ClientHost, player: mod_api::PlayerRef) 
     let _ = client.chat_line(status_text(position));
 }
 
+fn apply_client_come(client: &mut dyn ClientHost) {
+    let Some(camera) = client.camera() else {
+        return;
+    };
+    begin_goal(block_position(camera.position));
+}
+
 fn apply_client_version(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.version", Vec::new()));
 }
@@ -2689,6 +2699,13 @@ mod tests {
             parse_baritone_chat("#eta").unwrap().kind,
             RequestKind::Command {
                 name: "eta".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#come").unwrap().kind,
+            RequestKind::Command {
+                name: "come".to_owned(),
                 args: Vec::new(),
             }
         );

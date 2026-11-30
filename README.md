@@ -33,6 +33,7 @@ Sunrise’s player destroy path so protection, drops, tools, and break hooks rem
 are scoped to their submitting player. `cleararea <radius>` repeats the same authoritative break path for loaded
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, and
+`come` routes the player to the client camera's current block position, which supports freecam-style navigation.
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
