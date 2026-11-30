@@ -288,8 +288,8 @@ impl Hooks for SextantMod {
                     apply_client_craft(host, args);
                     return Flow::Cancel;
                 }
-                if name == "help" && args.is_empty() {
-                    apply_client_help(host);
+                if name == "help" && args.len() <= 1 {
+                    apply_client_help(host, args);
                     return Flow::Cancel;
                 }
                 if name == "version" && args.is_empty() {
@@ -367,8 +367,8 @@ impl Hooks for SextantMod {
                 apply_client_craft(host, args);
                 return Flow::Cancel;
             }
-            if name == "help" && args.is_empty() {
-                apply_client_help(host);
+            if name == "help" && args.len() <= 1 {
+                apply_client_help(host, args);
                 return Flow::Cancel;
             }
             if name == "version" && args.is_empty() {
@@ -778,11 +778,13 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
-                    && args.len() == 2
+                    && (args.len() == 2 || args.len() == 3)
                     && args[0] == "save" =>
             {
                 if let Some(position) = event.player.entity().position(client) {
-                    save_waypoint(None, &args[1], block_position(position));
+                    if let Some(name) = waypoint_key(&args[1..]) {
+                        save_waypoint(None, &name, block_position(position));
+                    }
                 }
             }
             RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
@@ -1150,8 +1152,8 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     set_goal_only(target);
                 }
             }
-            RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
-                apply_server_help(server, event.player);
+            RequestKind::Command { name, args } if name == "help" && args.len() <= 1 => {
+                apply_server_help(server, event.player, &args);
             }
             RequestKind::Command { name, args } if name == "version" && args.is_empty() => {
                 apply_server_version(server, event.player);
@@ -1189,11 +1191,13 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
-                    && args.len() == 2
+                    && (args.len() == 2 || args.len() == 3)
                     && args[0] == "save" =>
             {
                 if let Some(position) = event.player.entity().position(server) {
-                    save_waypoint(Some(player_id), &args[1], block_position(position));
+                    if let Some(name) = waypoint_key(&args[1..]) {
+                        save_waypoint(Some(player_id), &name, block_position(position));
+                    }
                 }
             }
             RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
@@ -2084,8 +2088,22 @@ fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, 
     }
 }
 
-fn apply_client_help(client: &mut dyn ClientHost) {
-    let _ = client.chat_line(Text::translate("sextant.help", Vec::new()));
+fn apply_client_help(client: &mut dyn ClientHost, args: &[String]) {
+    if let Some(name) = args.first() {
+        if let Some(command) = commands::find_command(name) {
+            let _ = client.chat_line(Text::translate(
+                "sextant.help.command",
+                vec![Text::literal(command.name), Text::literal(command.usage)],
+            ));
+        }
+        return;
+    }
+    for command in commands::command_catalog() {
+        let _ = client.chat_line(Text::translate(
+            "sextant.help.command",
+            vec![Text::literal(command.name), Text::literal(command.usage)],
+        ));
+    }
 }
 
 fn apply_client_status(client: &mut dyn ClientHost, player: mod_api::PlayerRef) {
@@ -2207,8 +2225,28 @@ fn apply_client_reload(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
 }
 
-fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
-    let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
+fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    if let Some(name) = args.first() {
+        if let Some(command) = commands::find_command(name) {
+            let _ = player.tell(
+                server,
+                Text::translate(
+                    "sextant.help.command",
+                    vec![Text::literal(command.name), Text::literal(command.usage)],
+                ),
+            );
+        }
+        return;
+    }
+    for command in commands::command_catalog() {
+        let _ = player.tell(
+            server,
+            Text::translate(
+                "sextant.help.command",
+                vec![Text::literal(command.name), Text::literal(command.usage)],
+            ),
+        );
+    }
 }
 
 fn apply_server_status(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
@@ -2755,7 +2793,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             });
         }
         "surface" | "top" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
-        "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1], scope),
+        "waypoint" | "wp" if args.len() == 2 || args.len() == 3 => {
+            apply_waypoint_command_args(&args[0], &args[1..], scope)
+        }
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -2851,15 +2891,22 @@ fn toggle_setting(name: &str) {
 }
 
 fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
+    apply_waypoint_command_args(action, &[name.to_owned()], scope);
+}
+
+fn apply_waypoint_command_args(action: &str, names: &[String], scope: Option<u128>) {
+    let Some(name) = waypoint_key(names) else {
+        return;
+    };
     match action {
         "save" => {
             let Some(position) = remembered_position(scope) else {
                 return;
             };
-            save_waypoint(scope, name, position);
+            save_waypoint(scope, &name, position);
         }
         "delete" => {
-            let snapshot = delete_waypoint(scope, name);
+            let snapshot = delete_waypoint(scope, &name);
             persist_waypoints(&snapshot);
         }
         "go" | "goal" => {
@@ -2867,7 +2914,7 @@ fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
                 .lock()
                 .expect("Sextant waypoint state poisoned")
                 .get(&scope)
-                .and_then(|waypoints| waypoints.get(name))
+                .and_then(|waypoints| waypoints.get(&name))
                 .copied();
             let Some(target) = target else {
                 return;
@@ -2875,6 +2922,14 @@ fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
             begin_goal(target);
         }
         _ => {}
+    }
+}
+
+fn waypoint_key(names: &[String]) -> Option<String> {
+    match names {
+        [name] if !name.is_empty() => Some(name.clone()),
+        [tag, name] if !tag.is_empty() && !name.is_empty() => Some(format!("{tag}/{name}")),
+        _ => None,
     }
 }
 
@@ -3543,6 +3598,17 @@ mod tests {
                 name: "wp".to_owned(),
                 args: vec!["goal".to_owned(), "home".to_owned()],
             }
+        );
+        assert_eq!(
+            parse_baritone_chat("#wp save user base").unwrap().kind,
+            RequestKind::Command {
+                name: "wp".to_owned(),
+                args: vec!["save".to_owned(), "user".to_owned(), "base".to_owned()],
+            }
+        );
+        assert_eq!(
+            waypoint_key(&["user".to_owned(), "base".to_owned()]),
+            Some("user/base".to_owned())
         );
         assert_eq!(
             parse_baritone_chat("#set list").unwrap().kind,
