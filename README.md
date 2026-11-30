@@ -28,7 +28,7 @@ Sunrise’s player destroy path so protection, drops, tools, and break hooks rem
 are scoped to their submitting player. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
-for the current process. `follow <uuid>` tracks an online player by UUID and refreshes its target each tick.
+for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `follow <uuid>` tracks an online player by UUID and refreshes its target each tick.
 `tunnel` repeatedly breaks the block in the player’s facing direction through the authoritative server path.
 `build` accepts a JSON blueprint such as
 
