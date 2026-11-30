@@ -113,6 +113,16 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "waypoint <save|go|delete> <name>",
     },
     CommandSpec {
+        name: "sethome",
+        aliases: &[],
+        usage: "sethome [name]",
+    },
+    CommandSpec {
+        name: "home",
+        aliases: &[],
+        usage: "home [name]",
+    },
+    CommandSpec {
         name: "set",
         aliases: &[],
         usage: "set <setting> <value>|reset|reset <name>",
@@ -156,6 +166,10 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant craft <item:word> [all:word]",
     "sextant waypoint <action:word> <name:word>",
     "sextant wp <action:word> <name:word>",
+    "sextant sethome",
+    "sextant sethome <name:word>",
+    "sextant home",
+    "sextant home <name:word>",
     "sextant set <setting:word> <value:word>",
     "sextant set reset",
     "sextant get <setting:word>",

@@ -474,6 +474,17 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     save_waypoint(&args[1], block_position(position));
                 }
             }
+            RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
+                if let Some(position) = event.player.entity().position(client) {
+                    save_waypoint(
+                        args.first().map_or("home", String::as_str),
+                        block_position(position),
+                    );
+                }
+            }
+            RequestKind::Command { name, args } if name == "home" && args.len() <= 1 => {
+                apply_waypoint_command("go", args.first().map_or("home", String::as_str));
+            }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
@@ -748,6 +759,17 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 if let Some(position) = event.player.entity().position(server) {
                     save_waypoint(&args[1], block_position(position));
                 }
+            }
+            RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
+                if let Some(position) = event.player.entity().position(server) {
+                    save_waypoint(
+                        args.first().map_or("home", String::as_str),
+                        block_position(position),
+                    );
+                }
+            }
+            RequestKind::Command { name, args } if name == "home" && args.len() <= 1 => {
+                apply_waypoint_command("go", args.first().map_or("home", String::as_str));
             }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
@@ -1861,6 +1883,13 @@ mod tests {
             RequestKind::Command {
                 name: "goal".to_owned(),
                 args: vec!["clear".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant sethome cabin").unwrap().kind,
+            RequestKind::Command {
+                name: "sethome".to_owned(),
+                args: vec!["cabin".to_owned()],
             }
         );
         assert_eq!(
