@@ -63,6 +63,62 @@ pub fn find_block(
     nearest
 }
 
+/// Finds the nearest fully grown vanilla crop in the loaded observation radius.
+pub fn find_mature_crop(
+    host: &dyn Host,
+    level: LevelRef,
+    center: Position,
+    radius: i32,
+    crop: &str,
+) -> Option<Position> {
+    let Some((block, maximum_age, _seed)) = crop_spec(crop) else {
+        return None;
+    };
+    let mut nearest = None;
+    let mut nearest_distance = i64::MAX;
+    for x in center.x - radius..=center.x + radius {
+        for y in center.y - radius..=center.y + radius {
+            for z in center.z - radius..=center.z + radius {
+                let position = Position { x, y, z };
+                let Some(actual) = level.block(host, [x, y, z]) else {
+                    continue;
+                };
+                let Some(id) = actual.id(host) else {
+                    continue;
+                };
+                if !block_id_matches(id, block) {
+                    continue;
+                }
+                let age = level
+                    .block_property(host, [x, y, z], "age")
+                    .and_then(|value| value.parse::<u8>().ok());
+                if age != Some(maximum_age) {
+                    continue;
+                }
+                let distance = i64::from((x - center.x).abs())
+                    + i64::from((y - center.y).abs())
+                    + i64::from((z - center.z).abs());
+                if distance < nearest_distance {
+                    nearest = Some(position);
+                    nearest_distance = distance;
+                }
+            }
+        }
+    }
+    nearest
+}
+
+/// Returns the canonical crop block, mature age, and planting item for a supported vanilla crop.
+pub fn crop_spec(crop: &str) -> Option<(&'static str, u8, &'static str)> {
+    match crop.strip_prefix("minecraft:").unwrap_or(crop) {
+        "wheat" => Some(("wheat", 7, "wheat_seeds")),
+        "carrots" | "carrot" => Some(("carrots", 7, "carrot")),
+        "potatoes" | "potato" => Some(("potatoes", 7, "potato")),
+        "beetroots" | "beetroot" => Some(("beetroots", 3, "beetroot_seeds")),
+        _ => None,
+    }
+}
+
 /// Finds the first walkable air block above the highest solid block in the current column.
 pub fn surface_position(host: &dyn Host, level: LevelRef, center: Position) -> Option<Position> {
     let (min_y, height) = level.height(host)?;
@@ -110,7 +166,7 @@ fn block_id_matches(actual: &str, wanted: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_id_matches, is_air_id};
+    use super::{block_id_matches, crop_spec, is_air_id};
 
     #[test]
     fn recognizes_only_vanilla_air_blocks_as_empty() {
@@ -129,5 +185,15 @@ mod tests {
             "minecraft:diamond_ore"
         ));
         assert!(!block_id_matches("minecraft:deepslate", "diamond_ore"));
+    }
+
+    #[test]
+    fn normalizes_supported_crop_names_and_maturity() {
+        assert_eq!(
+            crop_spec("minecraft:wheat"),
+            Some(("wheat", 7, "wheat_seeds"))
+        );
+        assert_eq!(crop_spec("potato"), Some(("potatoes", 7, "potato")));
+        assert_eq!(crop_spec("unknown"), None);
     }
 }

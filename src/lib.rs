@@ -54,6 +54,11 @@ enum ActiveTask {
         target: Option<Position>,
         last_scan: Option<Instant>,
     },
+    Farm {
+        crop: String,
+        target: Option<Position>,
+        last_scan: Option<Instant>,
+    },
     Axis {
         step: [i32; 3],
     },
@@ -376,17 +381,21 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
         let mine = active_mine_target();
+        let farm = active_farm_target();
         let build = active_build_target();
         let complete = if let Some(block) = mine {
             event
                 .player
-                .destroy_block(server, [block.x, block.y, block.z], false)
+                .destroy_block(server, [block.x, block.y, block.z], farm.is_some())
         } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
             place_build_block(server, level, placement)
         } else {
             true
         };
         if complete {
+            if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
+                replant_crop(server, level, event.player, *position, crop);
+            }
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             if mine.is_some() {
                 finish_block_task();
@@ -451,6 +460,28 @@ fn resolve_find_task(
             *last_scan = Some(Instant::now());
             if target.is_none() {
                 *target = observation::find_block(host, level, current_block, FIND_RADIUS, block);
+            }
+            let Some(found) = *target else {
+                return;
+            };
+            Position {
+                x: found.x,
+                y: found.y + 1,
+                z: found.z,
+            }
+        }
+        ActiveTask::Farm {
+            crop,
+            target,
+            last_scan,
+        } => {
+            if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            *last_scan = Some(Instant::now());
+            if target.is_none() {
+                *target =
+                    observation::find_mature_crop(host, level, current_block, FIND_RADIUS, crop);
             }
             let Some(found) = *target else {
                 return;
@@ -541,7 +572,9 @@ fn resolve_find_task(
 fn finish_block_task() {
     let mut task = active_task().lock().expect("Sextant task state poisoned");
     match task.as_mut() {
-        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. }) => *task = None,
+        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. } | ActiveTask::Farm { .. }) => {
+            *task = None;
+        }
         Some(ActiveTask::Tunnel { target }) => *target = None,
         _ => {}
     }
@@ -569,6 +602,7 @@ fn is_active_task() -> bool {
         Some(
             ActiveTask::Find { .. }
                 | ActiveTask::Mine { .. }
+                | ActiveTask::Farm { .. }
                 | ActiveTask::Axis { .. }
                 | ActiveTask::Explore { .. }
                 | ActiveTask::Follow { .. }
@@ -600,8 +634,74 @@ fn active_mine_target() -> Option<Position> {
         Some(ActiveTask::Tunnel {
             target: Some(target),
         }) => Some(target),
+        Some(ActiveTask::Farm {
+            target: Some(target),
+            ..
+        }) => Some(target),
         _ => None,
     }
+}
+
+fn active_farm_target() -> Option<(Position, String)> {
+    match &*active_task().lock().expect("Sextant task state poisoned") {
+        Some(ActiveTask::Farm {
+            crop,
+            target: Some(target),
+            ..
+        }) => Some((*target, crop.clone())),
+        _ => None,
+    }
+}
+
+fn replant_crop(
+    server: &mut dyn ServerHost,
+    level: LevelRef,
+    player: mod_api::PlayerRef,
+    position: Position,
+    crop: &str,
+) {
+    let Some((block, _maximum_age, seed)) = observation::crop_spec(crop) else {
+        return;
+    };
+    let Some((slot, stack)) = find_seed_slot(server, player, seed) else {
+        return;
+    };
+    let state_name = format!("minecraft:{block}[age=0]");
+    let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(server, &state_name) else {
+        return;
+    };
+    let Ok(true) = level.set_block(
+        server,
+        [position.x, position.y, position.z],
+        state,
+        mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
+    ) else {
+        return;
+    };
+    let replacement = if stack.count() > 1 {
+        let mut stack = stack;
+        if stack.set_count(stack.count() - 1).is_err() {
+            return;
+        }
+        Some(stack)
+    } else {
+        None
+    };
+    let _ = player.set_inventory_slot(server, slot, replacement);
+}
+
+fn find_seed_slot(
+    server: &mut dyn ServerHost,
+    player: mod_api::PlayerRef,
+    seed: &str,
+) -> Option<(u32, mod_api::ItemStack)> {
+    player.with_inventory(server, |inventory| {
+        inventory.iter().find_map(|(slot, stack)| {
+            let id = stack.item().id(server)?;
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            (id == seed).then(|| Some((slot, stack.project()?)))?
+        })
+    })?
 }
 
 fn active_build_target() -> Option<BuildPlacement> {
@@ -775,6 +875,11 @@ fn apply_command(name: &str, args: &[String]) {
                 });
             }
         }
+        "farm" if args.len() == 1 => begin_task(ActiveTask::Farm {
+            crop: args[0].clone(),
+            target: None,
+            last_scan: None,
+        }),
         "axis" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
                 return;
