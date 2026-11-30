@@ -31,6 +31,8 @@ pub struct NavigationSettings {
     pub max_fall_height: u32,
     #[serde(rename = "maxSearchNodes")]
     pub max_search_nodes: usize,
+    #[serde(rename = "followRadius")]
+    pub follow_radius: u32,
 }
 
 impl Default for NavigationSettings {
@@ -49,6 +51,7 @@ impl Default for NavigationSettings {
             allow_lava: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
+            follow_radius: 3,
         }
     }
 }
@@ -94,6 +97,7 @@ impl NavigationSettings {
             "allowLava" => Some(SettingValue::Bool(self.allow_lava)),
             "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
+            "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
             _ => None,
         }
     }
@@ -130,6 +134,13 @@ impl NavigationSettings {
             {
                 self.max_search_nodes = value as usize
             }
+            ("followRadius", SettingValue::Number(value))
+                if value.is_finite()
+                    && (0.0..=u32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
+                self.follow_radius = value as u32
+            }
             (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
             _ => return Err(SettingError::Unknown),
         }
@@ -159,6 +170,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowLava",
     "maxFallHeight",
     "maxSearchNodes",
+    "followRadius",
 ];
 
 fn canonical_name(name: &str) -> Option<&'static str> {
@@ -181,6 +193,10 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(
+            settings.get("followRadius"),
+            Some(SettingValue::Number(3.0))
+        );
         assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("allowDownward"),
@@ -221,6 +237,14 @@ mod tests {
             settings.toggle("maxSearchNodes"),
             Err(SettingError::InvalidValue)
         );
+        settings
+            .set("followRadius", SettingValue::Number(5.0))
+            .unwrap();
+        assert_eq!(
+            settings.get("followRadius"),
+            Some(SettingValue::Number(5.0))
+        );
+        assert!(settings.modified_names().contains(&"followRadius"));
         settings
             .set("ALLOWBREAK", SettingValue::Bool(true))
             .unwrap();

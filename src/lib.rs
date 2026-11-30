@@ -1437,6 +1437,42 @@ fn resolve_find_task(
         .expect("Sextant goal state poisoned")
         .is_some()
     {
+        let follow_target = active_task()
+            .lock()
+            .expect("Sextant task state poisoned")
+            .as_ref()
+            .and_then(|task| follow_target_position(host, task));
+        if let Some(target) = follow_target {
+            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                stop_navigation_for_scope(scope);
+            } else {
+                let target = Position {
+                    x: target[0].floor() as i32,
+                    y: target[1].floor() as i32,
+                    z: target[2].floor() as i32,
+                };
+                let goal_changed = active_goal()
+                    .lock()
+                    .expect("Sextant goal state poisoned")
+                    .is_none_or(|goal| goal != target);
+                if goal_changed {
+                    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                    if server_side {
+                        if let Some(player) = scope {
+                            with_server_navigation(player, |navigation| {
+                                navigation.set_goal(Goal::Position(target));
+                            });
+                        }
+                    } else {
+                        client_navigation()
+                            .lock()
+                            .expect("Sextant navigation state poisoned")
+                            .set_goal(Goal::Position(target));
+                    }
+                }
+            }
+        }
         return;
     }
     let Some(level) = level else {
@@ -1451,6 +1487,7 @@ fn resolve_find_task(
     let Some(task) = task.as_mut() else {
         return;
     };
+    let mut hold_follow = false;
     let goal = match task {
         ActiveTask::Find {
             block,
@@ -1601,6 +1638,9 @@ fn resolve_find_task(
             else {
                 return;
             };
+            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+                hold_follow = true;
+            }
             Position {
                 x: target[0].floor() as i32,
                 y: target[1].floor() as i32,
@@ -1644,6 +1684,9 @@ fn resolve_find_task(
                 *target = None;
                 return;
             };
+            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+                hold_follow = true;
+            }
             Position {
                 x: target[0].floor() as i32,
                 y: target[1].floor() as i32,
@@ -1694,6 +1737,9 @@ fn resolve_find_task(
                 *target = None;
                 return;
             };
+            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+                hold_follow = true;
+            }
             Position {
                 x: target[0].floor() as i32,
                 y: target[1].floor() as i32,
@@ -1783,6 +1829,9 @@ fn resolve_find_task(
             target
         }
     };
+    if hold_follow {
+        return;
+    }
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(goal);
     if server_side {
         if let Some(player) = scope {
@@ -2078,8 +2127,29 @@ fn advance_build_task() {
     }
 }
 
+fn follow_target_position(host: &dyn mod_api::Host, task: &ActiveTask) -> Option<[f64; 3]> {
+    match task {
+        ActiveTask::Follow { player } => host
+            .player(*player)
+            .and_then(|player| player.entity().position(host)),
+        ActiveTask::FollowPlayers { target, .. } => target
+            .and_then(|target| host.player(target))
+            .and_then(|player| player.entity().position(host)),
+        ActiveTask::FollowEntities { target, .. } => {
+            target.as_ref().and_then(|target| target.position(host))
+        }
+        _ => None,
+    }
+}
+
 fn at_goal(current: [f64; 3], target: Position) -> bool {
     navigation::direct_step(current, target) == [0.0; 3]
+}
+
+fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> bool {
+    let dx = current[0] - target[0];
+    let dz = current[2] - target[2];
+    dx.is_finite() && dz.is_finite() && dx.mul_add(dx, dz * dz) <= f64::from(radius).powi(2)
 }
 
 fn client_step(
@@ -4910,6 +4980,14 @@ mod tests {
             Some((Position { x: 1, y: 2, z: 1 }, Position { x: 6, y: 4, z: 4 },))
         );
         selections().lock().unwrap().remove(&scope);
+    }
+
+    #[test]
+    fn follow_radius_uses_horizontal_distance_and_includes_boundary() {
+        let target = [10.0, 90.0, -4.0];
+        assert!(within_follow_radius([13.0, -200.0, -4.0], target, 3));
+        assert!(!within_follow_radius([14.0, 90.0, -4.0], target, 3));
+        assert!(within_follow_radius([12.0, 12.0, -2.0], target, 3));
     }
 
     #[test]
