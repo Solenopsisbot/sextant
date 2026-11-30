@@ -74,6 +74,9 @@ Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API key is configur
 from both the client and authoritative server tick hooks, so it works in single-player, integrated-server, and
 dedicated-server runs.
 
+Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible navigation settings. `set reset` restores
+all defaults, and `set reset <name>` restores one setting.
+
 ## Build
 
 Run `cargo test` for the standalone core. Native packaging requires the Sunrise launcher and the exact build

@@ -116,10 +116,44 @@ fn active_paused() -> &'static Mutex<bool> {
 /// Returns the live Baritone-compatible navigation settings used by future planner and action slices.
 pub fn navigation_settings() -> NavigationSettings {
     NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(SextantConfig::from_env().navigation.clone()))
+        .get_or_init(|| Mutex::new(load_navigation_settings()))
         .lock()
         .expect("Sextant settings poisoned")
         .clone()
+}
+
+fn load_navigation_settings() -> NavigationSettings {
+    let defaults = SextantConfig::from_env().navigation;
+    let Some(path) = settings_path() else {
+        return defaults;
+    };
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(defaults)
+}
+
+fn settings_path() -> Option<PathBuf> {
+    std::env::var_os("SEXTANT_SETTINGS_FILE").map(PathBuf::from)
+}
+
+fn persist_navigation_settings(settings: &NavigationSettings) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(settings) else {
+        return;
+    };
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, bytes).is_ok() {
+        let _ = std::fs::rename(temporary, path);
+    }
 }
 
 fn client_navigation() -> &'static Mutex<NavigationEngine> {
@@ -1225,20 +1259,53 @@ fn apply_command(name: &str, args: &[String]) {
                 .lock()
                 .expect("Sextant pause state poisoned") = false;
         }
+        "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
+        "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
         "set" if args.len() == 2 => {
             let Some(value) = parse_setting_value(&args[1]) else {
                 return;
             };
             let updated = NAVIGATION_SETTINGS
-                .get_or_init(|| Mutex::new(SextantConfig::from_env().navigation.clone()))
+                .get_or_init(|| Mutex::new(load_navigation_settings()))
                 .lock()
                 .expect("Sextant settings poisoned")
-                .set(&args[0], value);
-            if updated.is_ok() {
+                .set(&args[0], value)
+                .is_ok();
+            if updated {
+                let settings = navigation_settings();
+                persist_navigation_settings(&settings);
                 refresh_navigation_settings();
             }
         }
         _ => {}
+    }
+}
+
+fn reset_all_settings() {
+    let settings = NavigationSettings::default();
+    *NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(settings.clone()))
+        .lock()
+        .expect("Sextant settings poisoned") = settings.clone();
+    persist_navigation_settings(&settings);
+    refresh_navigation_settings();
+}
+
+fn reset_setting(name: &str) {
+    let defaults = NavigationSettings::default();
+    let Some(value) = defaults.get(name) else {
+        return;
+    };
+    let updated = NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(load_navigation_settings()))
+        .lock()
+        .expect("Sextant settings poisoned")
+        .set(name, value)
+        .is_ok();
+    if updated {
+        let settings = navigation_settings();
+        persist_navigation_settings(&settings);
+        refresh_navigation_settings();
     }
 }
 
