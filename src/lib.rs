@@ -61,6 +61,7 @@ enum ActiveTask {
         crop: String,
         target: Option<Position>,
         last_scan: Option<Instant>,
+        remaining: Option<u32>,
     },
     Axis {
         step: [i32; 3],
@@ -816,6 +817,7 @@ fn resolve_find_task(
             crop,
             target,
             last_scan,
+            ..
         } => {
             if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
                 return;
@@ -949,8 +951,18 @@ fn finish_block_task() {
             *last_scan = None;
         }
         Some(ActiveTask::Farm {
-            target, last_scan, ..
+            target,
+            last_scan,
+            remaining,
+            ..
         }) => {
+            if let Some(remaining) = remaining {
+                if *remaining <= 1 {
+                    *task = None;
+                    return;
+                }
+                *remaining -= 1;
+            }
             *target = None;
             *last_scan = None;
         }
@@ -1388,11 +1400,21 @@ fn apply_command(name: &str, args: &[String]) {
                 });
             }
         }
-        "farm" if args.len() == 1 => begin_task(ActiveTask::Farm {
-            crop: args[0].clone(),
-            target: None,
-            last_scan: None,
-        }),
+        "farm" if (1..=2).contains(&args.len()) => {
+            let remaining = args
+                .get(1)
+                .and_then(|count| count.parse::<u32>().ok())
+                .filter(|count| *count > 0);
+            if args.len() == 2 && remaining.is_none() {
+                return;
+            }
+            begin_task(ActiveTask::Farm {
+                crop: args[0].clone(),
+                target: None,
+                last_scan: None,
+                remaining,
+            });
+        }
         "portal" if args.len() == 3 => {
             let Some(target) = parse_position(args) else {
                 return;
@@ -1762,6 +1784,13 @@ mod tests {
                 args: vec!["diamond_ore".to_owned()],
             }
         );
+        assert_eq!(
+            parse_client_command("sextant farm wheat 3").unwrap().kind,
+            RequestKind::Command {
+                name: "farm".to_owned(),
+                args: vec!["wheat".to_owned(), "3".to_owned()],
+            }
+        );
     }
 
     #[test]
@@ -1910,6 +1939,24 @@ mod tests {
         assert!(matches!(
             *active_task().lock().unwrap(),
             Some(ActiveTask::Mine {
+                target: None,
+                remaining: Some(1),
+                ..
+            })
+        ));
+        finish_block_task();
+        assert!(active_task().lock().unwrap().is_none());
+
+        *active_task().lock().unwrap() = Some(ActiveTask::Farm {
+            crop: "wheat".to_owned(),
+            target: Some(Position { x: 1, y: 2, z: 3 }),
+            last_scan: Some(Instant::now()),
+            remaining: Some(2),
+        });
+        finish_block_task();
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Farm {
                 target: None,
                 remaining: Some(1),
                 ..

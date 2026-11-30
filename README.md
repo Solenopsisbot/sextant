@@ -23,7 +23,7 @@ The current v2 slice contains the configuration contract, a standalone determini
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
-the player to an adjacent position. The server-side `mine <block>` task uses the same search and route, then calls
+the player to an adjacent position. The server-side `mine <block> [count]` task uses the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
@@ -38,8 +38,9 @@ for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` i
 
 and places its validated blocks in deterministic support-first order on the server.
 Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
-`farm <crop>` finds a mature supported vanilla crop, harvests it through the player destroy path, collects the
-drop into inventory, and replants it from a matching seed or crop item when available. `craft <item>` uses
+`farm <crop> [count]` finds a mature supported vanilla crop, harvests it through the player destroy path, collects the
+drop into inventory, and replants it from a matching seed or crop item when available. An omitted count repeats
+until stopped. `craft <item>` uses
 Sunrise's vanilla recipe transfer path in the open crafting screen, with an optional `all` argument for the
 shift-style maximum transfer.
 When only the client is installed, mining and blueprint placement aim the local player and drive Sunrise's
