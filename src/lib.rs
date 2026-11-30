@@ -55,6 +55,7 @@ enum ActiveTask {
         block: String,
         target: Option<Position>,
         last_scan: Option<Instant>,
+        remaining: Option<u32>,
     },
     Farm {
         crop: String,
@@ -793,6 +794,7 @@ fn resolve_find_task(
             block,
             target,
             last_scan,
+            ..
         } => {
             if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
                 return;
@@ -931,9 +933,22 @@ fn finish_block_task() {
     let mut task = active_task().lock().expect("Sextant task state poisoned");
     match task.as_mut() {
         Some(ActiveTask::Mine {
-            target, last_scan, ..
-        })
-        | Some(ActiveTask::Farm {
+            target,
+            last_scan,
+            remaining,
+            ..
+        }) => {
+            if let Some(remaining) = remaining {
+                if *remaining <= 1 {
+                    *task = None;
+                    return;
+                }
+                *remaining -= 1;
+            }
+            *target = None;
+            *last_scan = None;
+        }
+        Some(ActiveTask::Farm {
             target, last_scan, ..
         }) => {
             *target = None;
@@ -1326,12 +1341,20 @@ fn apply_command(name: &str, args: &[String]) {
                 .expect("Sextant navigation state poisoned")
                 .stop();
         }
-        "mine" if args.len() == 1 => {
+        "mine" if (1..=2).contains(&args.len()) => {
+            let remaining = args
+                .get(1)
+                .and_then(|count| count.parse::<u32>().ok())
+                .filter(|count| *count > 0);
+            if args.len() == 2 && remaining.is_none() {
+                return;
+            }
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Mine {
                 block: args[0].clone(),
                 target: None,
                 last_scan: None,
+                remaining,
             });
             client_navigation()
                 .lock()
@@ -1865,6 +1888,7 @@ mod tests {
             block: "minecraft:stone".to_owned(),
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
+            remaining: None,
         });
         finish_block_task();
         assert!(matches!(
@@ -1875,6 +1899,24 @@ mod tests {
                 ..
             })
         ));
+
+        *active_task().lock().unwrap() = Some(ActiveTask::Mine {
+            block: "minecraft:stone".to_owned(),
+            target: Some(Position { x: 1, y: 2, z: 3 }),
+            last_scan: Some(Instant::now()),
+            remaining: Some(2),
+        });
+        finish_block_task();
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Mine {
+                target: None,
+                remaining: Some(1),
+                ..
+            })
+        ));
+        finish_block_task();
+        assert!(active_task().lock().unwrap().is_none());
 
         *active_task().lock().unwrap() = Some(ActiveTask::Tunnel {
             target: Some(Position { x: 4, y: 5, z: 6 }),

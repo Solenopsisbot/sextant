@@ -45,7 +45,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "mine",
         aliases: &[],
-        usage: "mine <block>",
+        usage: "mine <block> [count]",
     },
     CommandSpec {
         name: "build",
@@ -138,7 +138,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant pause",
     "sextant resume",
     "sextant path",
-    "sextant mine <block:word>",
+    "sextant mine <block:word> [count:integer]",
     "sextant build <blueprint:text>",
     "sextant explore",
     "sextant follow <uuid:word>",
