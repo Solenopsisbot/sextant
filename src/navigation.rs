@@ -82,6 +82,11 @@ impl NavigationEngine {
         self.cursor = 0;
     }
 
+    pub fn replan(&mut self) {
+        self.route = None;
+        self.cursor = 0;
+    }
+
     pub fn state(&self) -> NavigationState {
         match (self.goal, &self.route) {
             (None, _) => NavigationState::Idle,
@@ -186,6 +191,18 @@ mod tests {
         engine.set_goal(Goal::Position(goal));
         engine.stop();
         assert_eq!(engine.state(), NavigationState::Idle);
+    }
+
+    #[test]
+    fn replan_preserves_the_active_goal() {
+        let (_grid, _start, goal) = line();
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        engine.replan();
+        assert_eq!(
+            engine.state(),
+            NavigationState::Walking { goal, remaining: 0 }
+        );
     }
 
     #[test]

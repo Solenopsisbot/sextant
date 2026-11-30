@@ -118,6 +118,8 @@ be toggled directly, for example `#allowBreak`. `chatControl` enables unprefixed
 `set list` lists every supported setting, while `modified` and `set modified` list settings that differ from
 their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes the current settings file, and
 `setting` and `settings` are aliases for the settings listing.
+`repack` invalidates active routes for fresh loaded-world planning, `reloadall` reloads settings and replans, and
+`saveall` persists settings and waypoints.
 
 ## Build
 

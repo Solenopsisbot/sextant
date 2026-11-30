@@ -210,6 +210,21 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "reload",
     },
     CommandSpec {
+        name: "repack",
+        aliases: &[],
+        usage: "repack",
+    },
+    CommandSpec {
+        name: "reloadall",
+        aliases: &[],
+        usage: "reloadall",
+    },
+    CommandSpec {
+        name: "saveall",
+        aliases: &[],
+        usage: "saveall",
+    },
+    CommandSpec {
         name: "help",
         aliases: &["sextant"],
         usage: "help [command]",
@@ -310,6 +325,9 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant get <setting:word>",
     "sextant modified",
     "sextant reload",
+    "sextant repack",
+    "sextant reloadall",
+    "sextant saveall",
     "sextant help",
     "sextant help <command:word>",
     "sextant version",

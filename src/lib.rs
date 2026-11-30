@@ -2907,6 +2907,35 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
         "set" if args.len() == 2 && args[0] == "toggle" => toggle_setting(&args[1]),
         "reload" if args.is_empty() => reload_navigation_settings(),
+        "repack" if args.is_empty() => {
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .replan();
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .replan();
+        }
+        "reloadall" if args.is_empty() => {
+            reload_navigation_settings();
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .replan();
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .replan();
+        }
+        "saveall" if args.is_empty() => {
+            persist_navigation_settings(&navigation_settings());
+            let snapshot = waypoints()
+                .lock()
+                .expect("Sextant waypoint state poisoned")
+                .clone();
+            persist_waypoints(&snapshot);
+        }
         "set" if args.len() == 2 => {
             let Some(value) = parse_setting_value(&args[1]) else {
                 return;
@@ -3703,6 +3732,13 @@ mod tests {
             parse_baritone_chat("#proc").unwrap().kind,
             RequestKind::Command {
                 name: "proc".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#repack").unwrap().kind,
+            RequestKind::Command {
+                name: "repack".to_owned(),
                 args: Vec::new(),
             }
         );
