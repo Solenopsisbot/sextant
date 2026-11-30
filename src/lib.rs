@@ -911,7 +911,8 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     };
-    let delta = client_step(client, level, current, target);
+    let (delta, jump) = client_step(client, level, current, target);
+    set_client_key(client, "key.jump", jump);
     set_client_sprint(client, should_sprint(&navigation_settings(), delta));
     let moved = client
         .move_local_player_by(delta)
@@ -1026,6 +1027,7 @@ fn client_target_is_gone(
 fn release_client_actions(client: &mut dyn ClientHost) {
     set_client_key(client, "key.attack", false);
     set_client_key(client, "key.use", false);
+    set_client_key(client, "key.jump", false);
 }
 
 fn set_client_key(client: &mut dyn ClientHost, name: &str, down: bool) {
@@ -1359,6 +1361,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         .expect("Sextant pause state poisoned")
     {
         let _ = entity.set_sprinting(server, false);
+        set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
@@ -1367,6 +1370,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         .expect("Sextant pathing state poisoned")
     {
         let _ = entity.set_sprinting(server, false);
+        set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
@@ -1374,10 +1378,12 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     let rotation = event.player.entity().rotation(server);
     resolve_find_task(server, level, current, rotation, true, Some(player_id));
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
-    let delta = server_step(server, level, current, target, player_id);
+    let (delta, jump) = server_step(server, level, current, target, player_id);
+    set_server_jumping(server, entity, jump);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = entity
         .move_by(server, delta, MoveCause::SelfMovement)
@@ -1405,6 +1411,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         };
         if complete {
             let _ = entity.set_sprinting(server, false);
+            set_server_jumping(server, entity, false);
             if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
                 replant_crop(server, level, event.player, *position, crop);
             }
@@ -2179,7 +2186,7 @@ fn client_step(
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Position,
-) -> [f64; 3] {
+) -> ([f64; 3], bool) {
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
@@ -2195,7 +2202,7 @@ fn server_step(
     current: [f64; 3],
     target: Position,
     player: u128,
-) -> [f64; 3] {
+) -> ([f64; 3], bool) {
     with_server_navigation(player, |engine| {
         if matches!(engine.state(), NavigationState::Idle) {
             engine.set_goal(Goal::Position(target));
@@ -2210,7 +2217,7 @@ fn planned_step(
     current: [f64; 3],
     target: Position,
     engine: &mut NavigationEngine,
-) -> [f64; 3] {
+) -> ([f64; 3], bool) {
     let current_block = Position {
         x: current[0].floor() as i32,
         y: current[1].floor() as i32,
@@ -2220,7 +2227,7 @@ fn planned_step(
         && (target.y - current_block.y).abs() <= LOCAL_PLAN_RADIUS
         && (target.z - current_block.z).abs() <= LOCAL_PLAN_RADIUS;
     let Some(level) = level.filter(|_| near_target) else {
-        return navigation::direct_step(current, target);
+        return (navigation::direct_step(current, target), false);
     };
     let grid = observation::observe_walk_grid(
         host,
@@ -2231,8 +2238,25 @@ fn planned_step(
         &navigation_settings(),
     );
     match engine.tick(&grid, current_block).1 {
-        NavigationStep::MoveTo(next) => navigation::direct_step(current, next),
-        NavigationStep::Arrived | NavigationStep::Hold => [0.0; 3],
+        NavigationStep::MoveTo(next) => (
+            navigation::direct_step(current, next),
+            jump_required(current_block, next, &navigation_settings()),
+        ),
+        NavigationStep::Arrived | NavigationStep::Hold => ([0.0; 3], false),
+    }
+}
+
+fn jump_required(current: Position, next: Position, settings: &NavigationSettings) -> bool {
+    settings.allow_jump
+        && (next.y > current.y
+            || (settings.allow_parkour
+                && next.y == current.y
+                && current.x.abs_diff(next.x) + current.z.abs_diff(next.z) == 2))
+}
+
+fn set_server_jumping(server: &mut dyn ServerHost, entity: mod_api::EntityRef, jumping: bool) {
+    if let Some(living) = server.living(entity) {
+        let _ = living.set_is_jumping(server, jumping);
     }
 }
 

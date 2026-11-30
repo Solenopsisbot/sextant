@@ -70,6 +70,7 @@ pub enum PlanError {
 pub struct Planner {
     max_nodes: usize,
     allow_jump: bool,
+    allow_parkour: bool,
     allow_downward: bool,
     allow_diagonal_ascend: bool,
     allow_diagonal_descend: bool,
@@ -81,6 +82,7 @@ impl Planner {
         Self {
             max_nodes,
             allow_jump: true,
+            allow_parkour: false,
             allow_downward: true,
             allow_diagonal_ascend: false,
             allow_diagonal_descend: false,
@@ -92,6 +94,7 @@ impl Planner {
         Self {
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
+            allow_parkour: settings.allow_parkour,
             allow_downward: settings.allow_downward,
             allow_diagonal_ascend: settings.allow_diagonal_ascend,
             allow_diagonal_descend: settings.allow_diagonal_descend,
@@ -126,6 +129,7 @@ impl Planner {
                 position,
                 self.allow_diagonal_ascend,
                 self.allow_diagonal_descend,
+                self.allow_parkour && self.allow_jump,
             )
             .into_iter()
             .flatten()
@@ -183,7 +187,8 @@ fn neighbors(
     position: Position,
     allow_diagonal_ascend: bool,
     allow_diagonal_descend: bool,
-) -> [Option<Position>; 14] {
+    allow_parkour: bool,
+) -> [Option<Position>; 18] {
     let mut neighbors = [
         Some(Position {
             x: position.x + 1,
@@ -217,6 +222,10 @@ fn neighbors(
         None,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
     ];
     let mut index = 6;
     if allow_diagonal_ascend {
@@ -234,6 +243,16 @@ fn neighbors(
             neighbors[index] = Some(Position {
                 x: position.x + x,
                 y: position.y - 1,
+                z: position.z + z,
+            });
+            index += 1;
+        }
+    }
+    if allow_parkour {
+        for (x, z) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
+            neighbors[index] = Some(Position {
+                x: position.x + x,
+                y: position.y,
                 z: position.z + z,
             });
             index += 1;
@@ -356,6 +375,29 @@ mod tests {
             Planner::from_settings(&settings)
                 .plan(&descend_grid, descend_start, descend)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn parkour_can_clear_one_block_gaps_only_when_enabled() {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let goal = Position { x: 2, y: 0, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(goal, Tile::Open);
+        let settings = NavigationSettings::default();
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, goal),
+            Err(PlanError::Unreachable)
+        );
+        let mut settings = settings;
+        settings.allow_parkour = true;
+        assert_eq!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, goal)
+                .unwrap()
+                .positions,
+            vec![start, goal]
         );
     }
 }
