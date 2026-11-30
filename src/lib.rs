@@ -42,7 +42,9 @@ static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
 static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
-static WAYPOINTS: OnceLock<Mutex<HashMap<String, Position>>> = OnceLock::new();
+type WaypointScopes = HashMap<Option<u128>, HashMap<String, Position>>;
+
+static WAYPOINTS: OnceLock<Mutex<WaypointScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
@@ -178,7 +180,7 @@ fn client_player_state() -> &'static Mutex<ServerPlayerState> {
     CLIENT_PLAYER_STATE.get_or_init(|| Mutex::new(ServerPlayerState::default()))
 }
 
-fn waypoints() -> &'static Mutex<HashMap<String, Position>> {
+fn waypoints() -> &'static Mutex<WaypointScopes> {
     WAYPOINTS.get_or_init(|| Mutex::new(load_waypoints()))
 }
 
@@ -479,21 +481,22 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     && args[0] == "save" =>
             {
                 if let Some(position) = event.player.entity().position(client) {
-                    save_waypoint(&args[1], block_position(position));
+                    save_waypoint(None, &args[1], block_position(position));
                 }
             }
             RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
                 if let Some(position) = event.player.entity().position(client) {
                     save_waypoint(
+                        None,
                         args.first().map_or("home", String::as_str),
                         block_position(position),
                     );
                 }
             }
             RequestKind::Command { name, args } if name == "home" && args.len() <= 1 => {
-                apply_waypoint_command("go", args.first().map_or("home", String::as_str));
+                apply_waypoint_command("go", args.first().map_or("home", String::as_str), None);
             }
-            RequestKind::Command { name, args } => apply_command(&name, &args),
+            RequestKind::Command { name, args } => apply_command(&name, &args, None),
         }
     }
     release_client_actions(client);
@@ -768,21 +771,28 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     && args[0] == "save" =>
             {
                 if let Some(position) = event.player.entity().position(server) {
-                    save_waypoint(&args[1], block_position(position));
+                    save_waypoint(Some(player_id), &args[1], block_position(position));
                 }
             }
             RequestKind::Command { name, args } if name == "sethome" && args.len() <= 1 => {
                 if let Some(position) = event.player.entity().position(server) {
                     save_waypoint(
+                        Some(player_id),
                         args.first().map_or("home", String::as_str),
                         block_position(position),
                     );
                 }
             }
             RequestKind::Command { name, args } if name == "home" && args.len() <= 1 => {
-                apply_waypoint_command("go", args.first().map_or("home", String::as_str));
+                apply_waypoint_command(
+                    "go",
+                    args.first().map_or("home", String::as_str),
+                    Some(player_id),
+                );
             }
-            RequestKind::Command { name, args } => apply_command(&name, &args),
+            RequestKind::Command { name, args } => {
+                apply_command(&name, &args, Some(player_id));
+            }
         }
     }
     if *active_paused()
@@ -1438,7 +1448,7 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
         .teleport_to_level(server, dimension, [x, y, z], None);
 }
 
-fn apply_command(name: &str, args: &[String]) {
+fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
     match name {
         "forcecancel" | "fc" | "cancel" if args.is_empty() => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -1581,7 +1591,7 @@ fn apply_command(name: &str, args: &[String]) {
         }
         "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel { target: None }),
         "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
-        "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
+        "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1], scope),
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -1642,27 +1652,24 @@ fn reset_setting(name: &str) {
     }
 }
 
-fn apply_waypoint_command(action: &str, name: &str) {
+fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
     match action {
         "save" => {
             let Some(position) = remembered_position() else {
                 return;
             };
-            save_waypoint(name, position);
+            save_waypoint(scope, name, position);
         }
         "delete" => {
-            let snapshot = {
-                let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
-                waypoints.remove(name);
-                waypoints.clone()
-            };
+            let snapshot = delete_waypoint(scope, name);
             persist_waypoints(&snapshot);
         }
         "go" => {
             let target = waypoints()
                 .lock()
                 .expect("Sextant waypoint state poisoned")
-                .get(name)
+                .get(&scope)
+                .and_then(|waypoints| waypoints.get(name))
                 .copied();
             let Some(target) = target else {
                 return;
@@ -1682,13 +1689,27 @@ fn apply_waypoint_command(action: &str, name: &str) {
     }
 }
 
-fn save_waypoint(name: &str, position: Position) {
+fn save_waypoint(scope: Option<u128>, name: &str, position: Position) {
     let snapshot = {
         let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
-        waypoints.insert(name.to_owned(), position);
+        waypoints
+            .entry(scope)
+            .or_default()
+            .insert(name.to_owned(), position);
         waypoints.clone()
     };
     persist_waypoints(&snapshot);
+}
+
+fn delete_waypoint(scope: Option<u128>, name: &str) -> WaypointScopes {
+    let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
+    if let Some(scoped) = waypoints.get_mut(&scope) {
+        scoped.remove(name);
+        if scoped.is_empty() {
+            waypoints.remove(&scope);
+        }
+    }
+    waypoints.clone()
 }
 
 fn block_position(position: [f64; 3]) -> Position {
@@ -1703,21 +1724,45 @@ fn waypoint_path() -> Option<PathBuf> {
     std::env::var_os("SEXTANT_WAYPOINTS_FILE").map(PathBuf::from)
 }
 
-fn load_waypoints() -> HashMap<String, Position> {
+fn load_waypoints() -> WaypointScopes {
     let Some(path) = waypoint_path() else {
-        return HashMap::new();
+        return WaypointScopes::new();
     };
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let Some(bytes) = std::fs::read(path).ok() else {
+        return WaypointScopes::new();
+    };
+    let Ok(entries) = serde_json::from_slice::<HashMap<String, Position>>(&bytes) else {
+        return WaypointScopes::new();
+    };
+    let mut scopes = WaypointScopes::new();
+    for (key, position) in entries {
+        let (scope, name) = key
+            .strip_prefix("player/")
+            .and_then(|value| {
+                let (player, name) = value.split_once('/')?;
+                Some((player.parse::<u128>().ok()?, name.to_owned()))
+            })
+            .map_or((None, key), |(player, name)| (Some(player), name));
+        scopes.entry(scope).or_default().insert(name, position);
+    }
+    scopes
 }
 
-fn persist_waypoints(waypoints: &HashMap<String, Position>) {
+fn persist_waypoints(waypoints: &WaypointScopes) {
     let Some(path) = waypoint_path() else {
         return;
     };
-    let Ok(bytes) = serde_json::to_vec_pretty(waypoints) else {
+    let mut entries = HashMap::new();
+    for (scope, scoped) in waypoints {
+        for (name, position) in scoped {
+            let key = match scope {
+                Some(player) => format!("player/{player}/{name}"),
+                None => name.clone(),
+            };
+            entries.insert(key, *position);
+        }
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(&entries) else {
         return;
     };
     if let Some(parent) = path
@@ -2084,6 +2129,34 @@ mod tests {
             Some(ActiveTask::Surface { target: None })
         ));
         assert!(*active_paused().lock().unwrap());
+    }
+
+    #[test]
+    fn waypoint_scopes_are_isolated_by_player() {
+        waypoints().lock().unwrap().clear();
+        save_waypoint(Some(1), "home", Position { x: 1, y: 2, z: 3 });
+        save_waypoint(Some(2), "home", Position { x: 4, y: 5, z: 6 });
+        save_waypoint(None, "home", Position { x: 7, y: 8, z: 9 });
+
+        let store = waypoints().lock().unwrap();
+        assert_eq!(
+            store
+                .get(&Some(1))
+                .and_then(|waypoints| waypoints.get("home")),
+            Some(&Position { x: 1, y: 2, z: 3 })
+        );
+        assert_eq!(
+            store
+                .get(&Some(2))
+                .and_then(|waypoints| waypoints.get("home")),
+            Some(&Position { x: 4, y: 5, z: 6 })
+        );
+        assert_eq!(
+            store.get(&None).and_then(|waypoints| waypoints.get("home")),
+            Some(&Position { x: 7, y: 8, z: 9 })
+        );
+        drop(store);
+        waypoints().lock().unwrap().clear();
     }
 
     #[test]
