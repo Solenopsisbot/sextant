@@ -30,6 +30,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "come",
     },
     CommandSpec {
+        name: "look",
+        aliases: &[],
+        usage: "look <yaw> <pitch>",
+    },
+    CommandSpec {
         name: "stop",
         aliases: &["cancel"],
         usage: "stop",
@@ -210,6 +215,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant goal get",
     "sextant thisway <distance:integer>",
     "sextant come",
+    "sextant look <yaw:number> <pitch:number>",
     "sextant stop",
     "sextant cancel",
     "sextant forcecancel",
@@ -295,6 +301,10 @@ mod tests {
         assert_eq!(
             find_command("come").map(|command| command.usage),
             Some("come")
+        );
+        assert_eq!(
+            find_command("look").map(|command| command.usage),
+            Some("look <yaw> <pitch>")
         );
         assert_eq!(
             find_command("inventory").map(|command| command.usage),

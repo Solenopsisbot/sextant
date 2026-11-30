@@ -291,6 +291,10 @@ impl Hooks for SextantMod {
                     apply_client_reload(host);
                     return Flow::Cancel;
                 }
+                if name == "look" && args.len() == 2 {
+                    forward_client_look(host, args);
+                    return Flow::Cancel;
+                }
                 if name == "click" && !args.is_empty() {
                     if let Some(player) = host.local_player() {
                         apply_client_click(host, player, args);
@@ -338,6 +342,10 @@ impl Hooks for SextantMod {
             }
             if name == "reload" && args.is_empty() {
                 apply_client_reload(host);
+                return Flow::Cancel;
+            }
+            if name == "look" && args.len() == 2 {
+                forward_client_look(host, args);
                 return Flow::Cancel;
             }
             if name == "click" && !args.is_empty() {
@@ -627,6 +635,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Status => apply_client_status(client, event.player),
             RequestKind::Command { name, args } if name == "come" && args.is_empty() => {
                 apply_client_come(client);
+            }
+            RequestKind::Command { name, args } if name == "look" && args.len() == 2 => {
+                forward_client_look(client, &args);
             }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
                 click_client_key(client, "key.inventory");
@@ -996,6 +1007,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "portal" && args.len() == 4 => {
                 apply_server_portal(server, event.player, &args);
+            }
+            RequestKind::Command { name, args } if name == "look" && args.len() == 2 => {
+                apply_server_look(server, event.player, &args);
             }
             RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
                 if let Some(position) = event.player.entity().position(server) {
@@ -1795,6 +1809,13 @@ fn apply_client_come(client: &mut dyn ClientHost) {
     begin_goal(block_position(camera.position));
 }
 
+fn forward_client_look(client: &mut dyn ClientHost, args: &[String]) {
+    if args.len() != 2 || args[0].parse::<f32>().is_err() || args[1].parse::<f32>().is_err() {
+        return;
+    }
+    let _ = client.send_chat(&format!("/sextant look {} {}", args[0], args[1]));
+}
+
 fn apply_client_crosshair_click(client: &mut dyn ClientHost) {
     let Some(target) = client.crosshair_target() else {
         return;
@@ -1892,6 +1913,18 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
     if let Some(uuid) = found {
         begin_task(ActiveTask::Follow { player: uuid });
     }
+}
+
+fn apply_server_look(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    let (Ok(yaw), Ok(pitch)) = (args[0].parse::<f32>(), args[1].parse::<f32>()) else {
+        return;
+    };
+    if !yaw.is_finite() || !pitch.is_finite() {
+        return;
+    }
+    let _ = player
+        .entity()
+        .set_rotation(server, yaw, pitch.clamp(-90.0, 90.0));
 }
 
 fn setting_value_text(name: &str) -> Option<Text> {
@@ -2855,6 +2888,13 @@ mod tests {
             RequestKind::Command {
                 name: "explore".to_owned(),
                 args: vec!["120".to_owned(), "-40".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#look 90 -15").unwrap().kind,
+            RequestKind::Command {
+                name: "look".to_owned(),
+                args: vec!["90".to_owned(), "-15".to_owned()],
             }
         );
         assert_eq!(

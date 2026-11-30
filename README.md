@@ -37,6 +37,7 @@ are scoped to their submitting player. `cleararea <radius>` repeats the same aut
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, and
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
+`look <yaw> <pitch>` applies an explicit player rotation through the authoritative server path.
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
