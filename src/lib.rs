@@ -58,6 +58,9 @@ enum ActiveTask {
     Explore {
         target: Option<Position>,
     },
+    Follow {
+        player: u128,
+    },
     Surface {
         target: Option<Position>,
     },
@@ -368,9 +371,11 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
             } else {
                 finish_navigation_task();
             }
-            *active_server_player()
-                .lock()
-                .expect("Sextant player state poisoned") = None;
+            if !repeats_after_arrival() {
+                *active_server_player()
+                    .lock()
+                    .expect("Sextant player state poisoned") = None;
+            }
         }
     }
     update_agent_state(current, moved);
@@ -449,6 +454,19 @@ fn resolve_find_task(
             };
             target
         }
+        ActiveTask::Follow { player } => {
+            let Some(target) = host
+                .player(*player)
+                .and_then(|target| target.entity().position(host))
+            else {
+                return;
+            };
+            Position {
+                x: target[0].floor() as i32,
+                y: target[1].floor() as i32,
+                z: target[2].floor() as i32,
+            }
+        }
         ActiveTask::Surface { target } => {
             if target.is_none() {
                 *target = observation::surface_position(host, level, current_block);
@@ -497,8 +515,16 @@ fn is_active_task() -> bool {
                 | ActiveTask::Mine { .. }
                 | ActiveTask::Axis { .. }
                 | ActiveTask::Explore { .. }
+                | ActiveTask::Follow { .. }
                 | ActiveTask::Surface { .. }
         )
+    )
+}
+
+fn repeats_after_arrival() -> bool {
+    matches!(
+        *active_task().lock().expect("Sextant task state poisoned"),
+        Some(ActiveTask::Axis { .. } | ActiveTask::Explore { .. } | ActiveTask::Follow { .. })
     )
 }
 
@@ -630,6 +656,12 @@ fn apply_command(name: &str, args: &[String]) {
             begin_task(ActiveTask::Axis { step });
         }
         "explore" if args.is_empty() => begin_task(ActiveTask::Explore { target: None }),
+        "follow" if args.len() == 1 => {
+            let Some(player) = args[0].parse().ok() else {
+                return;
+            };
+            begin_task(ActiveTask::Follow { player });
+        }
         "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
         "waypoint" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
         "pause" if args.is_empty() => {
@@ -842,6 +874,17 @@ mod tests {
             RequestKind::Command {
                 name: "mine".to_owned(),
                 args: vec!["diamond_ore".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn queues_follow_targets_as_uuid_arguments() {
+        assert_eq!(
+            parse_client_command("sextant follow 42").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["42".to_owned()],
             }
         );
     }
