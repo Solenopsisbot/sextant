@@ -1382,6 +1382,17 @@ fn resolve_find_task(
             if target.is_none() {
                 *target =
                     observation::find_mature_crop(host, level, current_block, FIND_RADIUS, crop);
+                if crop == "*" {
+                    if let Some(found) = *target {
+                        if let Some(block) = level
+                            .block(host, [found.x, found.y, found.z])
+                            .and_then(|block| block.id(host))
+                            .and_then(observation::crop_name_for_block)
+                        {
+                            *crop = block.to_owned();
+                        }
+                    }
+                }
             }
             let Some(found) = *target else {
                 return;
@@ -2682,16 +2693,12 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 });
             }
         }
-        "farm" if (1..=2).contains(&args.len()) => {
-            let remaining = args
-                .get(1)
-                .and_then(|count| count.parse::<u32>().ok())
-                .filter(|count| *count > 0);
-            if args.len() == 2 && remaining.is_none() {
+        "farm" if args.len() <= 2 => {
+            let Some((crop, remaining)) = farm_arguments(args) else {
                 return;
-            }
+            };
             begin_task(ActiveTask::Farm {
-                crop: args[0].clone(),
+                crop,
                 target: None,
                 last_scan: None,
                 remaining,
@@ -3344,6 +3351,30 @@ fn mine_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
     (!blocks.is_empty()).then(|| (blocks.join("\0"), count))
 }
 
+fn farm_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
+    match args {
+        [] => Some(("*".to_owned(), None)),
+        [crop] => crop
+            .parse::<u32>()
+            .ok()
+            .filter(|count| *count > 0)
+            .map_or_else(
+                || Some((crop.clone(), None)),
+                |count| Some(("*".to_owned(), Some(count))),
+            ),
+        [crop, count] => {
+            if let Some(count) = count.parse::<u32>().ok().filter(|count| *count > 0) {
+                return Some((crop.clone(), Some(count)));
+            }
+            if let Some(count) = crop.parse::<u32>().ok().filter(|count| *count > 0) {
+                return Some(("*".to_owned(), Some(count)));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
     settings.allow_sprint && delta != [0.0; 3]
 }
@@ -3887,6 +3918,23 @@ mod tests {
         assert_eq!(
             mine_arguments(&["0".to_owned(), "diamond_ore".to_owned()]),
             None
+        );
+    }
+
+    #[test]
+    fn farm_discovers_supported_crops_when_crop_is_omitted() {
+        assert_eq!(farm_arguments(&[]), Some(("*".to_owned(), None)));
+        assert_eq!(
+            farm_arguments(&["3".to_owned()]),
+            Some(("*".to_owned(), Some(3)))
+        );
+        assert_eq!(
+            farm_arguments(&["wheat".to_owned(), "3".to_owned()]),
+            Some(("wheat".to_owned(), Some(3)))
+        );
+        assert_eq!(
+            farm_arguments(&["3".to_owned(), "wheat".to_owned()]),
+            Some(("*".to_owned(), Some(3)))
         );
     }
 

@@ -150,9 +150,7 @@ pub fn find_mature_crop(
     radius: i32,
     crop: &str,
 ) -> Option<Position> {
-    let Some((block, maximum_age, _seed)) = crop_spec(crop) else {
-        return None;
-    };
+    let requested = crop.strip_prefix("minecraft:").unwrap_or(crop);
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
     for x in center.x - radius..=center.x + radius {
@@ -165,9 +163,9 @@ pub fn find_mature_crop(
                 let Some(id) = actual.id(host) else {
                     continue;
                 };
-                if !block_id_matches(id, block) {
+                let Some((_block, maximum_age, _seed)) = mature_crop_spec(requested, id) else {
                     continue;
-                }
+                };
                 let age = level
                     .block_property(host, [x, y, z], "age")
                     .and_then(|value| value.parse::<u8>().ok());
@@ -202,6 +200,38 @@ pub fn crop_spec(crop: &str) -> Option<(&'static str, u8, &'static str)> {
         "sweet_berry_bush" | "sweet_berries" => Some(("sweet_berry_bush", 3, "sweet_berries")),
         _ => None,
     }
+}
+
+const SUPPORTED_CROPS: &[(&str, u8, &str)] = &[
+    ("wheat", 7, "wheat_seeds"),
+    ("carrots", 7, "carrot"),
+    ("potatoes", 7, "potato"),
+    ("beetroots", 3, "beetroot_seeds"),
+    ("nether_wart", 3, "nether_wart"),
+    ("melon_stem", 7, "melon_seeds"),
+    ("pumpkin_stem", 7, "pumpkin_seeds"),
+    ("torchflower", 1, "torchflower_seeds"),
+    ("pitcher_crop", 4, "pitcher_pod"),
+    ("sweet_berry_bush", 3, "sweet_berries"),
+];
+
+fn mature_crop_spec(crop: &str, actual: &str) -> Option<(&'static str, u8, &'static str)> {
+    if matches!(crop, "*" | "all") {
+        return SUPPORTED_CROPS
+            .iter()
+            .find(|(candidate, _, _)| block_id_matches(actual, candidate))
+            .copied();
+    }
+    let spec = crop_spec(crop)?;
+    block_id_matches(actual, spec.0).then_some(spec)
+}
+
+pub fn crop_name_for_block(block: &str) -> Option<&'static str> {
+    let block = block.strip_prefix("minecraft:").unwrap_or(block);
+    SUPPORTED_CROPS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == block)
+        .map(|(candidate, _, _)| *candidate)
 }
 
 /// Finds the first walkable air block above the highest solid block in the current column.
@@ -280,7 +310,9 @@ fn block_key(id: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_id_matches, block_id_matches_any, crop_spec, is_air_id};
+    use super::{
+        block_id_matches, block_id_matches_any, crop_name_for_block, crop_spec, is_air_id,
+    };
 
     #[test]
     fn recognizes_only_vanilla_air_blocks_as_empty() {
@@ -325,5 +357,7 @@ mod tests {
             Some(("pitcher_crop", 4, "pitcher_pod"))
         );
         assert_eq!(crop_spec("unknown"), None);
+        assert_eq!(crop_name_for_block("minecraft:wheat"), Some("wheat"));
+        assert_eq!(crop_name_for_block("minecraft:stone"), None);
     }
 }

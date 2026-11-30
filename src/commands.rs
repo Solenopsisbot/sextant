@@ -102,7 +102,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "farm",
         aliases: &[],
-        usage: "farm <crop> [count]",
+        usage: "farm [crop] [count]",
     },
     CommandSpec {
         name: "tunnel",
@@ -263,7 +263,10 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant follow players",
     "sextant follow entities",
     "sextant follow entity <type:word>",
-    "sextant farm <crop:word> [count:integer]",
+    "sextant farm",
+    "sextant farm <crop:word>",
+    "sextant farm <crop:word> <count:integer>",
+    "sextant farm <count:integer>",
     "sextant tunnel",
     "sextant tunnel <height:integer> <width:integer> <length:integer>",
     "sextant surface",
