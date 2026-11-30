@@ -42,6 +42,8 @@ non-air blocks within the requested radius. `goto <block>` is an alias for the s
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
 selects the nearest unloaded chunk in deterministic rings around its origin, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
+`explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
+`[{"x":0,"z":0}]`. Listed chunks are skipped in normal mode, while `invert` restricts exploration to listed chunks.
 `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
 find and mine targets to the submitting player. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
 or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint list`

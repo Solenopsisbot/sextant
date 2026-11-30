@@ -33,6 +33,7 @@ use mod_api::{
     RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent, SwapWith,
     Text,
 };
+use serde::Deserialize;
 
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
@@ -49,10 +50,12 @@ static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
 type WaypointScopes = HashMap<Option<u128>, HashMap<String, Position>>;
 type SelectionScopes = HashMap<Option<u128>, Selection>;
 type BlacklistScopes = HashMap<Option<u128>, HashSet<String>>;
+type ExploreFilterScopes = HashMap<Option<u128>, ExploreFilter>;
 
 static WAYPOINTS: OnceLock<Mutex<WaypointScopes>> = OnceLock::new();
 static SELECTIONS: OnceLock<Mutex<SelectionScopes>> = OnceLock::new();
 static BLACKLISTS: OnceLock<Mutex<BlacklistScopes>> = OnceLock::new();
+static EXPLORE_FILTERS: OnceLock<Mutex<ExploreFilterScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
@@ -135,6 +138,18 @@ struct BuildPlacement {
 struct Selection {
     pos1: Option<Position>,
     pos2: Option<Position>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExploreFilter {
+    chunks: HashSet<[i32; 2]>,
+    invert: bool,
+}
+
+#[derive(Deserialize)]
+struct ExploreFilterPoint {
+    x: i32,
+    z: i32,
 }
 
 #[derive(Default)]
@@ -236,6 +251,10 @@ fn selections() -> &'static Mutex<SelectionScopes> {
 
 fn blacklists() -> &'static Mutex<BlacklistScopes> {
     BLACKLISTS.get_or_init(|| Mutex::new(BlacklistScopes::new()))
+}
+
+fn explore_filters() -> &'static Mutex<ExploreFilterScopes> {
+    EXPLORE_FILTERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -1493,7 +1512,7 @@ fn resolve_find_task(
                 let Some(origin) = *origin else {
                     return;
                 };
-                *target = Some(next_explore_target(host, level, origin, *step));
+                *target = Some(next_explore_target(host, level, origin, *step, scope));
             }
             let Some(target) = *target else {
                 return;
@@ -2900,6 +2919,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 step: 0,
             });
         }
+        "explorefilter" if args.len() == 1 || args.len() == 2 => {
+            apply_explore_filter(args, scope);
+        }
         "follow" if args.len() == 1 => {
             let Some(player) = args[0].parse().ok() else {
                 return;
@@ -3281,6 +3303,24 @@ fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
     }
 }
 
+fn apply_explore_filter(args: &[String], scope: Option<u128>) {
+    let Some(path) = args.first() else {
+        return;
+    };
+    let invert = args.get(1).is_some_and(|value| value.eq_ignore_ascii_case("invert"));
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(points) = serde_json::from_slice::<Vec<ExploreFilterPoint>>(&bytes) else {
+        return;
+    };
+    let chunks = points.into_iter().map(|point| [point.x, point.z]).collect();
+    explore_filters()
+        .lock()
+        .expect("Sextant exploration filter state poisoned")
+        .insert(scope, ExploreFilter { chunks, invert });
+}
+
 fn save_waypoint(scope: Option<u128>, name: &str, position: Position) {
     let snapshot = {
         let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
@@ -3550,16 +3590,23 @@ fn next_explore_target(
     level: LevelRef,
     origin: Position,
     step: u32,
+    scope: Option<u128>,
 ) -> Position {
     let loaded = level.loaded_chunks(host).unwrap_or_default();
     let origin_chunk = [origin.x.div_euclid(16), origin.z.div_euclid(16)];
+    let filter = explore_filters()
+        .lock()
+        .expect("Sextant exploration filter state poisoned")
+        .get(&scope)
+        .cloned();
+    let candidate = |chunk: [i32; 2]| explore_filter_allows(filter.as_ref(), chunk);
     for ring in 0..=8_i32 {
         for x in origin_chunk[0] - ring..=origin_chunk[0] + ring {
             for z in [origin_chunk[1] - ring, origin_chunk[1] + ring] {
                 if ring == 0 && z != origin_chunk[1] {
                     continue;
                 }
-                if !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
+                if candidate([x, z]) && !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
                     return Position {
                         x: x.saturating_mul(16).saturating_add(8),
                         y: origin.y,
@@ -3570,7 +3617,7 @@ fn next_explore_target(
         }
         for z in origin_chunk[1] - ring + 1..=origin_chunk[1] + ring - 1 {
             for x in [origin_chunk[0] - ring, origin_chunk[0] + ring] {
-                if !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
+                if candidate([x, z]) && !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
                     return Position {
                         x: x.saturating_mul(16).saturating_add(8),
                         y: origin.y,
@@ -3586,6 +3633,10 @@ fn next_explore_target(
         y: origin.y,
         z: origin.z.saturating_add(distance),
     }
+}
+
+fn explore_filter_allows(filter: Option<&ExploreFilter>, chunk: [i32; 2]) -> bool {
+    filter.is_none_or(|filter| filter.invert == filter.chunks.contains(&chunk))
 }
 
 fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
@@ -4252,6 +4303,22 @@ mod tests {
             "minecraft:stone"
         )
         .is_none());
+    }
+
+    #[test]
+    fn exploration_filters_skip_or_retain_listed_chunks() {
+        let filter = ExploreFilter {
+            chunks: HashSet::from([[2, -1]]),
+            invert: false,
+        };
+        assert!(!explore_filter_allows(Some(&filter), [2, -1]));
+        assert!(explore_filter_allows(Some(&filter), [3, -1]));
+        let inverted = ExploreFilter {
+            invert: true,
+            ..filter
+        };
+        assert!(explore_filter_allows(Some(&inverted), [2, -1]));
+        assert!(!explore_filter_allows(Some(&inverted), [3, -1]));
     }
 
     #[test]

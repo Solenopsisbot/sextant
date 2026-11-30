@@ -95,6 +95,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "explore [x z]",
     },
     CommandSpec {
+        name: "explorefilter",
+        aliases: &[],
+        usage: "explorefilter <path> [invert]",
+    },
+    CommandSpec {
         name: "follow",
         aliases: &[],
         usage: "follow <uuid>|player <name>|players|entities|entity <type>",
@@ -283,6 +288,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant build <blueprint:text> <x:number> <y:number> <z:number>",
     "sextant explore",
     "sextant explore <x:number> <z:number>",
+    "sextant explorefilter <path:word>",
+    "sextant explorefilter <path:word> invert",
     "sextant follow <uuid:word>",
     "sextant follow player <name:word>",
     "sextant follow players",
