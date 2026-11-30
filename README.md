@@ -24,7 +24,9 @@ collision-aware goal stepping on both logical sides. Nearby goals use the observ
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine <block>` task uses the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
-are scoped to their submitting player.
+are scoped to their submitting player. `axis <direction>` advances in a fixed directional segment, `explore`
+continues through successive exploration segments, and `surface` selects the highest walkable position in the
+current loaded column.
 
 ## Control API
 

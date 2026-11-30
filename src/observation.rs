@@ -63,6 +63,20 @@ pub fn find_block(
     nearest
 }
 
+/// Finds the first walkable air block above the highest solid block in the current column.
+pub fn surface_position(host: &dyn Host, level: LevelRef, center: Position) -> Option<Position> {
+    let (min_y, height) = level.height(host)?;
+    let top = min_y.saturating_add(height).saturating_sub(1);
+    (min_y..=top)
+        .rev()
+        .map(|y| Position {
+            x: center.x,
+            y,
+            z: center.z,
+        })
+        .find(|position| walkable(host, level, *position))
+}
+
 fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
     level
         .block(host, [position.x, position.y, position.z])
@@ -75,6 +89,11 @@ fn is_known_solid(host: &dyn Host, level: LevelRef, position: [i32; 3]) -> bool 
         .block(host, position)
         .and_then(|block| block.id(host))
         .is_some_and(|id| !is_air_id(id))
+}
+
+fn walkable(host: &dyn Host, level: LevelRef, position: Position) -> bool {
+    is_air(host, level, position)
+        && is_known_solid(host, level, [position.x, position.y - 1, position.z])
 }
 
 fn is_air_id(id: &str) -> bool {

@@ -50,6 +50,15 @@ enum ActiveTask {
         target: Option<Position>,
         last_scan: Option<Instant>,
     },
+    Axis {
+        step: [i32; 3],
+    },
+    Explore {
+        target: Option<Position>,
+    },
+    Surface {
+        target: Option<Position>,
+    },
 }
 
 pub fn control_hub() -> Arc<ControlHub> {
@@ -265,7 +274,7 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
         *active_goal().lock().expect("Sextant goal state poisoned") = None;
-        finish_find_task();
+        finish_navigation_task();
     }
     update_agent_state(current, moved);
 }
@@ -307,7 +316,7 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         .lock()
         .expect("Sextant player state poisoned")
         .is_none()
-        && is_block_task()
+        && is_active_task()
     {
         *active_server_player()
             .lock()
@@ -340,14 +349,19 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         .move_by(server, delta, MoveCause::SelfMovement)
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
-        let complete = active_mine_target().map_or(true, |block| {
+        let mine = active_mine_target();
+        let complete = mine.map_or(true, |block| {
             event
                 .player
                 .destroy_block(server, [block.x, block.y, block.z], false)
         });
         if complete {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            finish_block_task();
+            if mine.is_some() {
+                finish_block_task();
+            } else {
+                finish_navigation_task();
+            }
             *active_server_player()
                 .lock()
                 .expect("Sextant player state poisoned") = None;
@@ -381,7 +395,10 @@ fn resolve_find_task(
         z: current[2].floor() as i32,
     };
     let mut task = active_task().lock().expect("Sextant task state poisoned");
-    let Some(
+    let Some(task) = task.as_mut() else {
+        return;
+    };
+    let goal = match task {
         ActiveTask::Find {
             block,
             target,
@@ -391,25 +408,50 @@ fn resolve_find_task(
             block,
             target,
             last_scan,
+        } => {
+            if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            *last_scan = Some(Instant::now());
+            if target.is_none() {
+                *target = observation::find_block(host, level, current_block, FIND_RADIUS, block);
+            }
+            let Some(found) = *target else {
+                return;
+            };
+            Position {
+                x: found.x,
+                y: found.y + 1,
+                z: found.z,
+            }
+        }
+        ActiveTask::Axis { step } => Position {
+            x: current_block.x.saturating_add(step[0]),
+            y: current_block.y.saturating_add(step[1]),
+            z: current_block.z.saturating_add(step[2]),
         },
-    ) = task.as_mut()
-    else {
-        return;
-    };
-    if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
-        return;
-    }
-    *last_scan = Some(Instant::now());
-    if target.is_none() {
-        *target = observation::find_block(host, level, current_block, FIND_RADIUS, block);
-    }
-    let Some(found) = *target else {
-        return;
-    };
-    let goal = Position {
-        x: found.x,
-        y: found.y + 1,
-        z: found.z,
+        ActiveTask::Explore { target } => {
+            if target.is_none() {
+                *target = Some(Position {
+                    x: current_block.x.saturating_add(32),
+                    y: current_block.y,
+                    z: current_block.z.saturating_add(32),
+                });
+            }
+            let Some(target) = *target else {
+                return;
+            };
+            target
+        }
+        ActiveTask::Surface { target } => {
+            if target.is_none() {
+                *target = observation::surface_position(host, level, current_block);
+            }
+            let Some(target) = *target else {
+                return;
+            };
+            target
+        }
     };
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(goal);
     let engine = if server_side {
@@ -432,19 +474,25 @@ fn finish_block_task() {
     }
 }
 
-fn finish_find_task() {
-    if matches!(
-        *active_task().lock().expect("Sextant task state poisoned"),
-        Some(ActiveTask::Find { .. })
-    ) {
-        *active_task().lock().expect("Sextant task state poisoned") = None;
+fn finish_navigation_task() {
+    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    match task.as_mut() {
+        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. }) => *task = None,
+        Some(ActiveTask::Explore { target }) => *target = None,
+        _ => {}
     }
 }
 
-fn is_block_task() -> bool {
+fn is_active_task() -> bool {
     matches!(
         *active_task().lock().expect("Sextant task state poisoned"),
-        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. })
+        Some(
+            ActiveTask::Find { .. }
+                | ActiveTask::Mine { .. }
+                | ActiveTask::Axis { .. }
+                | ActiveTask::Explore { .. }
+                | ActiveTask::Surface { .. }
+        )
     )
 }
 
@@ -569,6 +617,14 @@ fn apply_command(name: &str, args: &[String]) {
                 .expect("Sextant navigation state poisoned")
                 .stop();
         }
+        "axis" if args.len() == 1 => {
+            let Some(step) = axis_step(&args[0]) else {
+                return;
+            };
+            begin_task(ActiveTask::Axis { step });
+        }
+        "explore" if args.is_empty() => begin_task(ActiveTask::Explore { target: None }),
+        "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -590,6 +646,31 @@ fn apply_command(name: &str, args: &[String]) {
                 .set(&args[0], value);
         }
         _ => {}
+    }
+}
+
+fn begin_task(task: ActiveTask) {
+    *active_goal().lock().expect("Sextant goal state poisoned") = None;
+    *active_task().lock().expect("Sextant task state poisoned") = Some(task);
+    client_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .stop();
+    server_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .stop();
+}
+
+fn axis_step(direction: &str) -> Option<[i32; 3]> {
+    match direction.to_ascii_lowercase().as_str() {
+        "north" | "-z" => Some([0, 0, -32]),
+        "south" | "+z" => Some([0, 0, 32]),
+        "east" | "+x" => Some([32, 0, 0]),
+        "west" | "-x" => Some([-32, 0, 0]),
+        "up" | "+y" => Some([0, 32, 0]),
+        "down" | "-y" => Some([0, -32, 0]),
+        _ => None,
     }
 }
 
@@ -704,6 +785,14 @@ mod tests {
         );
         assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
         assert_eq!(parse_setting_value("yes"), None);
+    }
+
+    #[test]
+    fn accepts_named_and_signed_axis_directions() {
+        assert_eq!(axis_step("north"), Some([0, 0, -32]));
+        assert_eq!(axis_step("+x"), Some([32, 0, 0]));
+        assert_eq!(axis_step("DOWN"), Some([0, -32, 0]));
+        assert_eq!(axis_step("diagonal"), None);
     }
 
     #[test]
