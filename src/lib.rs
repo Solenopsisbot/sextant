@@ -425,7 +425,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         *active_goal().lock().expect("Sextant goal state poisoned") = None;
         finish_navigation_task();
     }
-    update_agent_state(current, moved);
+    update_agent_state(current, moved, None);
 }
 
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
@@ -598,7 +598,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
         }
     }
-    update_agent_state(current, moved);
+    update_agent_state(current, moved, Some(event.player.uuid()));
 }
 
 const LOCAL_PLAN_RADIUS: i32 = 8;
@@ -996,16 +996,20 @@ fn planned_step(
     }
 }
 
-fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
+fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) {
     let position = Some(Position {
         x: (current[0] + moved[0]).floor() as i32,
         y: (current[1] + moved[1]).floor() as i32,
         z: (current[2] + moved[2]).floor() as i32,
     });
-    control_hub().update_state(AgentState {
+    let state = AgentState {
         position,
         active: moved != [0.0; 3],
-    });
+    };
+    match player {
+        Some(player) => control_hub().update_state_for_player(player, state),
+        None => control_hub().update_state(state),
+    }
 }
 
 fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {

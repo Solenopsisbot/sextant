@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,7 +30,7 @@ pub struct ControlRequest {
 pub struct ControlHub {
     queue: Mutex<VecDeque<ControlRequest>>,
     next_id: AtomicU64,
-    state: Mutex<AgentState>,
+    states: Mutex<HashMap<Option<u128>, AgentState>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,13 +87,38 @@ impl ControlHub {
     }
 
     pub fn update_state(&self, state: AgentState) {
-        *self.state.lock().expect("Sextant state poisoned") = state;
+        self.states
+            .lock()
+            .expect("Sextant state poisoned")
+            .insert(None, state);
+    }
+
+    pub fn update_state_for_player(&self, player: u128, state: AgentState) {
+        self.states
+            .lock()
+            .expect("Sextant state poisoned")
+            .insert(Some(player), state);
     }
 
     pub fn state(&self, request_id: impl Into<String>) -> ControlResponse {
-        let state = self.state.lock().expect("Sextant state poisoned").clone();
+        self.state_for_player(request_id, None)
+    }
+
+    pub fn state_for_player(
+        &self,
+        request_id: impl Into<String>,
+        player: Option<u128>,
+    ) -> ControlResponse {
+        let state = self
+            .states
+            .lock()
+            .expect("Sextant state poisoned")
+            .get(&player)
+            .cloned()
+            .unwrap_or_default();
         ControlResponse::State {
             request_id: request_id.into(),
+            player,
             position: state.position,
             active: state.active,
         }
@@ -108,6 +133,8 @@ pub enum ControlResponse {
     },
     State {
         request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        player: Option<u128>,
         position: Option<Position>,
         active: bool,
     },
@@ -191,8 +218,46 @@ mod tests {
             hub.state("state-1"),
             ControlResponse::State {
                 request_id: "state-1".to_owned(),
+                player: None,
                 position: Some(Position { x: 1, y: 2, z: 3 }),
                 active: true,
+            }
+        );
+    }
+
+    #[test]
+    fn state_snapshots_are_isolated_by_player() {
+        let hub = ControlHub::default();
+        hub.update_state_for_player(
+            11,
+            AgentState {
+                position: Some(Position { x: 1, y: 2, z: 3 }),
+                active: true,
+            },
+        );
+        hub.update_state_for_player(
+            22,
+            AgentState {
+                position: Some(Position { x: 7, y: 8, z: 9 }),
+                active: false,
+            },
+        );
+        assert_eq!(
+            hub.state_for_player("p1", Some(11)),
+            ControlResponse::State {
+                request_id: "p1".to_owned(),
+                player: Some(11),
+                position: Some(Position { x: 1, y: 2, z: 3 }),
+                active: true,
+            }
+        );
+        assert_eq!(
+            hub.state_for_player("p2", Some(22)),
+            ControlResponse::State {
+                request_id: "p2".to_owned(),
+                player: Some(22),
+                position: Some(Position { x: 7, y: 8, z: 9 }),
+                active: false,
             }
         );
     }

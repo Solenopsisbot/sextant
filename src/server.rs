@@ -127,9 +127,16 @@ fn handle_connection(
 }
 
 fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
-    match (request.method.as_str(), request.path.as_str()) {
+    let (path, query) = request
+        .path
+        .split_once('?')
+        .map_or((request.path.as_str(), ""), |(path, query)| (path, query));
+    match (request.method.as_str(), path) {
         ("GET", "/health") => (200, r#"{"ok":true}"#.to_owned()),
-        ("GET", "/state") => json_response(&hub.state("http-state")),
+        ("GET", "/state") => {
+            let player = query_player(query);
+            json_response(&hub.state_for_player("http-state", player))
+        }
         ("GET", "/settings") => json_response(&ControlResponse::Settings {
             request_id: "http-settings".to_owned(),
             settings: crate::navigation_settings(),
@@ -146,7 +153,7 @@ fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlR
     let player = request.player;
     let request_id = request.request_id;
     match request.kind {
-        RequestKind::Status => hub.state(request_id),
+        RequestKind::Status => hub.state_for_player(request_id, player),
         RequestKind::Command { ref name, ref args } if name == "get" && args.len() == 1 => {
             ControlResponse::Settings {
                 request_id,
@@ -155,6 +162,13 @@ fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlR
         }
         kind => hub.submit_for_player(request_id, player, kind),
     }
+}
+
+fn query_player(query: &str) -> Option<u128> {
+    query.split('&').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        (name == "player").then(|| value.parse().ok()).flatten()
+    })
 }
 
 fn json_response(response: &ControlResponse) -> (u16, String) {
@@ -415,5 +429,27 @@ mod tests {
         let queued = hub.take_for_player(42).unwrap();
         assert_eq!(queued.request_id, "http-1");
         assert_eq!(queued.player, Some(42));
+    }
+
+    #[test]
+    fn routes_player_state_queries_to_the_requested_snapshot() {
+        let hub = ControlHub::default();
+        hub.update_state_for_player(
+            42,
+            crate::control::AgentState {
+                position: Some(crate::planner::Position { x: 4, y: 5, z: 6 }),
+                active: true,
+            },
+        );
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/state?player=42".to_owned(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        };
+        let (status, body) = route_http(&request, &hub);
+        assert_eq!(status, 200);
+        assert!(body.contains("\"player\":42"));
+        assert!(body.contains("\"x\":4"));
     }
 }
