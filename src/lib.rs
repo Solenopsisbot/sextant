@@ -349,11 +349,11 @@ impl Hooks for SextantMod {
                     Ok(0)
                 }),
         );
-        for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
-            !usage.starts_with("sextant goto")
-                && !usage.starts_with("sextant go ")
-                && *usage != "sextant stop"
-        }) {
+        for usage in CLIENT_USAGES
+            .iter()
+            .copied()
+            .filter(|usage| !usage.starts_with("sextant goto") && *usage != "sextant stop")
+        {
             let action = usage
                 .split_whitespace()
                 .nth(1)
@@ -1452,7 +1452,7 @@ fn apply_command(name: &str, args: &[String]) {
             };
             begin_goal(target);
         }
-        "goal" if args.len() == 3 => {
+        "go" | "goal" if args.len() == 3 => {
             let Some(target) = parse_position(args) else {
                 return;
             };
