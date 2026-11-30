@@ -22,6 +22,8 @@ The implementation is clean-room. It uses public behavior and documentation rath
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
+Navigation honors the `allowSprint`, `allowJump`, `maxFallHeight`, and `maxSearchNodes` settings on both logical
+sides. `reload` reapplies the settings file and refreshes active planners without restarting the game.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine <block> [count]` task uses the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
