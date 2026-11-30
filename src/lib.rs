@@ -591,6 +591,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "come" && args.is_empty() => {
                 apply_client_come(client);
             }
+            RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
+                click_client_key(client, "key.inventory");
+            }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
             }
@@ -1742,6 +1745,12 @@ fn apply_client_come(client: &mut dyn ClientHost) {
     begin_goal(block_position(camera.position));
 }
 
+fn click_client_key(client: &mut dyn ClientHost, name: &str) {
+    if let Ok(mapping) = client.vanilla_key_mapping(name) {
+        let _ = mapping.click(client);
+    }
+}
+
 fn apply_client_version(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.version", Vec::new()));
 }
@@ -2691,6 +2700,13 @@ mod tests {
             parse_baritone_chat("#come").unwrap().kind,
             RequestKind::Command {
                 name: "come".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#inventory").unwrap().kind,
+            RequestKind::Command {
+                name: "inventory".to_owned(),
                 args: Vec::new(),
             }
         );

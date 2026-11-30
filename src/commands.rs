@@ -145,6 +145,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "item <item>",
     },
     CommandSpec {
+        name: "inventory",
+        aliases: &[],
+        usage: "inventory",
+    },
+    CommandSpec {
         name: "sel",
         aliases: &[],
         usage: "sel <pos1|pos2|clear|reset|get> [x y z]",
@@ -233,6 +238,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant craft <item:word> [all:word]",
     "sextant click <slot:integer> [mode:word]",
     "sextant item <item:word>",
+    "sextant inventory",
     "sextant sel <action:word>",
     "sextant sel <action:word> <x:number> <y:number> <z:number>",
     "sextant waypoint <action:word> <name:word>",
@@ -278,6 +284,10 @@ mod tests {
         assert_eq!(
             find_command("come").map(|command| command.usage),
             Some("come")
+        );
+        assert_eq!(
+            find_command("inventory").map(|command| command.usage),
+            Some("inventory")
         );
         assert_eq!(
             find_command("top").map(|command| command.name),
