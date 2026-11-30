@@ -137,7 +137,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "click",
         aliases: &[],
-        usage: "click <slot> [left|right|quick|swap|throw|clone]",
+        usage: "click [slot] [left|right|quick|swap|throw|clone]",
     },
     CommandSpec {
         name: "item",
@@ -237,6 +237,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant elytra <action:word>",
     "sextant craft <item:word> [all:word]",
     "sextant click <slot:integer> [mode:word]",
+    "sextant click",
     "sextant item <item:word>",
     "sextant inventory",
     "sextant sel <action:word>",
@@ -288,6 +289,10 @@ mod tests {
         assert_eq!(
             find_command("inventory").map(|command| command.usage),
             Some("inventory")
+        );
+        assert_eq!(
+            find_command("click").map(|command| command.usage),
+            Some("click [slot] [left|right|quick|swap|throw|clone]")
         );
         assert_eq!(
             find_command("top").map(|command| command.name),

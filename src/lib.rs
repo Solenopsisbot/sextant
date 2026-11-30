@@ -297,6 +297,10 @@ impl Hooks for SextantMod {
                     }
                     return Flow::Cancel;
                 }
+                if name == "click" && args.is_empty() {
+                    apply_client_crosshair_click(host);
+                    return Flow::Cancel;
+                }
                 if name == "item" && args.len() == 1 {
                     if let Some(player) = host.local_player() {
                         apply_client_item(host, player, args);
@@ -340,6 +344,10 @@ impl Hooks for SextantMod {
                 if let Some(player) = host.local_player() {
                     apply_client_click(host, player, args);
                 }
+                return Flow::Cancel;
+            }
+            if name == "click" && args.is_empty() {
+                apply_client_crosshair_click(host);
                 return Flow::Cancel;
             }
             if name == "item" && args.len() == 1 {
@@ -593,6 +601,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
                 click_client_key(client, "key.inventory");
+            }
+            RequestKind::Command { name, args } if name == "click" && args.is_empty() => {
+                apply_client_crosshair_click(client);
             }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
@@ -1745,6 +1756,27 @@ fn apply_client_come(client: &mut dyn ClientHost) {
     begin_goal(block_position(camera.position));
 }
 
+fn apply_client_crosshair_click(client: &mut dyn ClientHost) {
+    let Some(target) = client.crosshair_target() else {
+        return;
+    };
+    let target = match target {
+        mod_api::CrosshairTarget::Block { pos, .. } => Position {
+            x: pos.x,
+            y: pos.y.saturating_add(1),
+            z: pos.z,
+        },
+        mod_api::CrosshairTarget::Entity { entity, .. } => {
+            let Some(position) = entity.position(client) else {
+                return;
+            };
+            block_position(position)
+        }
+        _ => return,
+    };
+    begin_goal(target);
+}
+
 fn click_client_key(client: &mut dyn ClientHost, name: &str) {
     if let Ok(mapping) = client.vanilla_key_mapping(name) {
         let _ = mapping.click(client);
@@ -2707,6 +2739,13 @@ mod tests {
             parse_baritone_chat("#inventory").unwrap().kind,
             RequestKind::Command {
                 name: "inventory".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#click").unwrap().kind,
+            RequestKind::Command {
+                name: "click".to_owned(),
                 args: Vec::new(),
             }
         );
