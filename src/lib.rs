@@ -61,6 +61,9 @@ enum ActiveTask {
     Follow {
         player: u128,
     },
+    Tunnel {
+        target: Option<Position>,
+    },
     Surface {
         target: Option<Position>,
     },
@@ -271,7 +274,8 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
         return;
     };
     let level = event.player.level(client);
-    resolve_find_task(client, level, current, false);
+    let rotation = event.player.entity().rotation(client);
+    resolve_find_task(client, level, current, rotation, false);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         return;
     };
@@ -349,7 +353,8 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         return;
     };
     let level = event.player.level(server);
-    resolve_find_task(server, level, current, true);
+    let rotation = event.player.entity().rotation(server);
+    resolve_find_task(server, level, current, rotation, true);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         return;
     };
@@ -388,6 +393,7 @@ fn resolve_find_task(
     host: &dyn mod_api::Host,
     level: Option<LevelRef>,
     current: [f64; 3],
+    rotation: Option<[f32; 2]>,
     server_side: bool,
 ) {
     if active_goal()
@@ -467,6 +473,20 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
+        ActiveTask::Tunnel { target } => {
+            if target.is_none() {
+                let direction = tunnel_direction(rotation);
+                *target = Some(Position {
+                    x: current_block.x.saturating_add(direction[0]),
+                    y: current_block.y.saturating_add(direction[1]),
+                    z: current_block.z.saturating_add(direction[2]),
+                });
+            }
+            let Some(_target) = *target else {
+                return;
+            };
+            current_block
+        }
         ActiveTask::Surface { target } => {
             if target.is_none() {
                 *target = observation::surface_position(host, level, current_block);
@@ -490,18 +510,20 @@ fn resolve_find_task(
 }
 
 fn finish_block_task() {
-    if matches!(
-        *active_task().lock().expect("Sextant task state poisoned"),
-        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. })
-    ) {
-        *active_task().lock().expect("Sextant task state poisoned") = None;
+    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    match task.as_mut() {
+        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. }) => *task = None,
+        Some(ActiveTask::Tunnel { target }) => *target = None,
+        _ => {}
     }
 }
 
 fn finish_navigation_task() {
     let mut task = active_task().lock().expect("Sextant task state poisoned");
     match task.as_mut() {
-        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. }) => *task = None,
+        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. } | ActiveTask::Tunnel { .. }) => {
+            *task = None;
+        }
         Some(ActiveTask::Explore { target }) => *target = None,
         _ => {}
     }
@@ -516,6 +538,7 @@ fn is_active_task() -> bool {
                 | ActiveTask::Axis { .. }
                 | ActiveTask::Explore { .. }
                 | ActiveTask::Follow { .. }
+                | ActiveTask::Tunnel { .. }
                 | ActiveTask::Surface { .. }
         )
     )
@@ -524,7 +547,12 @@ fn is_active_task() -> bool {
 fn repeats_after_arrival() -> bool {
     matches!(
         *active_task().lock().expect("Sextant task state poisoned"),
-        Some(ActiveTask::Axis { .. } | ActiveTask::Explore { .. } | ActiveTask::Follow { .. })
+        Some(
+            ActiveTask::Axis { .. }
+                | ActiveTask::Explore { .. }
+                | ActiveTask::Follow { .. }
+                | ActiveTask::Tunnel { .. },
+        )
     )
 }
 
@@ -533,6 +561,9 @@ fn active_mine_target() -> Option<Position> {
         Some(ActiveTask::Mine {
             target: Some(target),
             ..
+        }) => Some(target),
+        Some(ActiveTask::Tunnel {
+            target: Some(target),
         }) => Some(target),
         _ => None,
     }
@@ -662,6 +693,7 @@ fn apply_command(name: &str, args: &[String]) {
             };
             begin_task(ActiveTask::Follow { player });
         }
+        "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel { target: None }),
         "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
         "waypoint" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
         "pause" if args.is_empty() => {
@@ -774,6 +806,14 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
         "down" | "-y" => Some([0, -32, 0]),
         _ => None,
     }
+}
+
+fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
+    let yaw = rotation.map_or(0.0, |rotation| f64::from(rotation[0]));
+    let radians = yaw.to_radians();
+    let x = (-radians.sin()).round() as i32;
+    let z = radians.cos().round() as i32;
+    [x, 0, z]
 }
 
 fn parse_setting_value(value: &str) -> Option<SettingValue> {
@@ -906,6 +946,13 @@ mod tests {
         assert_eq!(axis_step("+x"), Some([32, 0, 0]));
         assert_eq!(axis_step("DOWN"), Some([0, -32, 0]));
         assert_eq!(axis_step("diagonal"), None);
+    }
+
+    #[test]
+    fn maps_player_yaw_to_tunnel_direction() {
+        assert_eq!(tunnel_direction(Some([0.0, 0.0])), [0, 0, 1]);
+        assert_eq!(tunnel_direction(Some([90.0, 0.0])), [-1, 0, 0]);
+        assert_eq!(tunnel_direction(None), [0, 0, 1]);
     }
 
     #[test]

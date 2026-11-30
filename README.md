@@ -28,6 +28,7 @@ are scoped to their submitting player. `axis <direction>` advances in a fixed di
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process. `follow <uuid>` tracks an online player by UUID and refreshes its target each tick.
+`tunnel` repeatedly breaks the block in the player’s facing direction through the authoritative server path.
 
 ## Control API
 
