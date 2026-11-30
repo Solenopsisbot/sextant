@@ -1035,7 +1035,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
                 apply_server_reload(server, event.player);
             }
-            RequestKind::Command { name, args } if name == "follow" && args.len() == 1 => {
+            RequestKind::Command { name, args } if name == "follow" => {
                 apply_server_follow(server, event.player, &args);
             }
             RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
