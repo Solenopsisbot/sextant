@@ -104,7 +104,7 @@ enum ActiveTask {
         allowed: Option<Vec<u128>>,
     },
     FollowEntities {
-        selector: String,
+        selectors: Vec<String>,
         target: Option<mod_api::EntityRef>,
     },
     Tunnel {
@@ -1624,7 +1624,7 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
-        ActiveTask::FollowEntities { selector, target } => {
+        ActiveTask::FollowEntities { selectors, target } => {
             if target.is_none() {
                 let mut nearest: Option<(f64, u32, mod_api::EntityRef)> = None;
                 let _ = level.visit_all_entities(host, &mut |candidate| {
@@ -1637,7 +1637,7 @@ fn resolve_find_task(
                     if distance <= 1.0 {
                         return ControlFlow::Continue(());
                     }
-                    if !selector.is_empty() {
+                    if !selectors.is_empty() {
                         let Some(kind) = candidate.kind(host) else {
                             return ControlFlow::Continue(());
                         };
@@ -1646,8 +1646,10 @@ fn resolve_find_task(
                         };
                         let type_name = type_name.as_str();
                         let type_name = type_name.strip_prefix("minecraft:").unwrap_or(type_name);
-                        let selector_name = selector.strip_prefix("minecraft:").unwrap_or(selector);
-                        if !type_name.eq_ignore_ascii_case(selector_name) {
+                        if !selectors.iter().any(|selector| {
+                            let selector = selector.strip_prefix("minecraft:").unwrap_or(selector);
+                            type_name.eq_ignore_ascii_case(selector)
+                        }) {
                             return ControlFlow::Continue(());
                         }
                     }
@@ -2605,15 +2607,20 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
     }
     if args == ["entities"] {
         begin_task(ActiveTask::FollowEntities {
-            selector: String::new(),
+            selectors: Vec::new(),
             target: None,
         });
         return;
     }
-    if let [kind, selector] = args {
-        if kind == "entity" && !selector.is_empty() {
+    if args.len() >= 2 && args[0] == "entity" {
+        let selectors = args[1..]
+            .iter()
+            .filter(|selector| !selector.is_empty())
+            .cloned()
+            .collect::<Vec<_>>();
+        if !selectors.is_empty() {
             begin_task(ActiveTask::FollowEntities {
-                selector: selector.clone(),
+                selectors,
                 target: None,
             });
             return;
@@ -4289,6 +4296,13 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["entity".to_owned(), "pig".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#follow entity pig cow").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["entity".to_owned(), "pig".to_owned(), "cow".to_owned()],
             }
         );
         assert_eq!(

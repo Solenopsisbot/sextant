@@ -296,6 +296,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant follow players",
     "sextant follow entities",
     "sextant follow entity <type:word>",
+    "sextant follow entity <first:word> <second:word>",
     "sextant farm",
     "sextant farm <crop:word>",
     "sextant farm <crop:word> <count:integer>",
