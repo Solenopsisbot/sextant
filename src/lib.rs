@@ -1899,7 +1899,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant navigation state poisoned")
                 .stop();
         }
-        "find" if args.len() == 1 => {
+        "goto" | "go" | "find" if args.len() == 1 => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Find {
                 block: args[0].clone(),

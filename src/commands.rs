@@ -190,6 +190,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant goto <x:number> <y:number> <z:number>",
     "sextant go <x:number> <y:number> <z:number>",
     "sextant goto <block:word>",
+    "sextant go <block:word>",
     "sextant goal <x:number> <y:number> <z:number>",
     "sextant goal clear",
     "sextant goal reset",
