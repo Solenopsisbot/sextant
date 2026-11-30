@@ -269,6 +269,7 @@ fn websocket(
     hub: Arc<ControlHub>,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    stream.set_read_timeout(None)?;
     let key = request
         .headers
         .get("sec-websocket-key")
