@@ -1524,7 +1524,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             let Ok(blueprint) = blueprint else {
                 return;
             };
-            let origin = remembered_position().unwrap_or(Position { x: 0, y: 0, z: 0 });
+            let origin = remembered_position(scope).unwrap_or(Position { x: 0, y: 0, z: 0 });
             let placements = blueprint
                 .actions(origin)
                 .into_iter()
@@ -1655,7 +1655,7 @@ fn reset_setting(name: &str) {
 fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
     match action {
         "save" => {
-            let Some(position) = remembered_position() else {
+            let Some(position) = remembered_position(scope) else {
                 return;
             };
             save_waypoint(scope, name, position);
@@ -1777,8 +1777,12 @@ fn persist_waypoints(waypoints: &WaypointScopes) {
     }
 }
 
-fn remembered_position() -> Option<Position> {
-    match control_hub().state("waypoint") {
+fn remembered_position(scope: Option<u128>) -> Option<Position> {
+    let state = match scope {
+        Some(player) => control_hub().state_for_player("waypoint", Some(player)),
+        None => control_hub().state("waypoint"),
+    };
+    match state {
         ControlResponse::State { position, .. } => position,
         _ => None,
     }
@@ -2157,6 +2161,29 @@ mod tests {
         );
         drop(store);
         waypoints().lock().unwrap().clear();
+    }
+
+    #[test]
+    fn remembered_positions_follow_the_request_scope() {
+        control_hub().update_state(AgentState {
+            position: Some(Position { x: 1, y: 2, z: 3 }),
+            ..AgentState::default()
+        });
+        control_hub().update_state_for_player(
+            7,
+            AgentState {
+                position: Some(Position { x: 8, y: 9, z: 10 }),
+                ..AgentState::default()
+            },
+        );
+        assert_eq!(
+            remembered_position(None),
+            Some(Position { x: 1, y: 2, z: 3 })
+        );
+        assert_eq!(
+            remembered_position(Some(7)),
+            Some(Position { x: 8, y: 9, z: 10 })
+        );
     }
 
     #[test]
