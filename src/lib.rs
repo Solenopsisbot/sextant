@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use mod_api::{
-    ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent, Flow, Hooks,
-    HostSide, LevelRef, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost,
-    ServerTickEvent, Text,
+    ClientChatEvent, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent,
+    Flow, Hooks, HostSide, LevelRef, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent,
+    ServerHost, ServerTickEvent, Text,
 };
 
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
@@ -189,6 +189,20 @@ impl Hooks for SextantMod {
             return Flow::Cancel;
         }
         Flow::Continue
+    }
+
+    fn client_chat(&self, host: &mut dyn ClientHost, event: &mut ClientChatEvent<'_>) -> Flow {
+        let Some(request) = parse_baritone_chat(event.message) else {
+            return Flow::Continue;
+        };
+        if let RequestKind::Command { name, args } = &request.kind {
+            if name == "craft" {
+                apply_client_craft(host, args);
+                return Flow::Cancel;
+            }
+        }
+        control_hub().submit_with_id(request.request_id, request.kind);
+        Flow::Cancel
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
@@ -1283,6 +1297,14 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     })
 }
 
+fn parse_baritone_chat(message: &str) -> Option<ControlRequest> {
+    let message = message.strip_prefix('#')?.trim();
+    if message.is_empty() {
+        return None;
+    }
+    parse_client_command(&format!("sextant {message}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,5 +1407,20 @@ mod tests {
             command_argument_text(&CommandArgumentValue::Vec3([1.0, 2.0, 3.0])),
             None
         );
+    }
+
+    #[test]
+    fn parses_baritone_hash_commands() {
+        assert_eq!(
+            parse_baritone_chat("#goto 10 64 -4").unwrap().kind,
+            RequestKind::Go {
+                target: Position {
+                    x: 10,
+                    y: 64,
+                    z: -4,
+                },
+            }
+        );
+        assert!(parse_baritone_chat("hello world").is_none());
     }
 }
