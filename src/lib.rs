@@ -59,6 +59,11 @@ enum ActiveTask {
         last_scan: Option<Instant>,
         remaining: Option<u32>,
     },
+    ClearArea {
+        radius: i32,
+        target: Option<Position>,
+        last_scan: Option<Instant>,
+    },
     Farm {
         crop: String,
         target: Option<Position>,
@@ -584,6 +589,10 @@ fn active_client_break_target() -> Option<(Position, Option<String>)> {
             target: Some(target),
             ..
         }) => observation::crop_spec(crop).map(|(block, _, _)| (*target, Some(block.to_owned()))),
+        Some(ActiveTask::ClearArea {
+            target: Some(target),
+            ..
+        }) => Some((*target, None)),
         Some(ActiveTask::Tunnel {
             target: Some(target),
         }) => Some((*target, None)),
@@ -937,6 +946,27 @@ fn resolve_find_task(
                 z: found.z,
             }
         }
+        ActiveTask::ClearArea {
+            radius,
+            target,
+            last_scan,
+        } => {
+            if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            *last_scan = Some(Instant::now());
+            if target.is_none() {
+                *target = observation::find_non_air(host, level, current_block, *radius);
+            }
+            let Some(found) = *target else {
+                return;
+            };
+            Position {
+                x: found.x,
+                y: found.y + 1,
+                z: found.z,
+            }
+        }
         ActiveTask::Axis { step } => Position {
             x: current_block.x.saturating_add(step[0]),
             y: current_block.y.saturating_add(step[1]),
@@ -1067,6 +1097,12 @@ fn finish_block_task() {
             *target = None;
             *last_scan = None;
         }
+        Some(ActiveTask::ClearArea {
+            target, last_scan, ..
+        }) => {
+            *target = None;
+            *last_scan = None;
+        }
         Some(ActiveTask::Find { .. }) => *task = None,
         Some(ActiveTask::Tunnel { target }) => *target = None,
         _ => {}
@@ -1100,6 +1136,10 @@ fn active_mine_target() -> Option<Position> {
             target: Some(target),
         }) => Some(target),
         Some(ActiveTask::Farm {
+            target: Some(target),
+            ..
+        }) => Some(target),
+        Some(ActiveTask::ClearArea {
             target: Some(target),
             ..
         }) => Some(target),
@@ -1358,6 +1398,7 @@ fn active_task_name() -> Option<String> {
         match task.as_ref()? {
             ActiveTask::Find { .. } => "find",
             ActiveTask::Mine { .. } => "mine",
+            ActiveTask::ClearArea { .. } => "cleararea",
             ActiveTask::Farm { .. } => "farm",
             ActiveTask::Axis { .. } => "axis",
             ActiveTask::Explore { .. } => "explore",
@@ -1520,6 +1561,20 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .lock()
                 .expect("Sextant navigation state poisoned")
                 .stop();
+        }
+        "cleararea" if args.len() == 1 => {
+            let Some(radius) = args[0]
+                .parse::<i32>()
+                .ok()
+                .filter(|radius| (1..=64).contains(radius))
+            else {
+                return;
+            };
+            begin_task(ActiveTask::ClearArea {
+                radius,
+                target: None,
+                last_scan: None,
+            });
         }
         "build" if args.len() == 1 => {
             let blueprint = args[0]
@@ -2019,6 +2074,13 @@ mod tests {
                 args: vec!["wheat".to_owned(), "3".to_owned()],
             }
         );
+        assert_eq!(
+            parse_client_command("sextant cleararea 5").unwrap().kind,
+            RequestKind::Command {
+                name: "cleararea".to_owned(),
+                args: vec!["5".to_owned()],
+            }
+        );
     }
 
     #[test]
@@ -2243,6 +2305,21 @@ mod tests {
         ));
         finish_block_task();
         assert!(active_task().lock().unwrap().is_none());
+
+        *active_task().lock().unwrap() = Some(ActiveTask::ClearArea {
+            radius: 4,
+            target: Some(Position { x: 1, y: 2, z: 3 }),
+            last_scan: Some(Instant::now()),
+        });
+        finish_block_task();
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::ClearArea {
+                target: None,
+                last_scan: None,
+                ..
+            })
+        ));
 
         *active_task().lock().unwrap() = Some(ActiveTask::Tunnel {
             target: Some(Position { x: 4, y: 5, z: 6 }),

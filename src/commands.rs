@@ -55,6 +55,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "mine <block> [count]",
     },
     CommandSpec {
+        name: "cleararea",
+        aliases: &[],
+        usage: "cleararea <radius>",
+    },
+    CommandSpec {
         name: "build",
         aliases: &[],
         usage: "build <blueprint>",
@@ -166,6 +171,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant resume",
     "sextant path",
     "sextant mine <block:word> [count:integer]",
+    "sextant cleararea <radius:integer>",
     "sextant build <blueprint:text>",
     "sextant explore",
     "sextant follow <uuid:word>",
