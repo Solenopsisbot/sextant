@@ -45,8 +45,8 @@ current loaded column. `explore x z` uses an explicit exploration origin while r
 find and mine targets to the submitting player. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
-case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` form is also accepted
-for Baritone compatibility.
+case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` and `follow players`
+forms are also accepted, with the latter tracking the nearest other player.
 `tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
 path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
 `build` accepts a JSON blueprint such as

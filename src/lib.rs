@@ -93,6 +93,9 @@ enum ActiveTask {
     Follow {
         player: u128,
     },
+    FollowPlayers {
+        target: Option<u128>,
+    },
     Tunnel {
         height: u32,
         width: u32,
@@ -305,6 +308,10 @@ impl Hooks for SextantMod {
                     forward_client_look(host, args);
                     return Flow::Cancel;
                 }
+                if name == "follow" && !args.is_empty() {
+                    forward_client_follow(host, args);
+                    return Flow::Cancel;
+                }
                 if name == "click" && !args.is_empty() {
                     if let Some(player) = host.local_player() {
                         apply_client_click(host, player, args);
@@ -360,6 +367,10 @@ impl Hooks for SextantMod {
             }
             if name == "look" && args.len() == 2 {
                 forward_client_look(host, args);
+                return Flow::Cancel;
+            }
+            if name == "follow" && !args.is_empty() {
+                forward_client_follow(host, args);
                 return Flow::Cancel;
             }
             if name == "click" && !args.is_empty() {
@@ -652,6 +663,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "look" && args.len() == 2 => {
                 forward_client_look(client, &args);
+            }
+            RequestKind::Command { name, args } if name == "follow" && !args.is_empty() => {
+                forward_client_follow(client, &args);
             }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
                 click_client_key(client, "key.inventory");
@@ -1321,6 +1335,43 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
+        ActiveTask::FollowPlayers { target } => {
+            if target.is_none() {
+                let mut nearest: Option<(f64, u128)> = None;
+                let _ = level.visit_online_players(host, &mut |candidate| {
+                    if scope == Some(candidate.uuid()) {
+                        return ControlFlow::Continue(());
+                    }
+                    let Some(position) = candidate.entity().position(host) else {
+                        return ControlFlow::Continue(());
+                    };
+                    let distance = (position[0] - current[0]).powi(2)
+                        + (position[1] - current[1]).powi(2)
+                        + (position[2] - current[2]).powi(2);
+                    let uuid = candidate.uuid();
+                    let should_replace = nearest.is_none_or(|(best, best_uuid)| {
+                        distance < best || (distance == best && uuid < best_uuid)
+                    });
+                    if should_replace {
+                        nearest = Some((distance, uuid));
+                    }
+                    ControlFlow::Continue(())
+                });
+                *target = nearest.map(|(_, uuid)| uuid);
+            }
+            let Some(target) = target
+                .and_then(|target| host.player(target))
+                .and_then(|target| target.entity().position(host))
+            else {
+                *target = None;
+                return;
+            };
+            Position {
+                x: target[0].floor() as i32,
+                y: target[1].floor() as i32,
+                z: target[2].floor() as i32,
+            }
+        }
         ActiveTask::Tunnel {
             height,
             width,
@@ -1499,6 +1550,7 @@ fn finish_navigation_task() {
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
         Some(ActiveTask::Explore { target }) => *target = None,
+        Some(ActiveTask::FollowPlayers { target }) => *target = None,
         _ => {}
     }
 }
@@ -1834,6 +1886,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Axis { .. } => "axis",
             ActiveTask::Explore { .. } => "explore",
             ActiveTask::Follow { .. } => "follow",
+            ActiveTask::FollowPlayers { .. } => "follow",
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
             ActiveTask::Surface { .. } => "surface",
@@ -1881,6 +1934,13 @@ fn forward_client_look(client: &mut dyn ClientHost, args: &[String]) {
         return;
     }
     let _ = client.send_chat(&format!("/sextant look {} {}", args[0], args[1]));
+}
+
+fn forward_client_follow(client: &mut dyn ClientHost, args: &[String]) {
+    if args.is_empty() {
+        return;
+    }
+    let _ = client.send_chat(&format!("/sextant follow {}", args.join(" ")));
 }
 
 fn apply_client_crosshair_click(client: &mut dyn ClientHost) {
@@ -1981,6 +2041,10 @@ fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
 }
 
 fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    if args == ["players"] {
+        begin_task(ActiveTask::FollowPlayers { target: None });
+        return;
+    }
     let target = match args {
         [target] => target,
         [kind, target] if kind == "player" => target,
@@ -3043,6 +3107,13 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["player".to_owned(), "Alex".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#follow players").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["players".to_owned()],
             }
         );
         assert_eq!(
