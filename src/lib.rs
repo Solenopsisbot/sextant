@@ -46,8 +46,10 @@ static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> =
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
 static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
 type WaypointScopes = HashMap<Option<u128>, HashMap<String, Position>>;
+type SelectionScopes = HashMap<Option<u128>, Selection>;
 
 static WAYPOINTS: OnceLock<Mutex<WaypointScopes>> = OnceLock::new();
+static SELECTIONS: OnceLock<Mutex<SelectionScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
@@ -64,6 +66,12 @@ enum ActiveTask {
     },
     ClearArea {
         radius: i32,
+        target: Option<Position>,
+        last_scan: Option<Instant>,
+    },
+    ClearSelection {
+        min: Position,
+        max: Position,
         target: Option<Position>,
         last_scan: Option<Instant>,
     },
@@ -102,6 +110,12 @@ enum ActiveTask {
 struct BuildPlacement {
     position: Position,
     block: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Selection {
+    pos1: Option<Position>,
+    pos2: Option<Position>,
 }
 
 #[derive(Default)]
@@ -190,6 +204,10 @@ fn client_player_state() -> &'static Mutex<ServerPlayerState> {
 
 fn waypoints() -> &'static Mutex<WaypointScopes> {
     WAYPOINTS.get_or_init(|| Mutex::new(load_waypoints()))
+}
+
+fn selections() -> &'static Mutex<SelectionScopes> {
+    SELECTIONS.get_or_init(|| Mutex::new(SelectionScopes::new()))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -644,6 +662,10 @@ fn active_client_break_target() -> Option<(Position, Option<String>)> {
             target: Some(target),
             ..
         }) => Some((*target, None)),
+        Some(ActiveTask::ClearSelection {
+            target: Some(target),
+            ..
+        }) => Some((*target, None)),
         Some(ActiveTask::Tunnel {
             target: Some(target),
         }) => Some((*target, None)),
@@ -1055,6 +1077,28 @@ fn resolve_find_task(
                 z: found.z,
             }
         }
+        ActiveTask::ClearSelection {
+            min,
+            max,
+            target,
+            last_scan,
+        } => {
+            if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            *last_scan = Some(Instant::now());
+            if target.is_none() {
+                *target = observation::find_non_air_box(host, level, *min, *max);
+            }
+            let Some(found) = *target else {
+                return;
+            };
+            Position {
+                x: found.x,
+                y: found.y + 1,
+                z: found.z,
+            }
+        }
         ActiveTask::Axis { step } => Position {
             x: current_block.x.saturating_add(step[0]),
             y: current_block.y.saturating_add(step[1]),
@@ -1191,6 +1235,12 @@ fn finish_block_task() {
             *target = None;
             *last_scan = None;
         }
+        Some(ActiveTask::ClearSelection {
+            target, last_scan, ..
+        }) => {
+            *target = None;
+            *last_scan = None;
+        }
         Some(ActiveTask::Find { .. }) => *task = None,
         Some(ActiveTask::Tunnel { target }) => *target = None,
         _ => {}
@@ -1228,6 +1278,10 @@ fn active_mine_target() -> Option<Position> {
             ..
         }) => Some(target),
         Some(ActiveTask::ClearArea {
+            target: Some(target),
+            ..
+        }) => Some(target),
+        Some(ActiveTask::ClearSelection {
             target: Some(target),
             ..
         }) => Some(target),
@@ -1487,6 +1541,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Find { .. } => "find",
             ActiveTask::Mine { .. } => "mine",
             ActiveTask::ClearArea { .. } => "cleararea",
+            ActiveTask::ClearSelection { .. } => "cleararea",
             ActiveTask::Farm { .. } => "farm",
             ActiveTask::Axis { .. } => "axis",
             ActiveTask::Explore { .. } => "explore",
@@ -1800,6 +1855,18 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant navigation state poisoned")
                 .stop();
         }
+        "sel" if (1..=4).contains(&args.len()) => apply_selection_command(args, scope),
+        "cleararea" if args.len() == 1 && args[0] == "selection" => {
+            let Some((min, max)) = selection_bounds(scope) else {
+                return;
+            };
+            begin_task(ActiveTask::ClearSelection {
+                min,
+                max,
+                target: None,
+                last_scan: None,
+            });
+        }
         "cleararea" if args.len() == 1 => {
             let Some(radius) = args[0]
                 .parse::<i32>()
@@ -1995,6 +2062,64 @@ fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
         }
         _ => {}
     }
+}
+
+fn apply_selection_command(args: &[String], scope: Option<u128>) {
+    let Some(action) = args.first().map(String::as_str) else {
+        return;
+    };
+    if matches!(action, "clear" | "reset") && args.len() == 1 {
+        selections()
+            .lock()
+            .expect("Sextant selection state poisoned")
+            .remove(&scope);
+        return;
+    }
+    if action == "get" && args.len() == 1 {
+        return;
+    }
+    if !matches!(action, "pos1" | "pos2") || !(args.len() == 1 || args.len() == 4) {
+        return;
+    }
+    let position = if args.len() == 4 {
+        parse_position(&args[1..])
+    } else {
+        remembered_position(scope)
+    };
+    let Some(position) = position else {
+        return;
+    };
+    let mut selections = selections()
+        .lock()
+        .expect("Sextant selection state poisoned");
+    let selection = selections.entry(scope).or_default();
+    if action == "pos1" {
+        selection.pos1 = Some(position);
+    } else {
+        selection.pos2 = Some(position);
+    }
+}
+
+fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
+    let selection = selections()
+        .lock()
+        .expect("Sextant selection state poisoned")
+        .get(&scope)
+        .copied()?;
+    let pos1 = selection.pos1?;
+    let pos2 = selection.pos2?;
+    Some((
+        Position {
+            x: pos1.x.min(pos2.x),
+            y: pos1.y.min(pos2.y),
+            z: pos1.z.min(pos2.z),
+        },
+        Position {
+            x: pos1.x.max(pos2.x),
+            y: pos1.y.max(pos2.y),
+            z: pos1.z.max(pos2.z),
+        },
+    ))
 }
 
 fn save_waypoint(scope: Option<u128>, name: &str, position: Position) {
@@ -2367,6 +2492,27 @@ mod tests {
             RequestKind::Command {
                 name: "item".to_owned(),
                 args: vec!["minecraft:diamond_pickaxe".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant sel pos1 1 2 3").unwrap().kind,
+            RequestKind::Command {
+                name: "sel".to_owned(),
+                args: vec![
+                    "pos1".to_owned(),
+                    "1".to_owned(),
+                    "2".to_owned(),
+                    "3".to_owned(),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant cleararea selection")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "cleararea".to_owned(),
+                args: vec!["selection".to_owned()],
             }
         );
     }

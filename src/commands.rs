@@ -57,7 +57,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "cleararea",
         aliases: &[],
-        usage: "cleararea <radius>",
+        usage: "cleararea <radius>|selection",
     },
     CommandSpec {
         name: "build",
@@ -130,6 +130,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "item <item>",
     },
     CommandSpec {
+        name: "sel",
+        aliases: &[],
+        usage: "sel <pos1|pos2|clear|reset|get> [x y z]",
+    },
+    CommandSpec {
         name: "waypoint",
         aliases: &["wp"],
         usage: "waypoint <save|go|delete> <name>",
@@ -188,6 +193,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant path",
     "sextant mine <block:word> [count:integer]",
     "sextant cleararea <radius:integer>",
+    "sextant cleararea selection",
     "sextant build <blueprint:text>",
     "sextant explore",
     "sextant follow <uuid:word>",
@@ -203,6 +209,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant craft <item:word> [all:word]",
     "sextant click <slot:integer> [mode:word]",
     "sextant item <item:word>",
+    "sextant sel <action:word>",
+    "sextant sel <action:word> <x:number> <y:number> <z:number>",
     "sextant waypoint <action:word> <name:word>",
     "sextant wp <action:word> <name:word>",
     "sextant sethome",

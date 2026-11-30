@@ -28,7 +28,8 @@ The `find <block>` task scans loaded blocks for the nearest matching registry id
 the player to an adjacent position. The server-side `mine <block> [count]` task uses the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `cleararea <radius>` repeats the same authoritative break path for loaded
-non-air blocks within the requested radius. `axis <direction>` advances in a fixed directional segment, `explore`
+non-air blocks within the requested radius. `sel pos1|pos2 [x y z]` records a cuboid corner, and
+`cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and

@@ -98,6 +98,40 @@ pub fn find_non_air(
     nearest
 }
 
+/// Finds the nearest loaded clearable block in an inclusive cuboid.
+pub fn find_non_air_box(
+    host: &dyn Host,
+    level: LevelRef,
+    min: Position,
+    max: Position,
+) -> Option<Position> {
+    let mut nearest = None;
+    let mut nearest_distance = i64::MAX;
+    for x in min.x..=max.x {
+        for y in min.y..=max.y {
+            for z in min.z..=max.z {
+                let Some(block) = level.block(host, [x, y, z]) else {
+                    continue;
+                };
+                let Some(id) = block.id(host) else {
+                    continue;
+                };
+                if is_air_id(id) || id == "minecraft:bedrock" {
+                    continue;
+                }
+                let distance = i64::from(x.abs_diff(min.x))
+                    + i64::from(y.abs_diff(min.y))
+                    + i64::from(z.abs_diff(min.z));
+                if distance < nearest_distance {
+                    nearest = Some(Position { x, y, z });
+                    nearest_distance = distance;
+                }
+            }
+        }
+    }
+    nearest
+}
+
 /// Finds the nearest fully grown vanilla crop in the loaded observation radius.
 pub fn find_mature_crop(
     host: &dyn Host,
