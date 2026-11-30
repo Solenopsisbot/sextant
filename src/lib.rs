@@ -447,11 +447,19 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         let farm = active_farm_target();
         let build = active_build_target();
         let complete = if let Some(block) = mine {
-            event
-                .player
-                .destroy_block(server, [block.x, block.y, block.z], farm.is_some())
+            if !navigation_settings().allow_break {
+                true
+            } else {
+                event
+                    .player
+                    .destroy_block(server, [block.x, block.y, block.z], farm.is_some())
+            }
         } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
-            place_build_block(server, level, placement)
+            if !navigation_settings().allow_place {
+                true
+            } else {
+                place_build_block(server, level, placement)
+            }
         } else {
             true
         };
