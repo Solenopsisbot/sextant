@@ -1,5 +1,7 @@
+use serde::Serialize;
+
 /// A command spelling exposed by Sextant's compatibility layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct CommandSpec {
     pub name: &'static str,
     pub aliases: &'static [&'static str],

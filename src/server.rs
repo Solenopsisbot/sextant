@@ -141,6 +141,10 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
             request_id: "http-settings".to_owned(),
             settings: crate::navigation_settings(),
         }),
+        ("GET", "/commands") => match serde_json::to_string(crate::commands::command_catalog()) {
+            Ok(body) => (200, body),
+            Err(_) => (500, r#"{"error":"serialization"}"#.to_owned()),
+        },
         ("POST", "/command") => match serde_json::from_slice::<ControlRequest>(&request.body) {
             Ok(request) => json_response(&handle_control_request(hub, request)),
             Err(_) => (400, r#"{"error":"invalid_request"}"#.to_owned()),
@@ -407,6 +411,21 @@ mod tests {
         let (status, body) = route_http(&request, &hub);
         assert_eq!(status, 200);
         assert!(body.contains("allowBreak"));
+    }
+
+    #[test]
+    fn exposes_command_catalog_for_control_clients() {
+        let hub = ControlHub::default();
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/commands".to_owned(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        };
+        let (status, body) = route_http(&request, &hub);
+        assert_eq!(status, 200);
+        assert!(body.contains("\"name\":\"goto\""));
+        assert!(body.contains("\"name\":\"mine\""));
     }
 
     #[test]

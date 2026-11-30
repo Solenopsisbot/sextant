@@ -63,7 +63,7 @@ SEXTANT_API_PORT=8765 \
 SEXTANT_API_KEY=change-me
 ```
 
-HTTP exposes `GET /health`, `GET /state`, `GET /settings`, and `POST /command`. WebSocket clients connect to
+HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
 Use `/state?player=<uuid-as-decimal>` or include `"player"` in a `status` request to read an individual
 server player's snapshot. An unqualified state request reads the client snapshot. State responses include
