@@ -87,7 +87,13 @@ impl ControlHub {
         let mut queue = self.queue.lock().expect("Sextant control queue poisoned");
         let index = queue
             .iter()
-            .position(|request| request.player.is_none() || request.player == Some(player))?;
+            .position(|request| request.player == Some(player))?;
+        queue.remove(index)
+    }
+
+    pub fn take_client(&self) -> Option<ControlRequest> {
+        let mut queue = self.queue.lock().expect("Sextant control queue poisoned");
+        let index = queue.iter().position(|request| request.player.is_none())?;
         queue.remove(index)
     }
 
@@ -312,7 +318,8 @@ mod tests {
         let hub = ControlHub::default();
         hub.submit_for_player("p1", Some(11), RequestKind::Stop);
         hub.submit_for_player("any", None, RequestKind::Status);
-        assert_eq!(hub.take_for_player(22).unwrap().request_id, "any");
+        assert!(hub.take_for_player(22).is_none());
+        assert_eq!(hub.take_client().unwrap().request_id, "any");
         assert!(hub.take_for_player(22).is_none());
         assert_eq!(hub.take_for_player(11).unwrap().request_id, "p1");
     }

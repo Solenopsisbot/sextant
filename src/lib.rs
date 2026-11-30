@@ -611,7 +611,7 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
-    if let Some(request) = take_pending_request_for(event.player.uuid()) {
+    if let Some(request) = take_pending_client_request() {
         match request.kind {
             RequestKind::Stop => {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -2782,6 +2782,10 @@ fn player_required() -> Box<Text> {
 
 pub fn take_pending_request_for(player: u128) -> Option<ControlRequest> {
     control_hub().take_for_player(player)
+}
+
+pub fn take_pending_client_request() -> Option<ControlRequest> {
+    control_hub().take_client()
 }
 
 fn command_argument_text(value: &CommandArgumentValue) -> Option<String> {
