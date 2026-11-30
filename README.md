@@ -106,8 +106,8 @@ Both transports are enabled by default. Set `SEXTANT_API_HTTP=false` or
 
 HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
-Use `/state?player=<uuid-as-decimal>` or include `"player"` in a `status` request to read an individual
-server player's snapshot. An unqualified state request reads the client snapshot. State responses include
+Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status` request to read an individual
+server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
 steps after the current block. It is `null` while a goal has not been planned or is no longer active.
 For example, a targeted navigation request is

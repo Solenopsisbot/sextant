@@ -10,7 +10,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
 
 use crate::config::SextantConfig;
-use crate::control::{ControlHub, ControlRequest, ControlResponse, RequestKind, authorize};
+use crate::control::{
+    ControlHub, ControlRequest, ControlResponse, RequestKind, authorize, parse_player_id,
+};
 
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -171,7 +173,7 @@ fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlR
 fn query_player(query: &str) -> Option<u128> {
     query.split('&').find_map(|part| {
         let (name, value) = part.split_once('=')?;
-        (name == "player").then(|| value.parse().ok()).flatten()
+        (name == "player").then(|| parse_player_id(value)).flatten()
     })
 }
 
@@ -478,5 +480,13 @@ mod tests {
         assert!(body.contains("\"x\":4"));
         assert!(body.contains("\"pathing\":true"));
         assert!(body.contains("\"remaining\":3"));
+    }
+
+    #[test]
+    fn accepts_uuid_player_query_values() {
+        assert_eq!(
+            query_player("player=00000000-0000-0000-0000-00000000002a"),
+            Some(42)
+        );
     }
 }

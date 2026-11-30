@@ -20,10 +20,47 @@ pub enum RequestKind {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ControlRequest {
     pub request_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_player"
+    )]
     pub player: Option<u128>,
     #[serde(flatten)]
     pub kind: RequestKind,
+}
+
+fn deserialize_player<'de, D>(deserializer: D) -> Result<Option<u128>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(serde_json::Value::Number(value)) => value
+            .to_string()
+            .parse::<u128>()
+            .map(Some)
+            .map_err(|_| serde::de::Error::custom("invalid player id")),
+        Some(serde_json::Value::String(value)) => parse_player_id(&value)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid player id")),
+        Some(_) => Err(serde::de::Error::custom("invalid player id")),
+    }
+}
+
+pub fn parse_player_id(value: &str) -> Option<u128> {
+    let value = value.trim();
+    value.parse::<u128>().ok().or_else(|| {
+        let compact = value
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+            .unwrap_or(value)
+            .replace('-', "");
+        (compact.len() == 32)
+            .then(|| u128::from_str_radix(&compact, 16).ok())
+            .flatten()
+    })
 }
 
 #[derive(Debug, Default)]
@@ -210,6 +247,25 @@ mod tests {
         let encoded = serde_json::to_string(&request).unwrap();
         let decoded: ControlRequest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn player_ids_accept_decimal_and_uuid_wire_forms() {
+        let decimal: ControlRequest =
+            serde_json::from_str(r#"{"request_id":"decimal","player":42,"type":"status"}"#)
+                .unwrap();
+        assert_eq!(decimal.player, Some(42));
+
+        let uuid: ControlRequest = serde_json::from_str(
+            r#"{"request_id":"uuid","player":"00000000-0000-0000-0000-00000000002a","type":"status"}"#,
+        )
+        .unwrap();
+        assert_eq!(uuid.player, Some(42));
+        assert_eq!(
+            parse_player_id("{00000000-0000-0000-0000-00000000002a}"),
+            Some(42)
+        );
+        assert_eq!(parse_player_id("not-a-player"), None);
     }
 
     #[test]
