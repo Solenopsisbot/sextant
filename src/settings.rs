@@ -58,7 +58,7 @@ pub enum SettingError {
 
 impl NavigationSettings {
     pub fn get(&self, name: &str) -> Option<SettingValue> {
-        match name {
+        match canonical_name(name)? {
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
@@ -74,6 +74,7 @@ impl NavigationSettings {
     }
 
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
+        let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
@@ -114,6 +115,23 @@ impl NavigationSettings {
             None => Err(SettingError::Unknown),
         }
     }
+}
+
+fn canonical_name(name: &str) -> Option<&'static str> {
+    [
+        "allowBreak",
+        "allowPlace",
+        "allowSprint",
+        "allowJump",
+        "allowDiagonalAscend",
+        "allowDiagonalDescend",
+        "allowWater",
+        "allowLava",
+        "maxFallHeight",
+        "maxSearchNodes",
+    ]
+    .into_iter()
+    .find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
@@ -162,5 +180,9 @@ mod tests {
             settings.toggle("maxSearchNodes"),
             Err(SettingError::InvalidValue)
         );
+        settings
+            .set("ALLOWBREAK", SettingValue::Bool(true))
+            .unwrap();
+        assert_eq!(settings.get("allowbreak"), Some(SettingValue::Bool(true)));
     }
 }

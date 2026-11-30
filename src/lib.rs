@@ -3013,6 +3013,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_baritone_chat("#allowbreak").unwrap().kind,
+            RequestKind::Command {
+                name: "allowbreak".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
             parse_baritone_chat("#reset").unwrap().kind,
             RequestKind::Command {
                 name: "reset".to_owned(),
