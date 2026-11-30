@@ -779,9 +779,16 @@ fn resolve_find_task(
 fn finish_block_task() {
     let mut task = active_task().lock().expect("Sextant task state poisoned");
     match task.as_mut() {
-        Some(ActiveTask::Find { .. } | ActiveTask::Mine { .. } | ActiveTask::Farm { .. }) => {
-            *task = None;
+        Some(ActiveTask::Mine {
+            target, last_scan, ..
+        })
+        | Some(ActiveTask::Farm {
+            target, last_scan, ..
+        }) => {
+            *target = None;
+            *last_scan = None;
         }
+        Some(ActiveTask::Find { .. }) => *task = None,
         Some(ActiveTask::Tunnel { target }) => *target = None,
         _ => {}
     }
@@ -793,12 +800,12 @@ fn finish_navigation_task() {
         Some(
             ActiveTask::Find { .. }
             | ActiveTask::Surface { .. }
-            | ActiveTask::Tunnel { .. }
             | ActiveTask::Build { .. }
             | ActiveTask::ThisWay { .. },
         ) => {
             *task = None;
         }
+        Some(ActiveTask::Tunnel { target }) => *target = None,
         Some(ActiveTask::Explore { target }) => *target = None,
         _ => {}
     }
@@ -1699,5 +1706,33 @@ mod tests {
             Some(ActiveTask::Surface { target: None })
         ));
         assert!(*active_paused().lock().unwrap());
+    }
+
+    #[test]
+    fn repeating_block_tasks_advance_to_a_new_target() {
+        *active_task().lock().unwrap() = Some(ActiveTask::Mine {
+            block: "minecraft:stone".to_owned(),
+            target: Some(Position { x: 1, y: 2, z: 3 }),
+            last_scan: Some(Instant::now()),
+        });
+        finish_block_task();
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Mine {
+                target: None,
+                last_scan: None,
+                ..
+            })
+        ));
+
+        *active_task().lock().unwrap() = Some(ActiveTask::Tunnel {
+            target: Some(Position { x: 4, y: 5, z: 6 }),
+        });
+        finish_navigation_task();
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Tunnel { target: None })
+        ));
+        *active_task().lock().unwrap() = None;
     }
 }
