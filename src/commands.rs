@@ -12,7 +12,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goto",
         aliases: &["go"],
-        usage: "goto <x> <y> <z>",
+        usage: "goto <x> <y> <z>|<block>",
     },
     CommandSpec {
         name: "goal",
@@ -91,7 +91,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "surface",
-        aliases: &[],
+        aliases: &["top"],
         usage: "surface",
     },
     CommandSpec {
@@ -189,6 +189,7 @@ const COMMANDS: &[CommandSpec] = &[
 pub const CLIENT_USAGES: &[&str] = &[
     "sextant goto <x:number> <y:number> <z:number>",
     "sextant go <x:number> <y:number> <z:number>",
+    "sextant goto <block:word>",
     "sextant goal <x:number> <y:number> <z:number>",
     "sextant goal clear",
     "sextant goal reset",
@@ -211,6 +212,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant farm <crop:word> [count:integer]",
     "sextant tunnel",
     "sextant surface",
+    "sextant top",
     "sextant axis <direction:word>",
     "sextant find <block:word>",
     "sextant blacklist <block:word>",
@@ -265,6 +267,10 @@ mod tests {
         assert_eq!(
             find_command("eta").map(|command| command.usage),
             Some("eta")
+        );
+        assert_eq!(
+            find_command("top").map(|command| command.name),
+            Some("surface")
         );
         assert_eq!(
             find_command("wp").map(|command| command.name),

@@ -384,6 +384,30 @@ impl Hooks for SextantMod {
                 },
             ),
         );
+        event
+            .commands
+            .push(Command::new("sextant goto <block:word>").executes(
+                |_host, _source, invocation| {
+                    let Some(CommandArgumentValue::String(block)) = invocation.argument("block")
+                    else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: "find".to_owned(),
+                            args: vec![block.clone()],
+                        },
+                    );
+                    Ok(0)
+                },
+            ));
         event.commands.push(
             Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>")
                 .executes(|_host, _source, invocation| {
@@ -2017,7 +2041,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             begin_task(ActiveTask::Follow { player });
         }
         "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel { target: None }),
-        "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
+        "surface" | "top" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
         "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1], scope),
         "pause" if args.is_empty() => {
             *active_paused()
@@ -2428,7 +2452,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     }
     let action = words.next()?;
     let args: Vec<String> = words.map(str::to_owned).collect();
-    if matches!(action, "goto" | "go") && args.len() != 3 {
+    if matches!(action, "goto" | "go") && !matches!(args.len(), 1 | 3) {
         return None;
     }
     if action == "goal"
@@ -2438,6 +2462,10 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     let kind = match action {
+        "goto" | "go" if args.len() == 1 => RequestKind::Command {
+            name: "find".to_owned(),
+            args,
+        },
         "goto" | "go" => RequestKind::Go {
             target: Position {
                 x: args.first()?.parse().ok()?,
@@ -2495,6 +2523,13 @@ mod tests {
             parse_client_command("/sextant goal 1 2 3").unwrap().kind,
             RequestKind::Go {
                 target: Position { x: 1, y: 2, z: 3 }
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#goto diamond_ore").unwrap().kind,
+            RequestKind::Command {
+                name: "find".to_owned(),
+                args: vec!["diamond_ore".to_owned()],
             }
         );
         assert_eq!(
