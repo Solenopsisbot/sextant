@@ -24,7 +24,8 @@ loaded-world observation, a native Sunrise entrypoint, client and server `/sexta
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
 `goal x y z` stores a goal, while `path` starts walking toward it. `goto x y z` stores the goal and starts walking
 immediately.
-Navigation honors the `allowSprint`, `allowJump`, `allowWater`, `allowLava`, `maxFallHeight`, and `maxSearchNodes`
+Navigation honors the `allowSprint`, `allowJump`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
+`allowLava`, `maxFallHeight`, and `maxSearchNodes`
 settings on both logical sides. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes

@@ -70,6 +70,8 @@ pub enum PlanError {
 pub struct Planner {
     max_nodes: usize,
     allow_jump: bool,
+    allow_diagonal_ascend: bool,
+    allow_diagonal_descend: bool,
     max_fall_height: u32,
 }
 
@@ -78,6 +80,8 @@ impl Planner {
         Self {
             max_nodes,
             allow_jump: true,
+            allow_diagonal_ascend: false,
+            allow_diagonal_descend: false,
             max_fall_height: u32::MAX,
         }
     }
@@ -86,6 +90,8 @@ impl Planner {
         Self {
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
+            allow_diagonal_ascend: settings.allow_diagonal_ascend,
+            allow_diagonal_descend: settings.allow_diagonal_descend,
             max_fall_height: settings.max_fall_height,
         }
     }
@@ -113,7 +119,14 @@ impl Planner {
                 return Err(PlanError::SearchBudgetExceeded);
             }
 
-            for next in neighbors(position) {
+            for next in neighbors(
+                position,
+                self.allow_diagonal_ascend,
+                self.allow_diagonal_descend,
+            )
+            .into_iter()
+            .flatten()
+            {
                 if !grid.is_open(next) {
                     continue;
                 }
@@ -160,33 +173,67 @@ impl PartialOrd for Node {
     }
 }
 
-fn neighbors(position: Position) -> [Position; 6] {
-    [
-        Position {
+fn neighbors(
+    position: Position,
+    allow_diagonal_ascend: bool,
+    allow_diagonal_descend: bool,
+) -> [Option<Position>; 14] {
+    let mut neighbors = [
+        Some(Position {
             x: position.x + 1,
             ..position
-        },
-        Position {
+        }),
+        Some(Position {
             x: position.x - 1,
             ..position
-        },
-        Position {
+        }),
+        Some(Position {
             y: position.y + 1,
             ..position
-        },
-        Position {
+        }),
+        Some(Position {
             y: position.y - 1,
             ..position
-        },
-        Position {
+        }),
+        Some(Position {
             z: position.z + 1,
             ..position
-        },
-        Position {
+        }),
+        Some(Position {
             z: position.z - 1,
             ..position
-        },
-    ]
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    let mut index = 6;
+    if allow_diagonal_ascend {
+        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            neighbors[index] = Some(Position {
+                x: position.x + x,
+                y: position.y + 1,
+                z: position.z + z,
+            });
+            index += 1;
+        }
+    }
+    if allow_diagonal_descend {
+        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            neighbors[index] = Some(Position {
+                x: position.x + x,
+                y: position.y - 1,
+                z: position.z + z,
+            });
+            index += 1;
+        }
+    }
+    neighbors
 }
 
 fn reconstruct(
@@ -261,6 +308,43 @@ mod tests {
         assert_eq!(
             Planner::from_settings(&settings).plan(&grid, start, fall),
             Err(PlanError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn diagonal_ascend_and_descend_follow_their_settings() {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let ascend = Position { x: 1, y: 1, z: 1 };
+        let descend_start = Position { x: 0, y: 1, z: 0 };
+        let descend = Position { x: 1, y: 0, z: 1 };
+        let mut ascend_grid = Grid::new();
+        ascend_grid.set(start, Tile::Open);
+        ascend_grid.set(ascend, Tile::Open);
+        let mut descend_grid = Grid::new();
+        descend_grid.set(descend_start, Tile::Open);
+        descend_grid.set(descend, Tile::Open);
+
+        let mut settings = NavigationSettings::default();
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&ascend_grid, start, ascend),
+            Err(PlanError::Unreachable)
+        );
+        settings.allow_diagonal_ascend = true;
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&ascend_grid, start, ascend)
+                .is_ok()
+        );
+
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&descend_grid, descend_start, descend),
+            Err(PlanError::Unreachable)
+        );
+        settings.allow_diagonal_descend = true;
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&descend_grid, descend_start, descend)
+                .is_ok()
         );
     }
 }
