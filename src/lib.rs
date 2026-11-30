@@ -1836,8 +1836,10 @@ fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
 }
 
 fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
-    let Some(target) = args.first() else {
-        return;
+    let target = match args {
+        [target] => target,
+        [kind, target] if kind == "player" => target,
+        _ => return,
     };
     if let Ok(uuid) = target.parse::<u128>() {
         begin_task(ActiveTask::Follow { player: uuid });
@@ -2779,6 +2781,13 @@ mod tests {
                     "64".to_owned(),
                     "-3".to_owned(),
                 ],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#follow player Alex").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["player".to_owned(), "Alex".to_owned()],
             }
         );
         assert_eq!(

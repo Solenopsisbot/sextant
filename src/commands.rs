@@ -82,7 +82,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "follow",
         aliases: &[],
-        usage: "follow <uuid>",
+        usage: "follow <uuid>|player <name>",
     },
     CommandSpec {
         name: "farm",
@@ -223,6 +223,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant build <blueprint:text> <x:number> <y:number> <z:number>",
     "sextant explore",
     "sextant follow <uuid:word>",
+    "sextant follow player <name:word>",
     "sextant farm <crop:word> [count:integer]",
     "sextant tunnel",
     "sextant surface",
@@ -299,6 +300,10 @@ mod tests {
         assert_eq!(
             find_command("build").map(|command| command.usage),
             Some("build <blueprint> [x y z]")
+        );
+        assert_eq!(
+            find_command("follow").map(|command| command.usage),
+            Some("follow <uuid>|player <name>")
         );
         assert_eq!(
             find_command("top").map(|command| command.name),
