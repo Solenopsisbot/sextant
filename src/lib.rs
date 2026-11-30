@@ -80,6 +80,10 @@ enum ActiveTask {
     Surface {
         target: Option<Position>,
     },
+    ThisWay {
+        distance: i32,
+        target: Option<Position>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -707,6 +711,24 @@ fn resolve_find_task(
             };
             target
         }
+        ActiveTask::ThisWay { distance, target } => {
+            if target.is_none() {
+                let direction = tunnel_direction(rotation);
+                *target = Some(Position {
+                    x: current_block
+                        .x
+                        .saturating_add(direction[0].saturating_mul(*distance)),
+                    y: current_block.y,
+                    z: current_block
+                        .z
+                        .saturating_add(direction[2].saturating_mul(*distance)),
+                });
+            }
+            let Some(target) = *target else {
+                return;
+            };
+            target
+        }
     };
     *active_goal().lock().expect("Sextant goal state poisoned") = Some(goal);
     let engine = if server_side {
@@ -738,7 +760,8 @@ fn finish_navigation_task() {
             ActiveTask::Find { .. }
             | ActiveTask::Surface { .. }
             | ActiveTask::Tunnel { .. }
-            | ActiveTask::Build { .. },
+            | ActiveTask::Build { .. }
+            | ActiveTask::ThisWay { .. },
         ) => {
             *task = None;
         }
@@ -1022,6 +1045,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
             ActiveTask::Surface { .. } => "surface",
+            ActiveTask::ThisWay { .. } => "thisway",
         }
         .to_owned(),
     )
@@ -1159,6 +1183,21 @@ fn apply_command(name: &str, args: &[String]) {
                 return;
             };
             begin_goal(target);
+        }
+        "goal" if args.len() == 3 => {
+            let Some(target) = parse_position(args) else {
+                return;
+            };
+            begin_goal(target);
+        }
+        "thisway" if args.len() == 1 => {
+            let Some(distance) = args[0].parse::<i32>().ok() else {
+                return;
+            };
+            begin_task(ActiveTask::ThisWay {
+                distance: distance.max(0),
+                target: None,
+            });
         }
         "axis" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
@@ -1393,11 +1432,11 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     }
     let action = words.next()?;
     let args: Vec<String> = words.map(str::to_owned).collect();
-    if matches!(action, "goto" | "go") && args.len() != 3 {
+    if matches!(action, "goto" | "go" | "goal") && args.len() != 3 {
         return None;
     }
     let kind = match action {
-        "goto" | "go" => RequestKind::Go {
+        "goto" | "go" | "goal" => RequestKind::Go {
             target: Position {
                 x: args.first()?.parse().ok()?,
                 y: args.get(1)?.parse().ok()?,
@@ -1441,6 +1480,19 @@ mod tests {
                     y: 64,
                     z: -4
                 }
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant goal 1 2 3").unwrap().kind,
+            RequestKind::Go {
+                target: Position { x: 1, y: 2, z: 3 }
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant thisway 100").unwrap().kind,
+            RequestKind::Command {
+                name: "thisway".to_owned(),
+                args: vec!["100".to_owned()],
             }
         );
     }
