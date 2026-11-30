@@ -279,7 +279,7 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
             }
             RequestKind::Status => {}
             RequestKind::Command { name, args } if name == "elytra" => {
-                apply_client_elytra(client, &args);
+                apply_client_elytra(client, event.player, &args);
             }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
@@ -827,9 +827,20 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
     });
 }
 
-fn apply_client_elytra(client: &mut dyn ClientHost, args: &[String]) {
+fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
     if args.first().is_some_and(|action| action == "launch") {
         let _ = client.start_local_player_gliding();
+    } else if args.first().is_some_and(|action| action == "boost") {
+        let entity = player.entity();
+        let Some(look) = entity.view_vector(client) else {
+            return;
+        };
+        let velocity = entity.velocity(client).unwrap_or([0.0; 3]);
+        let _ = client.set_local_player_velocity([
+            velocity[0] + look[0] * 1.2,
+            velocity[1] + look[1] * 1.2,
+            velocity[2] + look[2] * 1.2,
+        ]);
     }
 }
 
