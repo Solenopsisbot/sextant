@@ -22,6 +22,7 @@ pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -126,7 +127,7 @@ fn active_task() -> &'static Mutex<Option<ActiveTask>> {
 }
 
 fn waypoints() -> &'static Mutex<HashMap<String, Position>> {
-    WAYPOINTS.get_or_init(|| Mutex::new(HashMap::new()))
+    WAYPOINTS.get_or_init(|| Mutex::new(load_waypoints()))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -973,16 +974,20 @@ fn apply_waypoint_command(action: &str, name: &str) {
             let Some(position) = remembered_position() else {
                 return;
             };
-            waypoints()
-                .lock()
-                .expect("Sextant waypoint state poisoned")
-                .insert(name.to_owned(), position);
+            let snapshot = {
+                let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
+                waypoints.insert(name.to_owned(), position);
+                waypoints.clone()
+            };
+            persist_waypoints(&snapshot);
         }
         "delete" => {
-            waypoints()
-                .lock()
-                .expect("Sextant waypoint state poisoned")
-                .remove(name);
+            let snapshot = {
+                let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
+                waypoints.remove(name);
+                waypoints.clone()
+            };
+            persist_waypoints(&snapshot);
         }
         "go" => {
             let target = waypoints()
@@ -1005,6 +1010,39 @@ fn apply_waypoint_command(action: &str, name: &str) {
                 .set_goal(Goal::Position(target));
         }
         _ => {}
+    }
+}
+
+fn waypoint_path() -> Option<PathBuf> {
+    std::env::var_os("SEXTANT_WAYPOINTS_FILE").map(PathBuf::from)
+}
+
+fn load_waypoints() -> HashMap<String, Position> {
+    let Some(path) = waypoint_path() else {
+        return HashMap::new();
+    };
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn persist_waypoints(waypoints: &HashMap<String, Position>) {
+    let Some(path) = waypoint_path() else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(waypoints) else {
+        return;
+    };
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, bytes).is_ok() {
+        let _ = std::fs::rename(temporary, path);
     }
 }
 

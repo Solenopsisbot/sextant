@@ -39,7 +39,8 @@ and places its validated blocks in deterministic support-first order on the serv
 `farm <crop>` finds a mature supported vanilla crop, harvests it through the player destroy path, collects the
 drop into inventory, and replants it from a matching seed or crop item when available.
 `portal <x> <y> <z>` navigates to portal coordinates, `mount <entity-id>` uses the server ride path, bare
-`mount` dismounts, and client `elytra launch` starts fall flying through Sunrise’s player API.
+`mount` dismounts, and client `elytra launch` starts fall flying through Sunrise’s player API. Set
+`SEXTANT_WAYPOINTS_FILE` to persist waypoint JSON atomically across launches.
 
 ## Control API
 
