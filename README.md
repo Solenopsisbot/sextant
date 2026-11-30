@@ -43,7 +43,8 @@ non-air blocks within the requested radius. `goto <block>` is an alias for the s
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
-find and mine targets to the submitting player. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
+find and mine targets to the submitting player. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
+or `waypoint list`
 for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
 case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` and `follow players`

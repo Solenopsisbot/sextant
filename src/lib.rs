@@ -692,6 +692,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 apply_client_status(client, event.player);
             }
             RequestKind::Command { name, args }
+                if matches!(name.as_str(), "waypoint" | "wp") && args == ["list"] =>
+            {
+                apply_client_waypoint_list(client, None);
+            }
+            RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
                     && args.len() == 2
                     && args[0] == "save" =>
@@ -1069,6 +1074,11 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
                 apply_server_status(server, event.player);
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "waypoint" | "wp") && args == ["list"] =>
+            {
+                apply_server_waypoint_list(server, event.player, Some(player_id));
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -2048,6 +2058,18 @@ fn apply_client_modified(client: &mut dyn ClientHost) {
     }
 }
 
+fn apply_client_waypoint_list(client: &mut dyn ClientHost, scope: Option<u128>) {
+    let names = waypoint_names(scope);
+    if names.is_empty() {
+        let _ = client.chat_line(Text::translate("sextant.waypoints.none", Vec::new()));
+    } else {
+        let _ = client.chat_line(Text::translate(
+            "sextant.waypoints.list",
+            vec![Text::literal(&names.join(", "))],
+        ));
+    }
+}
+
 fn apply_client_reload(client: &mut dyn ClientHost) {
     reload_navigation_settings();
     let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
@@ -2083,6 +2105,28 @@ fn apply_server_modified(server: &mut dyn ServerHost, player: mod_api::PlayerRef
         if let Some(value) = setting_value_text(name) {
             let _ = player.tell(server, value);
         }
+    }
+}
+
+fn apply_server_waypoint_list(
+    server: &mut dyn ServerHost,
+    player: mod_api::PlayerRef,
+    scope: Option<u128>,
+) {
+    let names = waypoint_names(scope);
+    if names.is_empty() {
+        let _ = player.tell(
+            server,
+            Text::translate("sextant.waypoints.none", Vec::new()),
+        );
+    } else {
+        let _ = player.tell(
+            server,
+            Text::translate(
+                "sextant.waypoints.list",
+                vec![Text::literal(&names.join(", "))],
+            ),
+        );
     }
 }
 
@@ -2621,7 +2665,7 @@ fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
             let snapshot = delete_waypoint(scope, name);
             persist_waypoints(&snapshot);
         }
-        "go" => {
+        "go" | "goal" => {
             let target = waypoints()
                 .lock()
                 .expect("Sextant waypoint state poisoned")
@@ -2635,6 +2679,19 @@ fn apply_waypoint_command(action: &str, name: &str, scope: Option<u128>) {
         }
         _ => {}
     }
+}
+
+fn waypoint_names(scope: Option<u128>) -> Vec<String> {
+    waypoints()
+        .lock()
+        .expect("Sextant waypoint state poisoned")
+        .get(&scope)
+        .map(|waypoints| {
+            let mut names = waypoints.keys().cloned().collect::<Vec<_>>();
+            names.sort_unstable();
+            names
+        })
+        .unwrap_or_default()
 }
 
 fn apply_selection_command(args: &[String], scope: Option<u128>) {
@@ -3213,6 +3270,20 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["entity".to_owned(), "pig".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#wp list").unwrap().kind,
+            RequestKind::Command {
+                name: "wp".to_owned(),
+                args: vec!["list".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#wp goal home").unwrap().kind,
+            RequestKind::Command {
+                name: "wp".to_owned(),
+                args: vec!["goal".to_owned(), "home".to_owned()],
             }
         );
         assert_eq!(
