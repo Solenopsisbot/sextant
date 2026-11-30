@@ -56,6 +56,7 @@ can track the nearest entity matching any of several registry types.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
 selection through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,
 and `sel hcylinder` generate bounded solid or hollow shape tasks from that selection.
+`sel expand`, `sel contract`, and `sel shift` transform the current selection by a cardinal or vertical direction.
 `tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
 path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
 `build` accepts a JSON blueprint such as

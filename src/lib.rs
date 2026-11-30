@@ -3320,6 +3320,20 @@ fn apply_selection_command(args: &[String], scope: Option<u128>) {
     if action == "get" && args.len() == 1 {
         return;
     }
+    if matches!(action, "expand" | "contract" | "shift") && (args.len() == 3 || args.len() == 4) {
+        let (direction, blocks) = if args.len() == 3 {
+            (&args[1], &args[2])
+        } else {
+            (&args[2], &args[3])
+        };
+        if let (Some(direction), Some(blocks)) = (
+            selection_direction(direction),
+            blocks.parse::<i32>().ok().filter(|blocks| *blocks > 0),
+        ) {
+            transform_selection(scope, action, direction, blocks);
+        }
+        return;
+    }
     if matches!(action, "set" | "walls" | "shell") && args.len() == 2 {
         begin_selection_build(scope, action, &args[1]);
         return;
@@ -3544,6 +3558,88 @@ fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
             z: pos1.z.max(pos2.z),
         },
     ))
+}
+
+fn selection_direction(direction: &str) -> Option<[i32; 3]> {
+    match direction.to_ascii_lowercase().as_str() {
+        "east" | "+x" | "x" => Some([1, 0, 0]),
+        "west" | "-x" => Some([-1, 0, 0]),
+        "up" | "+y" | "y" => Some([0, 1, 0]),
+        "down" | "-y" => Some([0, -1, 0]),
+        "south" | "+z" | "z" => Some([0, 0, 1]),
+        "north" | "-z" => Some([0, 0, -1]),
+        _ => None,
+    }
+}
+
+fn transform_selection(scope: Option<u128>, operation: &str, direction: [i32; 3], blocks: i32) {
+    let Some((min, max)) = selection_bounds(scope) else {
+        return;
+    };
+    let amount = [
+        direction[0].saturating_mul(blocks),
+        direction[1].saturating_mul(blocks),
+        direction[2].saturating_mul(blocks),
+    ];
+    let (mut min, mut max) = (min, max);
+    match operation {
+        "expand" => {
+            if amount[0] > 0 {
+                max.x = max.x.saturating_add(amount[0]);
+            } else if amount[0] < 0 {
+                min.x = min.x.saturating_add(amount[0]);
+            }
+            if amount[1] > 0 {
+                max.y = max.y.saturating_add(amount[1]);
+            } else if amount[1] < 0 {
+                min.y = min.y.saturating_add(amount[1]);
+            }
+            if amount[2] > 0 {
+                max.z = max.z.saturating_add(amount[2]);
+            } else if amount[2] < 0 {
+                min.z = min.z.saturating_add(amount[2]);
+            }
+        }
+        "contract" => {
+            if amount[0] > 0 {
+                max.x = max.x.saturating_sub(amount[0]);
+            } else if amount[0] < 0 {
+                min.x = min.x.saturating_sub(amount[0]);
+            }
+            if amount[1] > 0 {
+                max.y = max.y.saturating_sub(amount[1]);
+            } else if amount[1] < 0 {
+                min.y = min.y.saturating_sub(amount[1]);
+            }
+            if amount[2] > 0 {
+                max.z = max.z.saturating_sub(amount[2]);
+            } else if amount[2] < 0 {
+                min.z = min.z.saturating_sub(amount[2]);
+            }
+        }
+        "shift" => {
+            min.x = min.x.saturating_add(amount[0]);
+            min.y = min.y.saturating_add(amount[1]);
+            min.z = min.z.saturating_add(amount[2]);
+            max.x = max.x.saturating_add(amount[0]);
+            max.y = max.y.saturating_add(amount[1]);
+            max.z = max.z.saturating_add(amount[2]);
+        }
+        _ => return,
+    }
+    if min.x > max.x || min.y > max.y || min.z > max.z {
+        return;
+    }
+    selections()
+        .lock()
+        .expect("Sextant selection state poisoned")
+        .insert(
+            scope,
+            Selection {
+                pos1: Some(min),
+                pos2: Some(max),
+            },
+        );
 }
 
 fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
@@ -4684,6 +4780,34 @@ mod tests {
             12
         );
         assert!(selection_shape_placements(min, max, "cylinder", "minecraft:stone", "q").is_none());
+    }
+
+    #[test]
+    fn selection_transforms_resize_and_move_bounds() {
+        let scope = Some(91);
+        selections().lock().unwrap().insert(
+            scope,
+            Selection {
+                pos1: Some(Position { x: 1, y: 2, z: 3 }),
+                pos2: Some(Position { x: 4, y: 5, z: 6 }),
+            },
+        );
+        transform_selection(scope, "expand", [1, 0, 0], 2);
+        assert_eq!(
+            selection_bounds(scope),
+            Some((Position { x: 1, y: 2, z: 3 }, Position { x: 6, y: 5, z: 6 },))
+        );
+        transform_selection(scope, "contract", [0, 1, 0], 1);
+        assert_eq!(
+            selection_bounds(scope),
+            Some((Position { x: 1, y: 2, z: 3 }, Position { x: 6, y: 4, z: 6 },))
+        );
+        transform_selection(scope, "shift", [0, 0, -1], 2);
+        assert_eq!(
+            selection_bounds(scope),
+            Some((Position { x: 1, y: 2, z: 1 }, Position { x: 6, y: 4, z: 4 },))
+        );
+        selections().lock().unwrap().remove(&scope);
     }
 
     #[test]
