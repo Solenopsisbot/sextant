@@ -3163,6 +3163,17 @@ fn apply_selection_command(args: &[String], scope: Option<u128>) {
         begin_selection_build(scope, action, &args[1]);
         return;
     }
+    if matches!(action, "sphere" | "hsphere" | "cylinder" | "hcylinder")
+        && (args.len() == 2 || args.len() == 3)
+    {
+        begin_selection_shape(
+            scope,
+            action,
+            &args[1],
+            args.get(2).map_or("y", String::as_str),
+        );
+        return;
+    }
     if !matches!(action, "pos1" | "pos2") || !(args.len() == 1 || args.len() == 4) {
         return;
     }
@@ -3192,6 +3203,19 @@ fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str) {
         return;
     };
     let Some(placements) = selection_build_placements(min, max, mode, block) else {
+        return;
+    };
+    begin_task(ActiveTask::Build {
+        placements,
+        index: 0,
+    });
+}
+
+fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &str) {
+    let Some((min, max)) = selection_bounds(scope) else {
+        return;
+    };
+    let Some(placements) = selection_shape_placements(min, max, mode, block, axis) else {
         return;
     };
     begin_task(ActiveTask::Build {
@@ -3244,6 +3268,99 @@ fn selection_build_placements(
         }
     }
     (!placements.is_empty()).then_some(placements)
+}
+
+fn selection_shape_placements(
+    min: Position,
+    max: Position,
+    mode: &str,
+    block: &str,
+    axis: &str,
+) -> Option<Vec<BuildPlacement>> {
+    let width = i64::from(max.x) - i64::from(min.x) + 1;
+    let height = i64::from(max.y) - i64::from(min.y) + 1;
+    let depth = i64::from(max.z) - i64::from(min.z) + 1;
+    let Some(volume) = width
+        .checked_mul(height)
+        .and_then(|value| value.checked_mul(depth))
+    else {
+        return None;
+    };
+    if !(1..=MAX_SELECTION_BUILD_BLOCKS).contains(&volume) {
+        return None;
+    }
+    let hollow = matches!(mode, "hsphere" | "hcylinder");
+    let shape = match mode {
+        "sphere" | "hsphere" => Shape::Sphere,
+        "cylinder" | "hcylinder" => match axis.to_ascii_lowercase().as_str() {
+            "x" => Shape::Cylinder(Axis::X),
+            "z" => Shape::Cylinder(Axis::Z),
+            "y" => Shape::Cylinder(Axis::Y),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let center = [
+        (f64::from(min.x) + f64::from(max.x)) / 2.0,
+        (f64::from(min.y) + f64::from(max.y)) / 2.0,
+        (f64::from(min.z) + f64::from(max.z)) / 2.0,
+    ];
+    let radii = [
+        ((max.x - min.x + 1) as f64) / 2.0,
+        ((max.y - min.y + 1) as f64) / 2.0,
+        ((max.z - min.z + 1) as f64) / 2.0,
+    ];
+    let mut placements = Vec::new();
+    for y in min.y..=max.y {
+        for z in min.z..=max.z {
+            for x in min.x..=max.x {
+                let point = [f64::from(x), f64::from(y), f64::from(z)];
+                let distance = match shape {
+                    Shape::Sphere => {
+                        ((point[0] - center[0]) / radii[0]).powi(2)
+                            + ((point[1] - center[1]) / radii[1]).powi(2)
+                            + ((point[2] - center[2]) / radii[2]).powi(2)
+                    }
+                    Shape::Cylinder(Axis::X) => {
+                        ((point[1] - center[1]) / radii[1]).powi(2)
+                            + ((point[2] - center[2]) / radii[2]).powi(2)
+                    }
+                    Shape::Cylinder(Axis::Y) => {
+                        ((point[0] - center[0]) / radii[0]).powi(2)
+                            + ((point[2] - center[2]) / radii[2]).powi(2)
+                    }
+                    Shape::Cylinder(Axis::Z) => {
+                        ((point[0] - center[0]) / radii[0]).powi(2)
+                            + ((point[1] - center[1]) / radii[1]).powi(2)
+                    }
+                };
+                if distance > 1.0 {
+                    continue;
+                }
+                if hollow && distance < 0.55 {
+                    continue;
+                }
+                placements.push(BuildPlacement {
+                    position: Position { x, y, z },
+                    block: block.to_owned(),
+                });
+            }
+        }
+    }
+    (!placements.is_empty()).then_some(placements)
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Sphere,
+    Cylinder(Axis),
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+    Z,
 }
 
 fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
@@ -4343,6 +4460,37 @@ mod tests {
         };
         assert!(explore_filter_allows(Some(&inverted), [2, -1]));
         assert!(!explore_filter_allows(Some(&inverted), [3, -1]));
+    }
+
+    #[test]
+    fn selection_shapes_are_deterministic_and_axis_aware() {
+        let min = Position { x: 0, y: 0, z: 0 };
+        let max = Position { x: 2, y: 2, z: 2 };
+        assert_eq!(
+            selection_shape_placements(min, max, "sphere", "minecraft:stone", "y")
+                .unwrap()
+                .len(),
+            19
+        );
+        assert_eq!(
+            selection_shape_placements(min, max, "hsphere", "minecraft:stone", "y")
+                .unwrap()
+                .len(),
+            12
+        );
+        assert_eq!(
+            selection_shape_placements(min, max, "cylinder", "minecraft:stone", "y")
+                .unwrap()
+                .len(),
+            27
+        );
+        assert_eq!(
+            selection_shape_placements(min, max, "hcylinder", "minecraft:stone", "y")
+                .unwrap()
+                .len(),
+            12
+        );
+        assert!(selection_shape_placements(min, max, "cylinder", "minecraft:stone", "q").is_none());
     }
 
     #[test]

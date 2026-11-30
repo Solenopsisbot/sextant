@@ -52,7 +52,8 @@ for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` i
 case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` and `follow players`
 forms are also accepted, with the latter tracking the nearest other player.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
-selection through the same inventory and block-update path as `build`.
+selection through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,
+and `sel hcylinder` generate bounded solid or hollow shape tasks from that selection.
 `tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
 path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
 `build` accepts a JSON blueprint such as
