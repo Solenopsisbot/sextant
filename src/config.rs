@@ -43,6 +43,8 @@ impl SextantConfig {
         {
             config.api_port = port;
         }
+        config.http_enabled = bool_env("SEXTANT_API_HTTP", config.http_enabled);
+        config.websocket_enabled = bool_env("SEXTANT_API_WEBSOCKET", config.websocket_enabled);
         config.api_key = std::env::var("SEXTANT_API_KEY")
             .ok()
             .filter(|key| !key.is_empty());
@@ -63,6 +65,14 @@ impl SextantConfig {
             return Err(ConfigError::ZeroSearchBudget);
         }
         Ok(())
+    }
+}
+
+fn bool_env(name: &str, default: bool) -> bool {
+    match std::env::var(name).ok().as_deref() {
+        Some(value) if value.eq_ignore_ascii_case("true") || value == "1" => true,
+        Some(value) if value.eq_ignore_ascii_case("false") || value == "0" => false,
+        _ => default,
     }
 }
 

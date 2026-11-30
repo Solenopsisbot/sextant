@@ -63,6 +63,9 @@ SEXTANT_API_PORT=8765 \
 SEXTANT_API_KEY=change-me
 ```
 
+Both transports are enabled by default. Set `SEXTANT_API_HTTP=false` or
+`SEXTANT_API_WEBSOCKET=false` to disable one independently.
+
 HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
 Use `/state?player=<uuid-as-decimal>` or include `"player"` in a `status` request to read an individual
