@@ -42,6 +42,7 @@ static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
 static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
+static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
 type WaypointScopes = HashMap<Option<u128>, HashMap<String, Position>>;
 
 static WAYPOINTS: OnceLock<Mutex<WaypointScopes>> = OnceLock::new();
@@ -525,6 +526,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         .lock()
         .expect("Sextant pause state poisoned")
     {
+        set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
     }
@@ -532,10 +534,12 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     let rotation = event.player.entity().rotation(client);
     resolve_find_task(client, level, current, rotation, false);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
     };
     let delta = client_step(client, level, current, target);
+    set_client_sprint(client, should_sprint(&navigation_settings(), delta));
     let moved = client
         .move_local_player_by(delta)
         .ok()
@@ -645,6 +649,22 @@ fn release_client_actions(client: &mut dyn ClientHost) {
 fn set_client_key(client: &mut dyn ClientHost, name: &str, down: bool) {
     if let Ok(mapping) = client.vanilla_key_mapping(name) {
         let _ = mapping.set_down(client, down);
+    }
+}
+
+fn set_client_sprint(client: &mut dyn ClientHost, active: bool) {
+    let Ok(mapping) = client.vanilla_key_mapping("key.sprint") else {
+        return;
+    };
+    let state = CLIENT_SPRINT_STATE.get_or_init(|| Mutex::new(None));
+    let mut state = state.lock().expect("Sextant sprint state poisoned");
+    if active {
+        if state.is_none() {
+            *state = mapping.is_down(client).ok();
+        }
+        let _ = mapping.set_down(client, true);
+    } else if let Some(previous) = state.take() {
+        let _ = mapping.set_down(client, previous);
     }
 }
 
@@ -833,6 +853,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         .lock()
         .expect("Sextant pause state poisoned")
     {
+        let _ = entity.set_sprinting(server, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
@@ -844,6 +865,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         return;
     };
     let delta = server_step(server, level, current, target);
+    let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = entity
         .move_by(server, delta, MoveCause::SelfMovement)
         .unwrap_or([0.0; 3]);
@@ -869,6 +891,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             true
         };
         if complete {
+            let _ = entity.set_sprinting(server, false);
             if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
                 replant_crop(server, level, event.player, *position, crop);
             }
@@ -2004,6 +2027,10 @@ fn parse_setting_value(value: &str) -> Option<SettingValue> {
     }
 }
 
+fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
+    settings.allow_sprint && delta != [0.0; 3]
+}
+
 fn enqueue_server_request(player: u128, kind: RequestKind) {
     control_hub().submit_for_player("server-command", Some(player), kind);
 }
@@ -2198,6 +2225,16 @@ mod tests {
         );
         assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
         assert_eq!(parse_setting_value("yes"), None);
+    }
+
+    #[test]
+    fn sprint_control_follows_navigation_setting_and_motion() {
+        let settings = NavigationSettings::default();
+        assert!(should_sprint(&settings, [0.1, 0.0, 0.0]));
+        assert!(!should_sprint(&settings, [0.0; 3]));
+        let mut disabled = settings;
+        disabled.allow_sprint = false;
+        assert!(!should_sprint(&disabled, [0.1, 0.0, 0.0]));
     }
 
     #[test]
