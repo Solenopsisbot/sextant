@@ -50,8 +50,8 @@ or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint l
 for the current process. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
 and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints persist atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
-case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` and `follow players`
-forms are also accepted, with the latter tracking the nearest other player.
+case-insensitive name and refreshes its target each tick. The explicit `follow player <name> [name ...]` and
+`follow players` forms are also accepted, with the latter tracking the nearest other player.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
 selection through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,
 and `sel hcylinder` generate bounded solid or hollow shape tasks from that selection.

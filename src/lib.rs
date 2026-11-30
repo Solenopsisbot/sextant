@@ -101,6 +101,7 @@ enum ActiveTask {
     },
     FollowPlayers {
         target: Option<u128>,
+        allowed: Option<Vec<u128>>,
     },
     FollowEntities {
         selector: String,
@@ -1580,7 +1581,7 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
-        ActiveTask::FollowPlayers { target } => {
+        ActiveTask::FollowPlayers { target, allowed } => {
             if target.is_none() {
                 let mut nearest: Option<(f64, u128)> = None;
                 let _ = level.visit_online_players(host, &mut |candidate| {
@@ -1594,6 +1595,12 @@ fn resolve_find_task(
                         + (position[1] - current[1]).powi(2)
                         + (position[2] - current[2]).powi(2);
                     let uuid = candidate.uuid();
+                    if allowed
+                        .as_ref()
+                        .is_some_and(|allowed| !allowed.contains(&uuid))
+                    {
+                        return ControlFlow::Continue(());
+                    }
                     let should_replace = nearest.is_none_or(|(best, best_uuid)| {
                         distance < best || (distance == best && uuid < best_uuid)
                     });
@@ -1848,7 +1855,7 @@ fn finish_navigation_task() {
             *target = None;
             *step = step.saturating_add(1);
         }
-        Some(ActiveTask::FollowPlayers { target }) => *target = None,
+        Some(ActiveTask::FollowPlayers { target, .. }) => *target = None,
         Some(ActiveTask::FollowEntities { target, .. }) => *target = None,
         _ => {}
     }
@@ -2590,7 +2597,10 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
 
 fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
     if args == ["players"] {
-        begin_task(ActiveTask::FollowPlayers { target: None });
+        begin_task(ActiveTask::FollowPlayers {
+            target: None,
+            allowed: None,
+        });
         return;
     }
     if args == ["entities"] {
@@ -2609,31 +2619,44 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
             return;
         }
     }
-    let target = match args {
-        [target] => target,
-        [kind, target] if kind == "player" => target,
-        _ => return,
-    };
-    if let Ok(uuid) = target.parse::<u128>() {
-        begin_task(ActiveTask::Follow { player: uuid });
-        return;
-    }
     let Some(level) = player.level(server) else {
         return;
     };
-    let mut found = None;
+    let (multiple, targets) = if args.first().is_some_and(|kind| kind == "player") {
+        (true, &args[1..])
+    } else if args.len() == 1 {
+        (false, args)
+    } else {
+        return;
+    };
+    let mut wanted = targets
+        .iter()
+        .filter_map(|target| target.parse::<u128>().ok())
+        .collect::<Vec<_>>();
+    let names = targets
+        .iter()
+        .filter(|target| target.parse::<u128>().is_err())
+        .collect::<Vec<_>>();
     let _ = level.visit_online_players(server, &mut |candidate| {
-        if candidate
-            .name(server)
-            .is_some_and(|name| name.eq_ignore_ascii_case(target))
-        {
-            found = Some(candidate.uuid());
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
+        if names.iter().any(|target| {
+            candidate
+                .name(server)
+                .is_some_and(|name| name.eq_ignore_ascii_case(target))
+        }) {
+            wanted.push(candidate.uuid());
         }
+        ControlFlow::Continue(())
     });
-    if let Some(uuid) = found {
+    wanted.sort_unstable();
+    wanted.dedup();
+    if multiple {
+        if !wanted.is_empty() {
+            begin_task(ActiveTask::FollowPlayers {
+                target: None,
+                allowed: Some(wanted),
+            });
+        }
+    } else if let Some(uuid) = wanted.first().copied() {
         begin_task(ActiveTask::Follow { player: uuid });
     }
 }
@@ -4245,6 +4268,13 @@ mod tests {
             RequestKind::Command {
                 name: "follow".to_owned(),
                 args: vec!["player".to_owned(), "Alex".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#follow player Alex Sam").unwrap().kind,
+            RequestKind::Command {
+                name: "follow".to_owned(),
+                args: vec!["player".to_owned(), "Alex".to_owned(), "Sam".to_owned(),],
             }
         );
         assert_eq!(

@@ -292,6 +292,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant explorefilter <path:word> invert",
     "sextant follow <uuid:word>",
     "sextant follow player <name:word>",
+    "sextant follow player <first:word> <second:word>",
     "sextant follow players",
     "sextant follow entities",
     "sextant follow entity <type:word>",
