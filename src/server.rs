@@ -460,7 +460,7 @@ mod tests {
                 position: Some(crate::planner::Position { x: 4, y: 5, z: 6 }),
                 active: true,
                 goal: None,
-                remaining: None,
+                remaining: Some(3),
                 task: None,
                 paused: false,
             },
@@ -475,5 +475,6 @@ mod tests {
         assert_eq!(status, 200);
         assert!(body.contains("\"player\":42"));
         assert!(body.contains("\"x\":4"));
+        assert!(body.contains("\"remaining\":3"));
     }
 }
