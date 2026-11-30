@@ -2458,6 +2458,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             set_goal_only(Position { x, y, z });
         }
         "path" if args.is_empty() => start_path(),
+        "invert" if args.is_empty() => invert_goal(scope),
         "thisway" if args.len() == 1 => {
             let Some(distance) = args[0].parse::<i32>().ok() else {
                 return;
@@ -2905,6 +2906,27 @@ fn start_path() {
         .set_goal(Goal::Position(goal));
 }
 
+fn invert_goal(scope: Option<u128>) {
+    let Some(current) = remembered_position(scope) else {
+        return;
+    };
+    let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        return;
+    };
+    let x_direction = (current.x - goal.x).signum();
+    let z_direction = (current.z - goal.z).signum();
+    let (x_direction, z_direction) = if x_direction == 0 && z_direction == 0 {
+        (1, 0)
+    } else {
+        (x_direction, z_direction)
+    };
+    begin_goal(Position {
+        x: current.x.saturating_add(x_direction.saturating_mul(64)),
+        y: current.y,
+        z: current.z.saturating_add(z_direction.saturating_mul(64)),
+    });
+}
+
 fn parse_position(args: &[String]) -> Option<Position> {
     Some(Position {
         x: args.first()?.parse().ok()?,
@@ -3239,6 +3261,13 @@ mod tests {
             parse_baritone_chat("#modified").unwrap().kind,
             RequestKind::Command {
                 name: "modified".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#invert").unwrap().kind,
+            RequestKind::Command {
+                name: "invert".to_owned(),
                 args: Vec::new(),
             }
         );

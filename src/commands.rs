@@ -60,6 +60,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "path",
     },
     CommandSpec {
+        name: "invert",
+        aliases: &[],
+        usage: "invert",
+    },
+    CommandSpec {
         name: "eta",
         aliases: &[],
         usage: "eta",
@@ -233,6 +238,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant pause",
     "sextant resume",
     "sextant path",
+    "sextant invert",
     "sextant eta",
     "sextant mine <block:word> [count:integer]",
     "sextant cleararea <radius:integer>",
@@ -313,6 +319,10 @@ mod tests {
         assert_eq!(
             find_command("eta").map(|command| command.usage),
             Some("eta")
+        );
+        assert_eq!(
+            find_command("invert").map(|command| command.usage),
+            Some("invert")
         );
         assert_eq!(
             find_command("come").map(|command| command.usage),
