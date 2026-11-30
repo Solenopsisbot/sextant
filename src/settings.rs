@@ -63,6 +63,15 @@ pub enum SettingError {
 }
 
 impl NavigationSettings {
+    pub fn modified_names(&self) -> Vec<&'static str> {
+        let defaults = Self::default();
+        SETTING_NAMES
+            .iter()
+            .copied()
+            .filter(|name| self.get(name) != defaults.get(name))
+            .collect()
+    }
+
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
             "chatControl" => Some(SettingValue::Bool(self.chat_control)),
@@ -127,23 +136,27 @@ impl NavigationSettings {
     }
 }
 
+const SETTING_NAMES: &[&str] = &[
+    "chatControl",
+    "prefixControl",
+    "allowBreak",
+    "allowPlace",
+    "allowSprint",
+    "allowJump",
+    "allowDiagonalAscend",
+    "allowDiagonalDescend",
+    "allowWater",
+    "allowLava",
+    "maxFallHeight",
+    "maxSearchNodes",
+];
+
 fn canonical_name(name: &str) -> Option<&'static str> {
-    [
-        "chatControl",
-        "prefixControl",
-        "allowBreak",
-        "allowPlace",
-        "allowSprint",
-        "allowJump",
-        "allowDiagonalAscend",
-        "allowDiagonalDescend",
-        "allowWater",
-        "allowLava",
-        "maxFallHeight",
-        "maxSearchNodes",
-    ]
-    .into_iter()
-    .find(|candidate| candidate.eq_ignore_ascii_case(name))
+    SETTING_NAMES
+        .iter()
+        .copied()
+        .into_iter()
+        .find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
@@ -189,6 +202,7 @@ mod tests {
         );
         settings.toggle("allowBreak").unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
+        assert!(settings.modified_names().contains(&"allowBreak"));
         assert_eq!(
             settings.toggle("maxSearchNodes"),
             Err(SettingError::InvalidValue)

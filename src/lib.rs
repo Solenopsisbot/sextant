@@ -293,6 +293,10 @@ impl Hooks for SextantMod {
                     apply_client_setting_get(host, &args[0]);
                     return Flow::Cancel;
                 }
+                if name == "modified" && args.is_empty() {
+                    apply_client_modified(host);
+                    return Flow::Cancel;
+                }
                 if name == "reload" && args.is_empty() {
                     apply_client_reload(host);
                     return Flow::Cancel;
@@ -344,6 +348,10 @@ impl Hooks for SextantMod {
             }
             if name == "get" && args.len() == 1 {
                 apply_client_setting_get(host, &args[0]);
+                return Flow::Cancel;
+            }
+            if name == "modified" && args.is_empty() {
+                apply_client_modified(host);
                 return Flow::Cancel;
             }
             if name == "reload" && args.is_empty() {
@@ -1031,6 +1039,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "get" && args.len() == 1 => {
                 apply_server_setting_get(server, event.player, &args[0]);
+            }
+            RequestKind::Command { name, args } if name == "modified" && args.is_empty() => {
+                apply_server_modified(server, event.player);
             }
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
                 apply_server_reload(server, event.player);
@@ -1909,6 +1920,20 @@ fn apply_client_setting_get(client: &mut dyn ClientHost, name: &str) {
     }
 }
 
+fn apply_client_modified(client: &mut dyn ClientHost) {
+    let settings = navigation_settings();
+    let names = settings.modified_names();
+    if names.is_empty() {
+        let _ = client.chat_line(Text::translate("sextant.settings.none", Vec::new()));
+        return;
+    }
+    for name in names {
+        if let Some(value) = setting_value_text(name) {
+            let _ = client.chat_line(value);
+        }
+    }
+}
+
 fn apply_client_reload(client: &mut dyn ClientHost) {
     reload_navigation_settings();
     let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
@@ -1930,6 +1955,20 @@ fn apply_server_version(server: &mut dyn ServerHost, player: mod_api::PlayerRef)
 fn apply_server_setting_get(server: &mut dyn ServerHost, player: mod_api::PlayerRef, name: &str) {
     if let Some(value) = setting_value_text(name) {
         let _ = player.tell(server, value);
+    }
+}
+
+fn apply_server_modified(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let settings = navigation_settings();
+    let names = settings.modified_names();
+    if names.is_empty() {
+        let _ = player.tell(server, Text::translate("sextant.settings.none", Vec::new()));
+        return;
+    }
+    for name in names {
+        if let Some(value) = setting_value_text(name) {
+            let _ = player.tell(server, value);
+        }
     }
 }
 
@@ -3045,6 +3084,13 @@ mod tests {
             parse_baritone_chat("#reset").unwrap().kind,
             RequestKind::Command {
                 name: "reset".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#modified").unwrap().kind,
+            RequestKind::Command {
+                name: "modified".to_owned(),
                 args: Vec::new(),
             }
         );
