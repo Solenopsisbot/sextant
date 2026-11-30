@@ -3,6 +3,7 @@
 //! The native Sunrise adapter registers the in-game command and tick hooks. The planner and control contracts
 //! stay engine-independent so they can be tested without booting a game.
 
+pub mod blueprint;
 pub mod commands;
 pub mod config;
 pub mod control;
@@ -12,6 +13,7 @@ pub mod planner;
 pub mod server;
 pub mod settings;
 
+pub use blueprint::{Blueprint, BlueprintBlock, BuildAction};
 pub use commands::{CLIENT_USAGES, CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
@@ -64,9 +66,19 @@ enum ActiveTask {
     Tunnel {
         target: Option<Position>,
     },
+    Build {
+        placements: Vec<BuildPlacement>,
+        index: usize,
+    },
     Surface {
         target: Option<Position>,
     },
+}
+
+#[derive(Clone, Debug)]
+struct BuildPlacement {
+    position: Position,
+    block: String,
 }
 
 pub fn control_hub() -> Arc<ControlHub> {
@@ -364,15 +376,22 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
         let mine = active_mine_target();
-        let complete = mine.map_or(true, |block| {
+        let build = active_build_target();
+        let complete = if let Some(block) = mine {
             event
                 .player
                 .destroy_block(server, [block.x, block.y, block.z], false)
-        });
+        } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
+            place_build_block(server, level, placement)
+        } else {
+            true
+        };
         if complete {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             if mine.is_some() {
                 finish_block_task();
+            } else if build.is_some() {
+                advance_build_task();
             } else {
                 finish_navigation_task();
             }
@@ -487,6 +506,16 @@ fn resolve_find_task(
             };
             current_block
         }
+        ActiveTask::Build { placements, index } => {
+            let Some(placement) = placements.get(*index) else {
+                return;
+            };
+            Position {
+                x: placement.position.x,
+                y: placement.position.y.saturating_add(1),
+                z: placement.position.z,
+            }
+        }
         ActiveTask::Surface { target } => {
             if target.is_none() {
                 *target = observation::surface_position(host, level, current_block);
@@ -539,6 +568,7 @@ fn is_active_task() -> bool {
                 | ActiveTask::Explore { .. }
                 | ActiveTask::Follow { .. }
                 | ActiveTask::Tunnel { .. }
+                | ActiveTask::Build { .. }
                 | ActiveTask::Surface { .. }
         )
     )
@@ -566,6 +596,46 @@ fn active_mine_target() -> Option<Position> {
             target: Some(target),
         }) => Some(target),
         _ => None,
+    }
+}
+
+fn active_build_target() -> Option<BuildPlacement> {
+    match &*active_task().lock().expect("Sextant task state poisoned") {
+        Some(ActiveTask::Build { placements, index }) => placements.get(*index).cloned(),
+        _ => None,
+    }
+}
+
+fn place_build_block(
+    server: &mut dyn ServerHost,
+    level: LevelRef,
+    placement: &BuildPlacement,
+) -> bool {
+    let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(server, &placement.block)
+    else {
+        return true;
+    };
+    let _ = level.set_block(
+        server,
+        [
+            placement.position.x,
+            placement.position.y,
+            placement.position.z,
+        ],
+        state,
+        mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
+    );
+    true
+}
+
+fn advance_build_task() {
+    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    let Some(ActiveTask::Build { placements, index }) = task.as_mut() else {
+        return;
+    };
+    *index = index.saturating_add(1);
+    if *index >= placements.len() {
+        *task = None;
     }
 }
 
@@ -679,6 +749,26 @@ fn apply_command(name: &str, args: &[String]) {
                 .lock()
                 .expect("Sextant navigation state poisoned")
                 .stop();
+        }
+        "build" if args.len() == 1 => {
+            let Ok(blueprint) = Blueprint::parse(&args[0]) else {
+                return;
+            };
+            let origin = remembered_position().unwrap_or(Position { x: 0, y: 0, z: 0 });
+            let placements = blueprint
+                .actions(origin)
+                .into_iter()
+                .map(|action| BuildPlacement {
+                    position: action.position,
+                    block: action.block.to_owned(),
+                })
+                .collect::<Vec<_>>();
+            if !placements.is_empty() {
+                begin_task(ActiveTask::Build {
+                    placements,
+                    index: 0,
+                });
+            }
         }
         "axis" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {

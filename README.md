@@ -29,6 +29,13 @@ continues through successive exploration segments, and `surface` selects the hig
 current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process. `follow <uuid>` tracks an online player by UUID and refreshes its target each tick.
 `tunnel` repeatedly breaks the block in the player’s facing direction through the authoritative server path.
+`build` accepts a JSON blueprint such as
+
+```json
+{"name":"marker","blocks":[{"offset":{"x":0,"y":0,"z":0},"block":"minecraft:stone"}]}
+```
+
+and places its validated blocks in deterministic support-first order on the server.
 
 ## Control API
 
