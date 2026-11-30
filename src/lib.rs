@@ -94,6 +94,12 @@ enum ActiveTask {
         player: u128,
     },
     Tunnel {
+        height: u32,
+        width: u32,
+        length: Option<u32>,
+        origin: Option<Position>,
+        direction: Option<[i32; 3]>,
+        index: u32,
         target: Option<Position>,
     },
     Build {
@@ -789,6 +795,7 @@ fn active_client_break_target() -> Option<(Position, Option<String>)> {
         }) => Some((*target, None)),
         Some(ActiveTask::Tunnel {
             target: Some(target),
+            ..
         }) => Some((*target, None)),
         _ => None,
     }
@@ -1303,18 +1310,49 @@ fn resolve_find_task(
                 z: target[2].floor() as i32,
             }
         }
-        ActiveTask::Tunnel { target } => {
-            if target.is_none() {
-                let direction = tunnel_direction(rotation);
-                *target = Some(Position {
-                    x: current_block.x.saturating_add(direction[0]),
-                    y: current_block.y.saturating_add(direction[1]),
-                    z: current_block.z.saturating_add(direction[2]),
-                });
+        ActiveTask::Tunnel {
+            height,
+            width,
+            length,
+            origin,
+            direction,
+            index,
+            target,
+        } => {
+            if origin.is_none() {
+                *origin = Some(current_block);
+                *direction = Some(tunnel_direction(rotation));
             }
-            let Some(_target) = *target else {
+            let Some(origin) = *origin else {
                 return;
             };
+            let Some(direction) = *direction else {
+                return;
+            };
+            let height = (*height).max(1);
+            let width = (*width).max(1);
+            let stride = height.saturating_mul(width).max(1);
+            let depth = *index / stride;
+            if length.is_some_and(|length| depth >= length) {
+                return;
+            }
+            let column = *index % stride;
+            let lateral = column % width;
+            let vertical = column / width;
+            let perpendicular = [-direction[2], 0, direction[0]];
+            if target.is_none() {
+                *target = Some(Position {
+                    x: origin
+                        .x
+                        .saturating_add(direction[0].saturating_mul(depth as i32 + 1))
+                        .saturating_add(perpendicular[0].saturating_mul(lateral as i32)),
+                    y: origin.y.saturating_add(vertical as i32),
+                    z: origin
+                        .z
+                        .saturating_add(direction[2].saturating_mul(depth as i32 + 1))
+                        .saturating_add(perpendicular[2].saturating_mul(lateral as i32)),
+                });
+            }
             current_block
         }
         ActiveTask::Build { placements, index } => {
@@ -1415,7 +1453,24 @@ fn finish_block_task() {
             *last_scan = None;
         }
         Some(ActiveTask::Find { .. }) => *task = None,
-        Some(ActiveTask::Tunnel { target }) => *target = None,
+        Some(ActiveTask::Tunnel {
+            height,
+            width,
+            length,
+            index,
+            target,
+            ..
+        }) => {
+            *target = None;
+            *index = index.saturating_add(1);
+            let total = (*height)
+                .max(1)
+                .saturating_mul((*width).max(1))
+                .saturating_mul(length.unwrap_or(u32::MAX));
+            if length.is_some_and(|_| *index >= total) {
+                *task = None;
+            }
+        }
         _ => {}
     }
 }
@@ -1431,7 +1486,7 @@ fn finish_navigation_task() {
         ) => {
             *task = None;
         }
-        Some(ActiveTask::Tunnel { target }) => *target = None,
+        Some(ActiveTask::Tunnel { target, .. }) => *target = None,
         Some(ActiveTask::Explore { target }) => *target = None,
         _ => {}
     }
@@ -1445,6 +1500,7 @@ fn active_mine_target() -> Option<Position> {
         }) => Some(target),
         Some(ActiveTask::Tunnel {
             target: Some(target),
+            ..
         }) => Some(target),
         Some(ActiveTask::Farm {
             target: Some(target),
@@ -2260,7 +2316,36 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             };
             begin_task(ActiveTask::Follow { player });
         }
-        "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel { target: None }),
+        "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel {
+            height: 2,
+            width: 1,
+            length: None,
+            origin: None,
+            direction: None,
+            index: 0,
+            target: None,
+        }),
+        "tunnel" if args.len() == 3 => {
+            let (Ok(height), Ok(width), Ok(length)) = (
+                args[0].parse::<u32>(),
+                args[1].parse::<u32>(),
+                args[2].parse::<u32>(),
+            ) else {
+                return;
+            };
+            if height == 0 || width == 0 || length == 0 {
+                return;
+            }
+            begin_task(ActiveTask::Tunnel {
+                height,
+                width,
+                length: Some(length),
+                origin: None,
+                direction: None,
+                index: 0,
+                target: None,
+            });
+        }
         "surface" | "top" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
         "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1], scope),
         "pause" if args.is_empty() => {
@@ -2898,6 +2983,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_baritone_chat("#tunnel 3 2 10").unwrap().kind,
+            RequestKind::Command {
+                name: "tunnel".to_owned(),
+                args: vec!["3".to_owned(), "2".to_owned(), "10".to_owned()],
+            }
+        );
+        assert_eq!(
             parse_baritone_chat("#click").unwrap().kind,
             RequestKind::Command {
                 name: "click".to_owned(),
@@ -3254,12 +3346,18 @@ mod tests {
         ));
 
         *active_task().lock().unwrap() = Some(ActiveTask::Tunnel {
+            height: 2,
+            width: 1,
+            length: None,
+            origin: None,
+            direction: None,
+            index: 0,
             target: Some(Position { x: 4, y: 5, z: 6 }),
         });
         finish_navigation_task();
         assert!(matches!(
             *active_task().lock().unwrap(),
-            Some(ActiveTask::Tunnel { target: None })
+            Some(ActiveTask::Tunnel { target: None, .. })
         ));
         *active_task().lock().unwrap() = None;
     }

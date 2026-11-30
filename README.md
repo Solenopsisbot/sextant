@@ -47,7 +47,8 @@ for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` i
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
 case-insensitive name and refreshes its target each tick. The explicit `follow player <name>` form is also accepted
 for Baritone compatibility.
-`tunnel` repeatedly breaks the block in the player’s facing direction through the authoritative server path.
+`tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
+path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
 `build` accepts a JSON blueprint such as
 
 ```json

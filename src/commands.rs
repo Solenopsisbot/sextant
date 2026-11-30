@@ -97,7 +97,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "tunnel",
         aliases: &[],
-        usage: "tunnel",
+        usage: "tunnel [height width length]",
     },
     CommandSpec {
         name: "surface",
@@ -235,6 +235,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant follow player <name:word>",
     "sextant farm <crop:word> [count:integer]",
     "sextant tunnel",
+    "sextant tunnel <height:integer> <width:integer> <length:integer>",
     "sextant surface",
     "sextant top",
     "sextant axis <direction:word>",
@@ -325,6 +326,10 @@ mod tests {
         assert_eq!(
             find_command("explore").map(|command| command.usage),
             Some("explore [x z]")
+        );
+        assert_eq!(
+            find_command("tunnel").map(|command| command.usage),
+            Some("tunnel [height width length]")
         );
         assert_eq!(
             find_command("top").map(|command| command.name),
