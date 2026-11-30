@@ -484,7 +484,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     .expect("Sextant navigation state poisoned")
                     .set_goal(Goal::Position(target));
             }
-            RequestKind::Status => {}
+            RequestKind::Status => apply_client_status(client, event.player),
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
@@ -771,7 +771,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .expect("Sextant navigation state poisoned")
                     .set_goal(Goal::Position(target));
             }
-            RequestKind::Status => {}
+            RequestKind::Status => apply_server_status(server, event.player),
             RequestKind::Command { name, args } if name == "mount" => {
                 apply_server_mount(server, event.player, &args);
             }
@@ -1444,6 +1444,11 @@ fn apply_client_help(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.help", Vec::new()));
 }
 
+fn apply_client_status(client: &mut dyn ClientHost, player: mod_api::PlayerRef) {
+    let position = player.entity().position(client);
+    let _ = client.chat_line(status_text(position));
+}
+
 fn apply_client_version(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.version", Vec::new()));
 }
@@ -1456,6 +1461,11 @@ fn apply_client_setting_get(client: &mut dyn ClientHost, name: &str) {
 
 fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
     let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
+}
+
+fn apply_server_status(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let position = player.entity().position(server);
+    let _ = player.tell(server, status_text(position));
 }
 
 fn apply_server_version(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
@@ -1478,6 +1488,36 @@ fn setting_value_text(name: &str) -> Option<Text> {
         "sextant.setting.value",
         vec![Text::literal(name), Text::literal(&value)],
     ))
+}
+
+fn status_text(position: Option<[f64; 3]>) -> Text {
+    let position = position.map_or_else(
+        || "unknown".to_owned(),
+        |position| {
+            format!(
+                "{} {} {}",
+                position[0].floor() as i32,
+                position[1].floor() as i32,
+                position[2].floor() as i32
+            )
+        },
+    );
+    let goal = active_goal()
+        .lock()
+        .expect("Sextant goal state poisoned")
+        .map_or_else(
+            || "none".to_owned(),
+            |goal| format!("{} {} {}", goal.x, goal.y, goal.z),
+        );
+    let task = active_task_name().unwrap_or_else(|| "none".to_owned());
+    Text::translate(
+        "sextant.status",
+        vec![
+            Text::literal(&position),
+            Text::literal(&goal),
+            Text::literal(&task),
+        ],
+    )
 }
 
 fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
@@ -2082,6 +2122,10 @@ mod tests {
                 name: "thisway".to_owned(),
                 args: vec!["100".to_owned()],
             }
+        );
+        assert_eq!(
+            parse_baritone_chat("#path").unwrap().kind,
+            RequestKind::Status
         );
     }
 
