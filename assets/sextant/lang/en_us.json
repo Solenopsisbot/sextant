@@ -7,5 +7,6 @@
   "sextant.eta": "Sextant route has {0} planned steps remaining.",
   "sextant.eta.none": "Sextant has no planned route.",
   "sextant.settings.reloaded": "Sextant settings reloaded.",
-  "sextant.rendered": "Sextant resent {0} nearby chunks."
+  "sextant.rendered": "Sextant resent {0} nearby chunks.",
+  "sextant.paused": "Sextant paused: {0}."
 }

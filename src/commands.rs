@@ -21,7 +21,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "thisway",
-        aliases: &[],
+        aliases: &["forward"],
         usage: "thisway <distance>",
     },
     CommandSpec {
@@ -36,7 +36,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "stop",
-        aliases: &["cancel"],
+        aliases: &["cancel", "c"],
         usage: "stop",
     },
     CommandSpec {
@@ -46,12 +46,12 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "pause",
-        aliases: &[],
+        aliases: &["p", "paws"],
         usage: "pause",
     },
     CommandSpec {
         name: "resume",
-        aliases: &[],
+        aliases: &["r", "unpause", "unpaws"],
         usage: "resume",
     },
     CommandSpec {
@@ -116,7 +116,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "axis",
-        aliases: &[],
+        aliases: &["highway"],
         usage: "axis <direction>",
     },
     CommandSpec {
@@ -166,12 +166,12 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "sel",
-        aliases: &[],
+        aliases: &["selection", "s"],
         usage: "sel <pos1|pos2|clear|reset|get> [x y z]",
     },
     CommandSpec {
         name: "waypoint",
-        aliases: &["wp"],
+        aliases: &["waypoints", "wp"],
         usage: "waypoint <save|go|goal|delete> [tag] <name>|list",
     },
     CommandSpec {
@@ -201,7 +201,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "modified",
-        aliases: &[],
+        aliases: &["mod", "baritone", "modifiedsettings"],
         usage: "modified",
     },
     CommandSpec {
@@ -228,6 +228,11 @@ const COMMANDS: &[CommandSpec] = &[
         name: "render",
         aliases: &[],
         usage: "render",
+    },
+    CommandSpec {
+        name: "paused",
+        aliases: &[],
+        usage: "paused",
     },
     CommandSpec {
         name: "help",
@@ -334,6 +339,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant reloadall",
     "sextant saveall",
     "sextant render",
+    "sextant paused",
     "sextant help",
     "sextant help <command:word>",
     "sextant version",

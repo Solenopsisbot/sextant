@@ -774,6 +774,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
                 let _ = client.chat_line(process_text(None));
             }
+            RequestKind::Command { name, args } if name == "paused" && args.is_empty() => {
+                let _ = client.chat_line(paused_text());
+            }
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
@@ -781,15 +784,17 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 apply_client_status(client, event.player);
             }
             RequestKind::Command { name, args }
-                if matches!(name.as_str(), "waypoint" | "wp") && args == ["list"] =>
+                if matches!(name.as_str(), "waypoint" | "waypoints" | "wp") && args == ["list"] =>
             {
                 apply_client_waypoint_list(client, None);
             }
-            RequestKind::Command { name, args } if name == "sel" && args == ["get"] => {
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "sel" | "selection" | "s") && args == ["get"] =>
+            {
                 apply_client_selection_get(client, None);
             }
             RequestKind::Command { name, args }
-                if matches!(name.as_str(), "waypoint" | "wp")
+                if matches!(name.as_str(), "waypoint" | "waypoints" | "wp")
                     && (args.len() == 2 || args.len() == 3)
                     && args[0] == "save" =>
             {
@@ -1141,6 +1146,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
                 let _ = event.player.tell(server, process_text(Some(player_id)));
             }
+            RequestKind::Command { name, args } if name == "paused" && args.is_empty() => {
+                let _ = event.player.tell(server, paused_text());
+            }
             RequestKind::Command { name, args } if name == "mount" => {
                 apply_server_mount(server, event.player, &args);
             }
@@ -1207,15 +1215,17 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 apply_server_status(server, event.player);
             }
             RequestKind::Command { name, args }
-                if matches!(name.as_str(), "waypoint" | "wp") && args == ["list"] =>
+                if matches!(name.as_str(), "waypoint" | "waypoints" | "wp") && args == ["list"] =>
             {
                 apply_server_waypoint_list(server, event.player, Some(player_id));
             }
-            RequestKind::Command { name, args } if name == "sel" && args == ["get"] => {
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "sel" | "selection" | "s") && args == ["get"] =>
+            {
                 apply_server_selection_get(server, event.player, Some(player_id));
             }
             RequestKind::Command { name, args }
-                if matches!(name.as_str(), "waypoint" | "wp")
+                if matches!(name.as_str(), "waypoint" | "waypoints" | "wp")
                     && (args.len() == 2 || args.len() == 3)
                     && args[0] == "save" =>
             {
@@ -2110,6 +2120,16 @@ fn process_text(player: Option<u128>) -> Text {
     )
 }
 
+fn paused_text() -> Text {
+    let paused = *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned");
+    Text::translate(
+        "sextant.paused",
+        vec![Text::literal(if paused { "true" } else { "false" })],
+    )
+}
+
 fn active_task_name() -> Option<String> {
     let task = active_task().lock().expect("Sextant task state poisoned");
     Some(
@@ -2654,7 +2674,7 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 
 fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
     match name {
-        "forcecancel" | "fc" | "cancel" if args.is_empty() => {
+        "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             *active_pathing()
                 .lock()
@@ -2849,7 +2869,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         }
         "path" if args.is_empty() => start_path(),
         "invert" if args.is_empty() => invert_goal(scope),
-        "thisway" if args.len() == 1 => {
+        "thisway" | "forward" if args.len() == 1 => {
             let Some(distance) = args[0].parse::<i32>().ok() else {
                 return;
             };
@@ -2858,7 +2878,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 target: None,
             });
         }
-        "axis" if args.len() == 1 => {
+        "axis" | "highway" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
                 return;
             };
@@ -2917,15 +2937,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             });
         }
         "surface" | "top" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
-        "waypoint" | "wp" if args.len() == 2 || args.len() == 3 => {
+        "waypoint" | "waypoints" | "wp" if args.len() == 2 || args.len() == 3 => {
             apply_waypoint_command_args(&args[0], &args[1..], scope)
         }
-        "pause" if args.is_empty() => {
+        "pause" | "p" | "paws" if args.is_empty() => {
             *active_paused()
                 .lock()
                 .expect("Sextant pause state poisoned") = true;
         }
-        "resume" if args.is_empty() => {
+        "resume" | "r" | "unpause" | "unpaws" if args.is_empty() => {
             *active_paused()
                 .lock()
                 .expect("Sextant pause state poisoned") = false;
@@ -2985,6 +3005,10 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 persist_navigation_settings(&settings);
                 refresh_navigation_settings();
             }
+        }
+        "modified" | "mod" | "baritone" | "modifiedsettings" if args.is_empty() => {}
+        "sel" | "selection" | "s" if (1..=4).contains(&args.len()) => {
+            apply_selection_command(args, scope)
         }
         name if args.is_empty() => toggle_setting(name),
         _ => {}
@@ -3590,6 +3614,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     let action = words.next()?;
+    let action = commands::find_command(action).map_or(action, |command| command.name);
     let args: Vec<String> = words.map(str::to_owned).collect();
     if matches!(action, "goto" | "go") && !matches!(args.len(), 1 | 2 | 3) {
         return None;
@@ -3756,6 +3781,27 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_baritone_chat("#p").unwrap().kind,
+            RequestKind::Command {
+                name: "pause".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#wp list").unwrap().kind,
+            RequestKind::Command {
+                name: "waypoint".to_owned(),
+                args: vec!["list".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#paused").unwrap().kind,
+            RequestKind::Command {
+                name: "paused".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
             parse_baritone_chat("#eta").unwrap().kind,
             RequestKind::Command {
                 name: "eta".to_owned(),
@@ -3835,21 +3881,21 @@ mod tests {
         assert_eq!(
             parse_baritone_chat("#wp list").unwrap().kind,
             RequestKind::Command {
-                name: "wp".to_owned(),
+                name: "waypoint".to_owned(),
                 args: vec!["list".to_owned()],
             }
         );
         assert_eq!(
             parse_baritone_chat("#wp goal home").unwrap().kind,
             RequestKind::Command {
-                name: "wp".to_owned(),
+                name: "waypoint".to_owned(),
                 args: vec!["goal".to_owned(), "home".to_owned()],
             }
         );
         assert_eq!(
             parse_baritone_chat("#wp save user base").unwrap().kind,
             RequestKind::Command {
-                name: "wp".to_owned(),
+                name: "waypoint".to_owned(),
                 args: vec!["save".to_owned(), "user".to_owned(), "base".to_owned()],
             }
         );
@@ -3874,7 +3920,7 @@ mod tests {
         assert_eq!(
             parse_baritone_chat("#settings").unwrap().kind,
             RequestKind::Command {
-                name: "settings".to_owned(),
+                name: "set".to_owned(),
                 args: Vec::new(),
             }
         );
