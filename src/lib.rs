@@ -2593,16 +2593,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             begin_goal(Position { x, y, z });
         }
         "mine" if !args.is_empty() => {
-            let count = args.last().and_then(|value| value.parse::<u32>().ok());
-            let (blocks, remaining) = match count {
-                Some(count) if count > 0 => (&args[..args.len() - 1], Some(count)),
-                Some(_) => return,
-                None => (args, None),
-            };
-            if blocks.is_empty() {
+            let Some((block, remaining)) = mine_arguments(args) else {
                 return;
-            }
-            let block = blocks.join("\0");
+            };
             begin_task(ActiveTask::Mine {
                 block,
                 target: None,
@@ -3319,6 +3312,19 @@ fn parse_setting_value(value: &str) -> Option<SettingValue> {
     }
 }
 
+fn mine_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
+    let first_count = args.first().and_then(|value| value.parse::<u32>().ok());
+    let last_count = args.last().and_then(|value| value.parse::<u32>().ok());
+    let (blocks, count) = match (first_count, last_count) {
+        (Some(count), _) if count > 0 && args.len() > 1 => (&args[1..], Some(count)),
+        (Some(_), _) => return None,
+        (_, Some(count)) if count > 0 && args.len() > 1 => (&args[..args.len() - 1], Some(count)),
+        (_, Some(_)) => return None,
+        (None, None) => (args, None),
+    };
+    (!blocks.is_empty()).then(|| (blocks.join("\0"), count))
+}
+
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
     settings.allow_sprint && delta != [0.0; 3]
 }
@@ -3836,6 +3842,26 @@ mod tests {
         );
         assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
         assert_eq!(parse_setting_value("yes"), None);
+    }
+
+    #[test]
+    fn accepts_baritone_count_first_and_trailing_mine_forms() {
+        assert_eq!(
+            mine_arguments(&["64".to_owned(), "diamond_ore".to_owned()]),
+            Some(("diamond_ore".to_owned(), Some(64)))
+        );
+        assert_eq!(
+            mine_arguments(&["diamond_ore".to_owned(), "64".to_owned()]),
+            Some(("diamond_ore".to_owned(), Some(64)))
+        );
+        assert_eq!(
+            mine_arguments(&["diamond_ore".to_owned(), "iron_ore".to_owned()]),
+            Some(("diamond_ore\0iron_ore".to_owned(), None))
+        );
+        assert_eq!(
+            mine_arguments(&["0".to_owned(), "diamond_ore".to_owned()]),
+            None
+        );
     }
 
     #[test]
