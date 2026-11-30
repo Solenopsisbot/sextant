@@ -349,11 +349,13 @@ impl Hooks for SextantMod {
                     Ok(0)
                 }),
         );
-        for (usage, argument) in [
-            ("sextant goal clear", "clear"),
-            ("sextant goal reset", "reset"),
+        for (usage, name, argument) in [
+            ("sextant goal clear", "goal", "clear"),
+            ("sextant goal reset", "goal", "reset"),
+            ("sextant set reset", "set", "reset"),
         ] {
             let argument = argument.to_owned();
+            let name = name.to_owned();
             event.commands.push(
                 Command::new(usage).executes(move |_host, _source, invocation| {
                     let Some(player) = invocation.player() else {
@@ -362,7 +364,7 @@ impl Hooks for SextantMod {
                     enqueue_server_request(
                         player.uuid(),
                         RequestKind::Command {
-                            name: "goal".to_owned(),
+                            name: name.clone(),
                             args: vec![argument.clone()],
                         },
                     );
@@ -375,6 +377,7 @@ impl Hooks for SextantMod {
                 && *usage != "sextant stop"
                 && *usage != "sextant goal clear"
                 && *usage != "sextant goal reset"
+                && *usage != "sextant set reset"
         }) {
             let action = usage
                 .split_whitespace()
