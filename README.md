@@ -36,7 +36,7 @@ the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `cleararea <radius>` repeats the same authoritative break path for loaded
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
-`top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, and
+`top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, `sel get` reports the normalized bounds, and
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
 `look <yaw> <pitch>` applies an explicit player rotation through the authoritative server path.
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`

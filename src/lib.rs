@@ -779,6 +779,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             {
                 apply_client_waypoint_list(client, None);
             }
+            RequestKind::Command { name, args } if name == "sel" && args == ["get"] => {
+                apply_client_selection_get(client, None);
+            }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
                     && (args.len() == 2 || args.len() == 3)
@@ -1194,6 +1197,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 if matches!(name.as_str(), "waypoint" | "wp") && args == ["list"] =>
             {
                 apply_server_waypoint_list(server, event.player, Some(player_id));
+            }
+            RequestKind::Command { name, args } if name == "sel" && args == ["get"] => {
+                apply_server_selection_get(server, event.player, Some(player_id));
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -2250,6 +2256,20 @@ fn apply_client_waypoint_list(client: &mut dyn ClientHost, scope: Option<u128>) 
     }
 }
 
+fn apply_client_selection_get(client: &mut dyn ClientHost, scope: Option<u128>) {
+    let Some((min, max)) = selection_bounds(scope) else {
+        let _ = client.chat_line(Text::translate("sextant.selection.none", Vec::new()));
+        return;
+    };
+    let _ = client.chat_line(Text::translate(
+        "sextant.selection.bounds",
+        vec![
+            Text::literal(&format!("{} {} {}", min.x, min.y, min.z)),
+            Text::literal(&format!("{} {} {}", max.x, max.y, max.z)),
+        ],
+    ));
+}
+
 fn apply_client_reload(client: &mut dyn ClientHost) {
     reload_navigation_settings();
     let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
@@ -2347,6 +2367,30 @@ fn apply_server_waypoint_list(
             ),
         );
     }
+}
+
+fn apply_server_selection_get(
+    server: &mut dyn ServerHost,
+    player: mod_api::PlayerRef,
+    scope: Option<u128>,
+) {
+    let Some((min, max)) = selection_bounds(scope) else {
+        let _ = player.tell(
+            server,
+            Text::translate("sextant.selection.none", Vec::new()),
+        );
+        return;
+    };
+    let _ = player.tell(
+        server,
+        Text::translate(
+            "sextant.selection.bounds",
+            vec![
+                Text::literal(&format!("{} {} {}", min.x, min.y, min.z)),
+                Text::literal(&format!("{} {} {}", max.x, max.y, max.z)),
+            ],
+        ),
+    );
 }
 
 fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
