@@ -22,6 +22,8 @@ The implementation is clean-room. It uses public behavior and documentation rath
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
+`goal x y z` stores a goal, while `path` starts walking toward it. `goto x y z` stores the goal and starts walking
+immediately.
 Navigation honors the `allowSprint`, `allowJump`, `allowWater`, `allowLava`, `maxFallHeight`, and `maxSearchNodes`
 settings on both logical sides. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
@@ -84,7 +86,7 @@ HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `GET /commands`, and 
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
 Use `/state?player=<uuid-as-decimal>` or include `"player"` in a `status` request to read an individual
 server player's snapshot. An unqualified state request reads the client snapshot. State responses include
-position, goal, active movement, pause state, the current task kind, and `remaining`, which reports planned route
+position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
 steps after the current block. It is `null` while a goal has not been planned or is no longer active.
 For example, a targeted navigation request is
 
