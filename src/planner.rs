@@ -69,15 +69,25 @@ pub enum PlanError {
 
 pub struct Planner {
     max_nodes: usize,
+    allow_jump: bool,
+    max_fall_height: u32,
 }
 
 impl Planner {
     pub fn new(max_nodes: usize) -> Self {
-        Self { max_nodes }
+        Self {
+            max_nodes,
+            allow_jump: true,
+            max_fall_height: u32::MAX,
+        }
     }
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
-        Self::new(settings.max_search_nodes)
+        Self {
+            max_nodes: settings.max_search_nodes,
+            allow_jump: settings.allow_jump,
+            max_fall_height: settings.max_fall_height,
+        }
     }
 
     pub fn plan(&self, grid: &Grid, start: Position, goal: Position) -> Result<Route, PlanError> {
@@ -105,6 +115,12 @@ impl Planner {
 
             for next in neighbors(position) {
                 if !grid.is_open(next) {
+                    continue;
+                }
+                if next.y > position.y && !self.allow_jump {
+                    continue;
+                }
+                if position.y > next.y && position.y.abs_diff(next.y) > self.max_fall_height {
                     continue;
                 }
                 let next_cost = cost[&position] + 1;
@@ -223,6 +239,28 @@ mod tests {
         assert_eq!(
             Planner::new(32).plan(&grid, blocked, goal),
             Err(PlanError::BlockedEndpoint)
+        );
+    }
+
+    #[test]
+    fn respects_jump_and_fall_settings() {
+        let start = Position { x: 0, y: 1, z: 0 };
+        let jump = Position { x: 1, y: 2, z: 0 };
+        let fall = Position { x: 2, y: -2, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(jump, Tile::Open);
+        grid.set(fall, Tile::Open);
+        let mut settings = NavigationSettings::default();
+        settings.allow_jump = false;
+        settings.max_fall_height = 2;
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, jump),
+            Err(PlanError::Unreachable)
+        );
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, fall),
+            Err(PlanError::Unreachable)
         );
     }
 }
