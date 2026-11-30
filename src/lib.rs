@@ -465,6 +465,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "waypoint" | "wp")
+                    && args.len() == 2
+                    && args[0] == "save" =>
+            {
+                if let Some(position) = event.player.entity().position(client) {
+                    save_waypoint(&args[1], block_position(position));
+                }
+            }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
@@ -730,6 +739,15 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
                 apply_server_help(server, event.player);
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "waypoint" | "wp")
+                    && args.len() == 2
+                    && args[0] == "save" =>
+            {
+                if let Some(position) = event.player.entity().position(server) {
+                    save_waypoint(&args[1], block_position(position));
+                }
             }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
@@ -1507,7 +1525,7 @@ fn apply_command(name: &str, args: &[String]) {
         }
         "tunnel" if args.is_empty() => begin_task(ActiveTask::Tunnel { target: None }),
         "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
-        "waypoint" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
+        "waypoint" | "wp" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -1574,12 +1592,7 @@ fn apply_waypoint_command(action: &str, name: &str) {
             let Some(position) = remembered_position() else {
                 return;
             };
-            let snapshot = {
-                let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
-                waypoints.insert(name.to_owned(), position);
-                waypoints.clone()
-            };
-            persist_waypoints(&snapshot);
+            save_waypoint(name, position);
         }
         "delete" => {
             let snapshot = {
@@ -1610,6 +1623,23 @@ fn apply_waypoint_command(action: &str, name: &str) {
                 .set_goal(Goal::Position(target));
         }
         _ => {}
+    }
+}
+
+fn save_waypoint(name: &str, position: Position) {
+    let snapshot = {
+        let mut waypoints = waypoints().lock().expect("Sextant waypoint state poisoned");
+        waypoints.insert(name.to_owned(), position);
+        waypoints.clone()
+    };
+    persist_waypoints(&snapshot);
+}
+
+fn block_position(position: [f64; 3]) -> Position {
+    Position {
+        x: position[0].floor() as i32,
+        y: position[1].floor() as i32,
+        z: position[2].floor() as i32,
     }
 }
 

@@ -109,7 +109,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "waypoint",
-        aliases: &[],
+        aliases: &["wp"],
         usage: "waypoint <save|go|delete> <name>",
     },
     CommandSpec {
@@ -155,6 +155,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant elytra <action:word>",
     "sextant craft <item:word> [all:word]",
     "sextant waypoint <action:word> <name:word>",
+    "sextant wp <action:word> <name:word>",
     "sextant set <setting:word> <value:word>",
     "sextant set reset",
     "sextant get <setting:word>",
@@ -183,6 +184,10 @@ mod tests {
             Some("goal <x> <y> <z>|clear|reset")
         );
         assert!(find_command("thisway").is_some());
+        assert_eq!(
+            find_command("wp").map(|command| command.name),
+            Some("waypoint")
+        );
         assert_eq!(
             find_command("cancel").map(|command| command.name),
             Some("stop")
