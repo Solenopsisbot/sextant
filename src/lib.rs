@@ -80,6 +80,7 @@ enum ActiveTask {
     },
     Farm {
         crop: String,
+        target_crop: Option<String>,
         target: Option<Position>,
         last_scan: Option<Instant>,
         remaining: Option<u32>,
@@ -901,9 +902,13 @@ fn active_client_break_target() -> Option<(Position, Option<String>)> {
         }) => Some((*target, Some(block.clone()))),
         Some(ActiveTask::Farm {
             crop,
+            target_crop,
             target: Some(target),
             ..
-        }) => observation::crop_spec(crop).map(|(block, _, _)| (*target, Some(block.to_owned()))),
+        }) => {
+            let crop = target_crop.as_deref().unwrap_or(crop);
+            observation::crop_spec(crop).map(|(block, _, _)| (*target, Some(block.to_owned())))
+        }
         Some(ActiveTask::ClearArea {
             target: Some(target),
             ..
@@ -1377,6 +1382,7 @@ fn resolve_find_task(
         }
         ActiveTask::Farm {
             crop,
+            target_crop,
             target,
             last_scan,
             ..
@@ -1395,7 +1401,7 @@ fn resolve_find_task(
                             .and_then(|block| block.id(host))
                             .and_then(observation::crop_name_for_block)
                         {
-                            *crop = block.to_owned();
+                            *target_crop = Some(block.to_owned());
                         }
                     }
                 }
@@ -1684,6 +1690,7 @@ fn finish_block_task() {
         }
         Some(ActiveTask::Farm {
             target,
+            target_crop,
             last_scan,
             remaining,
             ..
@@ -1696,6 +1703,7 @@ fn finish_block_task() {
                 *remaining -= 1;
             }
             *target = None;
+            *target_crop = None;
             *last_scan = None;
         }
         Some(ActiveTask::ClearArea {
@@ -1782,9 +1790,10 @@ fn active_farm_target() -> Option<(Position, String)> {
     match &*active_task().lock().expect("Sextant task state poisoned") {
         Some(ActiveTask::Farm {
             crop,
+            target_crop,
             target: Some(target),
             ..
-        }) => Some((*target, crop.clone())),
+        }) => Some((*target, target_crop.as_deref().unwrap_or(crop).to_owned())),
         _ => None,
     }
 }
@@ -2743,6 +2752,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             };
             begin_task(ActiveTask::Farm {
                 crop,
+                target_crop: None,
                 target: None,
                 last_scan: None,
                 remaining,
@@ -4206,6 +4216,7 @@ mod tests {
 
         *active_task().lock().unwrap() = Some(ActiveTask::Farm {
             crop: "wheat".to_owned(),
+            target_crop: None,
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: Some(2),
