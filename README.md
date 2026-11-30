@@ -52,6 +52,7 @@ case-insensitive name and refreshes its target each tick.
 
 and places its validated blocks in deterministic support-first order on the server.
 Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
+Append `x y z` to choose an explicit blueprint origin. Without coordinates, the current player position is used.
 `farm <crop> [count]` finds a mature supported vanilla crop, including overworld crops, nether wart, stems, torchflowers,
 pitcher crops, and sweet berries, harvests it through the player destroy path, collects the drop into inventory, and
 replants it from a matching seed or crop item when available. An omitted count repeats

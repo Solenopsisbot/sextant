@@ -2087,14 +2087,21 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 last_scan: None,
             });
         }
-        "build" if args.len() == 1 => {
+        "build" if args.len() == 1 || args.len() == 4 => {
             let blueprint = args[0]
                 .strip_prefix('@')
                 .map_or_else(|| Blueprint::parse(&args[0]), Blueprint::load);
             let Ok(blueprint) = blueprint else {
                 return;
             };
-            let origin = remembered_position(scope).unwrap_or(Position { x: 0, y: 0, z: 0 });
+            let origin = if args.len() == 4 {
+                let Some(origin) = parse_position(&args[1..]) else {
+                    return;
+                };
+                origin
+            } else {
+                remembered_position(scope).unwrap_or(Position { x: 0, y: 0, z: 0 })
+            };
             let placements = blueprint
                 .actions(origin)
                 .into_iter()
@@ -2758,6 +2765,20 @@ mod tests {
             RequestKind::Command {
                 name: "goal".to_owned(),
                 args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#build @house.schem 10 64 -3")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "build".to_owned(),
+                args: vec![
+                    "@house.schem".to_owned(),
+                    "10".to_owned(),
+                    "64".to_owned(),
+                    "-3".to_owned(),
+                ],
             }
         );
         assert_eq!(
