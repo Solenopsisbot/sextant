@@ -239,6 +239,10 @@ impl Hooks for SextantMod {
                     apply_client_help(host);
                     return Flow::Cancel;
                 }
+                if name == "version" && args.is_empty() {
+                    apply_client_version(host);
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -258,6 +262,10 @@ impl Hooks for SextantMod {
             }
             if name == "help" && args.is_empty() {
                 apply_client_help(host);
+                return Flow::Cancel;
+            }
+            if name == "version" && args.is_empty() {
+                apply_client_version(host);
                 return Flow::Cancel;
             }
         }
@@ -750,6 +758,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
                 apply_server_help(server, event.player);
+            }
+            RequestKind::Command { name, args } if name == "version" && args.is_empty() => {
+                apply_server_version(server, event.player);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -1367,8 +1378,16 @@ fn apply_client_help(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.help", Vec::new()));
 }
 
+fn apply_client_version(client: &mut dyn ClientHost) {
+    let _ = client.chat_line(Text::translate("sextant.version", Vec::new()));
+}
+
 fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
     let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
+}
+
+fn apply_server_version(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let _ = player.tell(server, Text::translate("sextant.version", Vec::new()));
 }
 
 fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
@@ -1421,6 +1440,21 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 
 fn apply_command(name: &str, args: &[String]) {
     match name {
+        "forcecancel" | "fc" | "cancel" if args.is_empty() => {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            *active_task().lock().expect("Sextant task state poisoned") = None;
+            *active_paused()
+                .lock()
+                .expect("Sextant pause state poisoned") = false;
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+        }
         "goal" if args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset") => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             *active_task().lock().expect("Sextant task state poisoned") = None;
@@ -1890,6 +1924,13 @@ mod tests {
             RequestKind::Command {
                 name: "sethome".to_owned(),
                 args: vec!["cabin".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#version").unwrap().kind,
+            RequestKind::Command {
+                name: "version".to_owned(),
+                args: Vec::new(),
             }
         );
         assert_eq!(

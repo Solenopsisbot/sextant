@@ -1,4 +1,5 @@
 {
   "sextant.command.invalid": "Invalid Sextant command.",
-  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get."
+  "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get.",
+  "sextant.version": "Sextant 2.0.0"
 }

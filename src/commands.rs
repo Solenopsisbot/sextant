@@ -28,6 +28,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "stop",
     },
     CommandSpec {
+        name: "forcecancel",
+        aliases: &["fc"],
+        usage: "forcecancel",
+    },
+    CommandSpec {
         name: "pause",
         aliases: &[],
         usage: "pause",
@@ -137,6 +142,11 @@ const COMMANDS: &[CommandSpec] = &[
         aliases: &["sextant"],
         usage: "help",
     },
+    CommandSpec {
+        name: "version",
+        aliases: &[],
+        usage: "version",
+    },
 ];
 
 pub const CLIENT_USAGES: &[&str] = &[
@@ -147,6 +157,9 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant goal reset",
     "sextant thisway <distance:integer>",
     "sextant stop",
+    "sextant cancel",
+    "sextant forcecancel",
+    "sextant fc",
     "sextant pause",
     "sextant resume",
     "sextant path",
@@ -174,6 +187,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant set reset",
     "sextant get <setting:word>",
     "sextant help",
+    "sextant version",
 ];
 
 pub fn command_catalog() -> &'static [CommandSpec] {
