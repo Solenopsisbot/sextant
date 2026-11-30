@@ -250,6 +250,10 @@ impl Hooks for SextantMod {
                     apply_client_version(host);
                     return Flow::Cancel;
                 }
+                if name == "get" && args.len() == 1 {
+                    apply_client_setting_get(host, &args[0]);
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -273,6 +277,10 @@ impl Hooks for SextantMod {
             }
             if name == "version" && args.is_empty() {
                 apply_client_version(host);
+                return Flow::Cancel;
+            }
+            if name == "get" && args.len() == 1 {
+                apply_client_setting_get(host, &args[0]);
                 return Flow::Cancel;
             }
         }
@@ -775,6 +783,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "version" && args.is_empty() => {
                 apply_server_version(server, event.player);
+            }
+            RequestKind::Command { name, args } if name == "get" && args.len() == 1 => {
+                apply_server_setting_get(server, event.player, &args[0]);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "wp")
@@ -1437,12 +1448,36 @@ fn apply_client_version(client: &mut dyn ClientHost) {
     let _ = client.chat_line(Text::translate("sextant.version", Vec::new()));
 }
 
+fn apply_client_setting_get(client: &mut dyn ClientHost, name: &str) {
+    if let Some(value) = setting_value_text(name) {
+        let _ = client.chat_line(value);
+    }
+}
+
 fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
     let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
 }
 
 fn apply_server_version(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
     let _ = player.tell(server, Text::translate("sextant.version", Vec::new()));
+}
+
+fn apply_server_setting_get(server: &mut dyn ServerHost, player: mod_api::PlayerRef, name: &str) {
+    if let Some(value) = setting_value_text(name) {
+        let _ = player.tell(server, value);
+    }
+}
+
+fn setting_value_text(name: &str) -> Option<Text> {
+    let value = navigation_settings().get(name)?;
+    let value = match value {
+        SettingValue::Bool(value) => value.to_string(),
+        SettingValue::Number(value) => value.to_string(),
+    };
+    Some(Text::translate(
+        "sextant.setting.value",
+        vec![Text::literal(name), Text::literal(&value)],
+    ))
 }
 
 fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
