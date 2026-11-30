@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use mod_api::{Host, LevelRef};
 
 use crate::planner::{Grid, Position, Tile};
@@ -34,6 +36,7 @@ pub fn find_block(
     center: Position,
     radius: i32,
     wanted_id: &str,
+    blacklist: &HashSet<String>,
 ) -> Option<Position> {
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
@@ -48,6 +51,9 @@ pub fn find_block(
                     continue;
                 };
                 if !block_id_matches(id, wanted_id) {
+                    continue;
+                }
+                if blacklist.contains(block_key(id)) {
                     continue;
                 }
                 let distance = i64::from((x - center.x).abs())
@@ -237,6 +243,10 @@ fn is_air_id(id: &str) -> bool {
 fn block_id_matches(actual: &str, wanted: &str) -> bool {
     let wanted = wanted.strip_prefix("minecraft:").unwrap_or(wanted);
     actual.strip_prefix("minecraft:").unwrap_or(actual) == wanted
+}
+
+fn block_key(id: &str) -> &str {
+    id.strip_prefix("minecraft:").unwrap_or(id)
 }
 
 #[cfg(test)]

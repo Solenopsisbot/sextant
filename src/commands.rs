@@ -100,6 +100,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "find <block>",
     },
     CommandSpec {
+        name: "blacklist",
+        aliases: &[],
+        usage: "blacklist <block>|add <block>|remove <block>|clear",
+    },
+    CommandSpec {
         name: "portal",
         aliases: &[],
         usage: "portal <x> <y> <z>",
@@ -202,6 +207,10 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant surface",
     "sextant axis <direction:word>",
     "sextant find <block:word>",
+    "sextant blacklist <block:word>",
+    "sextant blacklist add <block:word>",
+    "sextant blacklist remove <block:word>",
+    "sextant blacklist clear",
     "sextant portal <x:number> <y:number> <z:number>",
     "sextant mount",
     "sextant mount <entity:word>",

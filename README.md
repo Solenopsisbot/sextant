@@ -31,7 +31,8 @@ are scoped to their submitting player. `cleararea <radius>` repeats the same aut
 non-air blocks within the requested radius. `sel pos1|pos2 [x y z]` records a cuboid corner, and
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
-current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
+current loaded column. `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
+find and mine targets to the submitting player. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
 case-insensitive name and refreshes its target each tick.

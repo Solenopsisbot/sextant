@@ -21,7 +21,7 @@ pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,9 +47,11 @@ static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new()
 static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
 type WaypointScopes = HashMap<Option<u128>, HashMap<String, Position>>;
 type SelectionScopes = HashMap<Option<u128>, Selection>;
+type BlacklistScopes = HashMap<Option<u128>, HashSet<String>>;
 
 static WAYPOINTS: OnceLock<Mutex<WaypointScopes>> = OnceLock::new();
 static SELECTIONS: OnceLock<Mutex<SelectionScopes>> = OnceLock::new();
+static BLACKLISTS: OnceLock<Mutex<BlacklistScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
@@ -208,6 +210,10 @@ fn waypoints() -> &'static Mutex<WaypointScopes> {
 
 fn selections() -> &'static Mutex<SelectionScopes> {
     SELECTIONS.get_or_init(|| Mutex::new(SelectionScopes::new()))
+}
+
+fn blacklists() -> &'static Mutex<BlacklistScopes> {
+    BLACKLISTS.get_or_init(|| Mutex::new(BlacklistScopes::new()))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -584,7 +590,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     }
     let level = event.player.level(client);
     let rotation = event.player.entity().rotation(client);
-    resolve_find_task(client, level, current, rotation, false);
+    resolve_find_task(client, level, current, rotation, false, None);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
@@ -927,7 +933,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     }
     let level = event.player.level(server);
     let rotation = event.player.entity().rotation(server);
-    resolve_find_task(server, level, current, rotation, true);
+    resolve_find_task(server, level, current, rotation, true, Some(player_id));
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
@@ -985,6 +991,7 @@ fn resolve_find_task(
     current: [f64; 3],
     rotation: Option<[f32; 2]>,
     server_side: bool,
+    scope: Option<u128>,
 ) {
     if active_goal()
         .lock()
@@ -1022,7 +1029,20 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_block(host, level, current_block, FIND_RADIUS, block);
+                let blacklist = blacklists()
+                    .lock()
+                    .expect("Sextant blacklist state poisoned")
+                    .get(&scope)
+                    .cloned()
+                    .unwrap_or_default();
+                *target = observation::find_block(
+                    host,
+                    level,
+                    current_block,
+                    FIND_RADIUS,
+                    block,
+                    &blacklist,
+                );
             }
             let Some(found) = *target else {
                 return;
@@ -1867,6 +1887,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 last_scan: None,
             });
         }
+        "blacklist" if (1..=2).contains(&args.len()) => {
+            apply_blacklist_command(args, scope);
+        }
         "cleararea" if args.len() == 1 => {
             let Some(radius) = args[0]
                 .parse::<i32>()
@@ -2120,6 +2143,41 @@ fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
             z: pos1.z.max(pos2.z),
         },
     ))
+}
+
+fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
+    let (action, block) = match args {
+        [action] if action == "clear" => {
+            blacklists()
+                .lock()
+                .expect("Sextant blacklist state poisoned")
+                .remove(&scope);
+            return;
+        }
+        [block] => ("add", block.as_str()),
+        [action, block] if matches!(action.as_str(), "add" | "remove") => {
+            (action.as_str(), block.as_str())
+        }
+        _ => return,
+    };
+    let block = block.strip_prefix("minecraft:").unwrap_or(block).to_owned();
+    if block.is_empty() {
+        return;
+    }
+    let mut blacklists = blacklists()
+        .lock()
+        .expect("Sextant blacklist state poisoned");
+    if action == "add" {
+        blacklists.entry(scope).or_default().insert(block);
+    } else {
+        let empty = blacklists.get_mut(&scope).is_some_and(|entries| {
+            entries.remove(&block);
+            entries.is_empty()
+        });
+        if empty {
+            blacklists.remove(&scope);
+        }
+    }
 }
 
 fn save_waypoint(scope: Option<u128>, name: &str, position: Position) {
@@ -2513,6 +2571,15 @@ mod tests {
             RequestKind::Command {
                 name: "cleararea".to_owned(),
                 args: vec!["selection".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant blacklist add minecraft:bedrock")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "blacklist".to_owned(),
+                args: vec!["add".to_owned(), "minecraft:bedrock".to_owned()],
             }
         );
     }
