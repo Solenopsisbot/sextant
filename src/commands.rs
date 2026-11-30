@@ -12,7 +12,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goto",
         aliases: &["go"],
-        usage: "goto <x> <y> <z>|<block>",
+        usage: "goto <x> <y> <z>|<x> <z>|<block>",
     },
     CommandSpec {
         name: "goal",
@@ -198,7 +198,9 @@ const COMMANDS: &[CommandSpec] = &[
 
 pub const CLIENT_USAGES: &[&str] = &[
     "sextant goto <x:number> <y:number> <z:number>",
+    "sextant goto <x:number> <z:number>",
     "sextant go <x:number> <y:number> <z:number>",
+    "sextant go <x:number> <z:number>",
     "sextant goto <block:word>",
     "sextant go <block:word>",
     "sextant goal <x:number> <y:number> <z:number>",
@@ -277,6 +279,10 @@ mod tests {
     #[test]
     fn catalog_has_baritone_style_navigation_aliases() {
         assert_eq!(find_command("go").map(|command| command.name), Some("goto"));
+        assert_eq!(
+            find_command("goto").map(|command| command.usage),
+            Some("goto <x> <y> <z>|<x> <z>|<block>")
+        );
         assert_eq!(
             find_command("goal").map(|command| command.usage),
             Some("goal [x y z]|clear|reset|get")

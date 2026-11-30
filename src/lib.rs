@@ -422,6 +422,35 @@ impl Hooks for SextantMod {
                     Ok(0)
                 },
             ));
+        event
+            .commands
+            .push(Command::new("sextant goto <x:number> <z:number>").executes(
+                |_host, _source, invocation| {
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: "goto".to_owned(),
+                            args: vec![x.to_string(), z.to_string()],
+                        },
+                    );
+                    Ok(0)
+                },
+            ));
         event.commands.push(
             Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>")
                 .executes(|_host, _source, invocation| {
@@ -2042,6 +2071,13 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 last_scan: None,
             });
         }
+        "goto" | "go" if args.len() == 2 => {
+            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
+                return;
+            };
+            let y = remembered_position(scope).map_or(0, |position| position.y);
+            begin_goal(Position { x, y, z });
+        }
         "mine" if !args.is_empty() => {
             let count = args.last().and_then(|value| value.parse::<u32>().ok());
             let (blocks, remaining) = match count {
@@ -2151,6 +2187,13 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 return;
             };
             set_goal_only(target);
+        }
+        "goal" if args.len() == 2 => {
+            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
+                return;
+            };
+            let y = remembered_position(scope).map_or(0, |position| position.y);
+            set_goal_only(Position { x, y, z });
         }
         "path" if args.is_empty() => start_path(),
         "thisway" if args.len() == 1 => {
@@ -2626,11 +2669,12 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     }
     let action = words.next()?;
     let args: Vec<String> = words.map(str::to_owned).collect();
-    if matches!(action, "goto" | "go") && !matches!(args.len(), 1 | 3) {
+    if matches!(action, "goto" | "go") && !matches!(args.len(), 1 | 2 | 3) {
         return None;
     }
     if action == "goal"
         && !(args.is_empty()
+            || args.len() == 2
             || args.len() == 3
             || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset" | "get")))
     {
@@ -2641,7 +2685,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
             name: "find".to_owned(),
             args,
         },
-        "goto" | "go" => RequestKind::Go {
+        "goto" | "go" if args.len() == 3 => RequestKind::Go {
             target: Position {
                 x: args.first()?.parse().ok()?,
                 y: args.get(1)?.parse().ok()?,
@@ -2692,6 +2736,13 @@ mod tests {
                     y: 64,
                     z: -4
                 }
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant goto 10 -4").unwrap().kind,
+            RequestKind::Command {
+                name: "goto".to_owned(),
+                args: vec!["10".to_owned(), "-4".to_owned()],
             }
         );
         assert_eq!(
@@ -2818,7 +2869,7 @@ mod tests {
     #[test]
     fn ignores_commands_owned_by_other_mods() {
         assert!(parse_client_command("/help").is_none());
-        assert!(parse_client_command("/sextant goto 1 2").is_none());
+        assert!(parse_client_command("/sextant goto 1 2 3 4").is_none());
     }
 
     #[test]
