@@ -40,7 +40,7 @@ non-air blocks within the requested radius. `goto <block>` is an alias for the s
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
 `look <yaw> <pitch>` applies an explicit player rotation through the authoritative server path.
 `cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
-continues through successive exploration segments, and `surface` selects the highest walkable position in the
+selects the nearest unloaded chunk in deterministic rings around its origin, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
 find and mine targets to the submitting player. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`

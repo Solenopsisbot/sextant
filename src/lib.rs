@@ -89,7 +89,9 @@ enum ActiveTask {
         step: [i32; 3],
     },
     Explore {
+        origin: Option<Position>,
         target: Option<Position>,
+        step: u32,
     },
     Follow {
         player: u128,
@@ -1463,13 +1465,19 @@ fn resolve_find_task(
             y: current_block.y.saturating_add(step[1]),
             z: current_block.z.saturating_add(step[2]),
         },
-        ActiveTask::Explore { target } => {
+        ActiveTask::Explore {
+            origin,
+            target,
+            step,
+        } => {
+            if origin.is_none() {
+                *origin = Some(current_block);
+            }
             if target.is_none() {
-                *target = Some(Position {
-                    x: current_block.x.saturating_add(32),
-                    y: current_block.y,
-                    z: current_block.z.saturating_add(32),
-                });
+                let Some(origin) = *origin else {
+                    return;
+                };
+                *target = Some(next_explore_target(host, level, origin, *step));
             }
             let Some(target) = *target else {
                 return;
@@ -1753,7 +1761,10 @@ fn finish_navigation_task() {
             *task = None;
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
-        Some(ActiveTask::Explore { target }) => *target = None,
+        Some(ActiveTask::Explore { target, step, .. }) => {
+            *target = None;
+            *step = step.saturating_add(1);
+        }
         Some(ActiveTask::FollowPlayers { target }) => *target = None,
         Some(ActiveTask::FollowEntities { target, .. }) => *target = None,
         _ => {}
@@ -2819,14 +2830,20 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             };
             begin_task(ActiveTask::Axis { step });
         }
-        "explore" if args.is_empty() => begin_task(ActiveTask::Explore { target: None }),
+        "explore" if args.is_empty() => begin_task(ActiveTask::Explore {
+            origin: None,
+            target: None,
+            step: 0,
+        }),
         "explore" if args.len() == 2 => {
             let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
                 return;
             };
             let y = remembered_position(scope).map_or(0, |position| position.y);
             begin_task(ActiveTask::Explore {
-                target: Some(Position { x, y, z }),
+                origin: Some(Position { x, y, z }),
+                target: None,
+                step: 0,
             });
         }
         "follow" if args.len() == 1 => {
@@ -3373,6 +3390,49 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
         "up" | "+y" => Some([0, 32, 0]),
         "down" | "-y" => Some([0, -32, 0]),
         _ => None,
+    }
+}
+
+fn next_explore_target(
+    host: &dyn mod_api::Host,
+    level: LevelRef,
+    origin: Position,
+    step: u32,
+) -> Position {
+    let loaded = level.loaded_chunks(host).unwrap_or_default();
+    let origin_chunk = [origin.x.div_euclid(16), origin.z.div_euclid(16)];
+    for ring in 0..=8_i32 {
+        for x in origin_chunk[0] - ring..=origin_chunk[0] + ring {
+            for z in [origin_chunk[1] - ring, origin_chunk[1] + ring] {
+                if ring == 0 && z != origin_chunk[1] {
+                    continue;
+                }
+                if !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
+                    return Position {
+                        x: x.saturating_mul(16).saturating_add(8),
+                        y: origin.y,
+                        z: z.saturating_mul(16).saturating_add(8),
+                    };
+                }
+            }
+        }
+        for z in origin_chunk[1] - ring + 1..=origin_chunk[1] + ring - 1 {
+            for x in [origin_chunk[0] - ring, origin_chunk[0] + ring] {
+                if !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
+                    return Position {
+                        x: x.saturating_mul(16).saturating_add(8),
+                        y: origin.y,
+                        z: z.saturating_mul(16).saturating_add(8),
+                    };
+                }
+            }
+        }
+    }
+    let distance = (step.saturating_add(1) as i32).saturating_mul(32);
+    Position {
+        x: origin.x.saturating_add(distance),
+        y: origin.y,
+        z: origin.z.saturating_add(distance),
     }
 }
 
