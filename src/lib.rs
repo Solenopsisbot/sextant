@@ -41,6 +41,8 @@ static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new(
 static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
+static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
+static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
 static WAYPOINTS: OnceLock<Mutex<HashMap<String, Position>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
@@ -87,6 +89,13 @@ struct BuildPlacement {
     block: String,
 }
 
+#[derive(Default)]
+struct ServerPlayerState {
+    goal: Option<Position>,
+    task: Option<ActiveTask>,
+    paused: bool,
+}
+
 pub fn control_hub() -> Arc<ControlHub> {
     CONTROL_HUB
         .get_or_init(|| Arc::new(ControlHub::default()))
@@ -124,6 +133,14 @@ fn server_navigation() -> &'static Mutex<NavigationEngine> {
 
 fn active_task() -> &'static Mutex<Option<ActiveTask>> {
     ACTIVE_TASK.get_or_init(|| Mutex::new(None))
+}
+
+fn server_player_states() -> &'static Mutex<HashMap<u128, ServerPlayerState>> {
+    SERVER_PLAYER_STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn client_player_state() -> &'static Mutex<ServerPlayerState> {
+    CLIENT_PLAYER_STATE.get_or_init(|| Mutex::new(ServerPlayerState::default()))
 }
 
 fn waypoints() -> &'static Mutex<HashMap<String, Position>> {
@@ -324,6 +341,37 @@ impl Hooks for SextantMod {
 }
 
 fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    load_client_player_state();
+    tick_client_player_inner(client, event);
+    save_client_player_state();
+}
+
+fn load_client_player_state() {
+    let state = client_player_state()
+        .lock()
+        .expect("Sextant client player state poisoned");
+    *active_goal().lock().expect("Sextant goal state poisoned") = state.goal;
+    *active_task().lock().expect("Sextant task state poisoned") = state.task.clone();
+    *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned") = state.paused;
+}
+
+fn save_client_player_state() {
+    let mut state = client_player_state()
+        .lock()
+        .expect("Sextant client player state poisoned");
+    state.goal = *active_goal().lock().expect("Sextant goal state poisoned");
+    state.task = active_task()
+        .lock()
+        .expect("Sextant task state poisoned")
+        .clone();
+    state.paused = *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned");
+}
+
+fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
     if let Some(request) = take_pending_request_for(event.player.uuid()) {
         match request.kind {
             RequestKind::Stop => {
@@ -381,6 +429,60 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
 }
 
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
+    let player_id = event.player.uuid();
+    load_server_player_state(player_id);
+    *active_server_player()
+        .lock()
+        .expect("Sextant player state poisoned") = Some(player_id);
+    server_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .stop();
+    if let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") {
+        server_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .set_goal(Goal::Position(goal));
+    }
+    tick_server_player_inner(server, event);
+    save_server_player_state(player_id);
+}
+
+fn load_server_player_state(player_id: u128) {
+    let state = server_player_states()
+        .lock()
+        .expect("Sextant server player states poisoned")
+        .remove(&player_id)
+        .unwrap_or_default();
+    *active_goal().lock().expect("Sextant goal state poisoned") = state.goal;
+    *active_task().lock().expect("Sextant task state poisoned") = state.task;
+    *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned") = state.paused;
+}
+
+fn save_server_player_state(player_id: u128) {
+    let state = ServerPlayerState {
+        goal: *active_goal().lock().expect("Sextant goal state poisoned"),
+        task: active_task()
+            .lock()
+            .expect("Sextant task state poisoned")
+            .clone(),
+        paused: *active_paused()
+            .lock()
+            .expect("Sextant pause state poisoned"),
+    };
+    let mut states = server_player_states()
+        .lock()
+        .expect("Sextant server player states poisoned");
+    if state.goal.is_none() && state.task.is_none() && !state.paused {
+        states.remove(&player_id);
+    } else {
+        states.insert(player_id, state);
+    }
+}
+
+fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
@@ -1422,5 +1524,42 @@ mod tests {
             }
         );
         assert!(parse_baritone_chat("hello world").is_none());
+    }
+
+    #[test]
+    fn keeps_server_tasks_isolated_by_player() {
+        let first = 0xA11CE_u128;
+        let second = 0xB0B_u128;
+        *active_goal().lock().unwrap() = Some(Position { x: 1, y: 2, z: 3 });
+        *active_task().lock().unwrap() = Some(ActiveTask::Axis { step: [1, 0, 0] });
+        *active_paused().lock().unwrap() = false;
+        save_server_player_state(first);
+
+        *active_goal().lock().unwrap() = Some(Position { x: 7, y: 8, z: 9 });
+        *active_task().lock().unwrap() = Some(ActiveTask::Surface { target: None });
+        *active_paused().lock().unwrap() = true;
+        save_server_player_state(second);
+
+        load_server_player_state(first);
+        assert_eq!(
+            *active_goal().lock().unwrap(),
+            Some(Position { x: 1, y: 2, z: 3 })
+        );
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Axis { step: [1, 0, 0] })
+        ));
+        assert!(!*active_paused().lock().unwrap());
+
+        load_server_player_state(second);
+        assert_eq!(
+            *active_goal().lock().unwrap(),
+            Some(Position { x: 7, y: 8, z: 9 })
+        );
+        assert!(matches!(
+            *active_task().lock().unwrap(),
+            Some(ActiveTask::Surface { target: None })
+        ));
+        assert!(*active_paused().lock().unwrap());
     }
 }
