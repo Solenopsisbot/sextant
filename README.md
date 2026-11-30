@@ -42,8 +42,9 @@ for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` i
 
 and places its validated blocks in deterministic support-first order on the server.
 Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
-`farm <crop> [count]` finds a mature supported vanilla crop, harvests it through the player destroy path, collects the
-drop into inventory, and replants it from a matching seed or crop item when available. An omitted count repeats
+`farm <crop> [count]` finds a mature supported vanilla crop, including overworld crops, nether wart, stems, torchflowers,
+pitcher crops, and sweet berries, harvests it through the player destroy path, collects the drop into inventory, and
+replants it from a matching seed or crop item when available. An omitted count repeats
 until stopped. `craft <item>` uses
 Sunrise's vanilla recipe transfer path in the open crafting screen, with an optional `all` argument for the
 shift-style maximum transfer.

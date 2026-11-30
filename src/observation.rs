@@ -150,6 +150,12 @@ pub fn crop_spec(crop: &str) -> Option<(&'static str, u8, &'static str)> {
         "carrots" | "carrot" => Some(("carrots", 7, "carrot")),
         "potatoes" | "potato" => Some(("potatoes", 7, "potato")),
         "beetroots" | "beetroot" => Some(("beetroots", 3, "beetroot_seeds")),
+        "nether_wart" | "nether_wart_crop" => Some(("nether_wart", 3, "nether_wart")),
+        "melon_stem" | "melon" => Some(("melon_stem", 7, "melon_seeds")),
+        "pumpkin_stem" | "pumpkin" => Some(("pumpkin_stem", 7, "pumpkin_seeds")),
+        "torchflower" => Some(("torchflower", 1, "torchflower_seeds")),
+        "pitcher_crop" | "pitcher" => Some(("pitcher_crop", 4, "pitcher_pod")),
+        "sweet_berry_bush" | "sweet_berries" => Some(("sweet_berry_bush", 3, "sweet_berries")),
         _ => None,
     }
 }
@@ -229,6 +235,18 @@ mod tests {
             Some(("wheat", 7, "wheat_seeds"))
         );
         assert_eq!(crop_spec("potato"), Some(("potatoes", 7, "potato")));
+        assert_eq!(
+            crop_spec("nether_wart"),
+            Some(("nether_wart", 3, "nether_wart"))
+        );
+        assert_eq!(
+            crop_spec("pumpkin"),
+            Some(("pumpkin_stem", 7, "pumpkin_seeds"))
+        );
+        assert_eq!(
+            crop_spec("pitcher"),
+            Some(("pitcher_crop", 4, "pitcher_pod"))
+        );
         assert_eq!(crop_spec("unknown"), None);
     }
 }
