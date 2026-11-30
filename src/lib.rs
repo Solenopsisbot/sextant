@@ -326,7 +326,7 @@ impl Hooks for SextantMod {
     }
 
     fn client_chat(&self, host: &mut dyn ClientHost, event: &mut ClientChatEvent<'_>) -> Flow {
-        let Some(request) = parse_baritone_chat(event.message) else {
+        let Some(request) = parse_chat_request(event.message) else {
             return Flow::Continue;
         };
         if let RequestKind::Command { name, args } = &request.kind {
@@ -2855,6 +2855,24 @@ fn parse_baritone_chat(message: &str) -> Option<ControlRequest> {
     parse_client_command(&format!("sextant {message}"))
 }
 
+fn parse_chat_request(message: &str) -> Option<ControlRequest> {
+    if message.trim_start().starts_with('#') {
+        if !navigation_settings().prefix_control {
+            return None;
+        }
+        return parse_baritone_chat(message);
+    }
+    if !navigation_settings().chat_control {
+        return None;
+    }
+    let message = message.trim();
+    let action = message.split_whitespace().next()?;
+    if commands::find_command(action).is_none() && navigation_settings().get(action).is_none() {
+        return None;
+    }
+    parse_client_command(&format!("sextant {message}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3223,6 +3241,7 @@ mod tests {
             }
         );
         assert!(parse_baritone_chat("hello world").is_none());
+        assert!(parse_chat_request("goto 1 2 3").is_none());
     }
 
     #[test]

@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct NavigationSettings {
+    #[serde(rename = "chatControl")]
+    pub chat_control: bool,
+    #[serde(rename = "prefixControl")]
+    pub prefix_control: bool,
     #[serde(rename = "allowBreak")]
     pub allow_break: bool,
     #[serde(rename = "allowPlace")]
@@ -30,6 +34,8 @@ pub struct NavigationSettings {
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
+            chat_control: false,
+            prefix_control: true,
             allow_break: true,
             allow_place: true,
             allow_sprint: true,
@@ -59,6 +65,8 @@ pub enum SettingError {
 impl NavigationSettings {
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "chatControl" => Some(SettingValue::Bool(self.chat_control)),
+            "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
@@ -76,6 +84,8 @@ impl NavigationSettings {
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
         let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
+            ("chatControl", SettingValue::Bool(value)) => self.chat_control = value,
+            ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
@@ -119,6 +129,8 @@ impl NavigationSettings {
 
 fn canonical_name(name: &str) -> Option<&'static str> {
     [
+        "chatControl",
+        "prefixControl",
         "allowBreak",
         "allowPlace",
         "allowSprint",
@@ -146,6 +158,7 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("allowDiagonalDescend"),
             Some(SettingValue::Bool(false))
