@@ -1337,6 +1337,18 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 
 fn apply_command(name: &str, args: &[String]) {
     match name {
+        "goal" if args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset") => {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            *active_task().lock().expect("Sextant task state poisoned") = None;
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .stop();
+        }
         "find" if args.len() == 1 => {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
             *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Find {
@@ -1702,11 +1714,23 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     }
     let action = words.next()?;
     let args: Vec<String> = words.map(str::to_owned).collect();
-    if matches!(action, "goto" | "go" | "goal") && args.len() != 3 {
+    if matches!(action, "goto" | "go") && args.len() != 3 {
+        return None;
+    }
+    if action == "goal"
+        && !(args.len() == 3 || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset")))
+    {
         return None;
     }
     let kind = match action {
-        "goto" | "go" | "goal" => RequestKind::Go {
+        "goto" | "go" => RequestKind::Go {
+            target: Position {
+                x: args.first()?.parse().ok()?,
+                y: args.get(1)?.parse().ok()?,
+                z: args.get(2)?.parse().ok()?,
+            },
+        },
+        "goal" if args.len() == 3 => RequestKind::Go {
             target: Position {
                 x: args.first()?.parse().ok()?,
                 y: args.get(1)?.parse().ok()?,
@@ -1756,6 +1780,13 @@ mod tests {
             parse_client_command("/sextant goal 1 2 3").unwrap().kind,
             RequestKind::Go {
                 target: Position { x: 1, y: 2, z: 3 }
+            }
+        );
+        assert_eq!(
+            parse_client_command("/sextant goal clear").unwrap().kind,
+            RequestKind::Command {
+                name: "goal".to_owned(),
+                args: vec!["clear".to_owned()],
             }
         );
         assert_eq!(

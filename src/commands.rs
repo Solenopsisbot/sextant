@@ -15,7 +15,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goal",
         aliases: &[],
-        usage: "goal <x> <y> <z>",
+        usage: "goal <x> <y> <z>|clear|reset",
     },
     CommandSpec {
         name: "thisway",
@@ -133,6 +133,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant goto <x:number> <y:number> <z:number>",
     "sextant go <x:number> <y:number> <z:number>",
     "sextant goal <x:number> <y:number> <z:number>",
+    "sextant goal clear",
+    "sextant goal reset",
     "sextant thisway <distance:integer>",
     "sextant stop",
     "sextant pause",
@@ -177,7 +179,7 @@ mod tests {
         assert_eq!(find_command("go").map(|command| command.name), Some("goto"));
         assert_eq!(
             find_command("goal").map(|command| command.usage),
-            Some("goal <x> <y> <z>")
+            Some("goal <x> <y> <z>|clear|reset")
         );
         assert!(find_command("thisway").is_some());
         assert_eq!(
