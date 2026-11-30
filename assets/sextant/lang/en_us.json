@@ -8,5 +8,8 @@
   "sextant.eta.none": "Sextant has no planned route.",
   "sextant.settings.reloaded": "Sextant settings reloaded.",
   "sextant.rendered": "Sextant resent {0} nearby chunks.",
-  "sextant.paused": "Sextant paused: {0}."
+  "sextant.paused": "Sextant paused: {0}.",
+  "sextant.waypoints.none": "Sextant has no matching waypoints.",
+  "sextant.waypoints.list": "Sextant waypoints: {0}",
+  "sextant.waypoint.info": "Sextant waypoint {0} is at {1}."
 }

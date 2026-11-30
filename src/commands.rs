@@ -177,7 +177,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "waypoint",
         aliases: &["waypoints", "wp"],
-        usage: "waypoint <save|go|goal|delete> [tag] <name>|list",
+        usage: "waypoint <save|go|goal|delete|info|clear> [tag] <name>|list [tag]",
     },
     CommandSpec {
         name: "sethome",
@@ -330,9 +330,19 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant waypoint <action:word> <name:word>",
     "sextant waypoint <action:word> <tag:word> <name:word>",
     "sextant waypoint list",
+    "sextant waypoint list <tag:word>",
+    "sextant waypoint save",
+    "sextant waypoint info <name:word>",
+    "sextant waypoint info <tag:word> <name:word>",
+    "sextant waypoint clear <tag:word>",
     "sextant wp <action:word> <name:word>",
     "sextant wp <action:word> <tag:word> <name:word>",
     "sextant wp list",
+    "sextant wp list <tag:word>",
+    "sextant wp save",
+    "sextant wp info <name:word>",
+    "sextant wp info <tag:word> <name:word>",
+    "sextant wp clear <tag:word>",
     "sextant sethome",
     "sextant sethome <name:word>",
     "sextant home",
@@ -455,7 +465,7 @@ mod tests {
         );
         assert_eq!(
             find_command("waypoint").map(|command| command.usage),
-            Some("waypoint <save|go|goal|delete> [tag] <name>|list")
+            Some("waypoint <save|go|goal|delete|info|clear> [tag] <name>|list [tag]")
         );
         assert_eq!(
             find_command("cancel").map(|command| command.name),
