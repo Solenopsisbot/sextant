@@ -3137,6 +3137,10 @@ fn apply_selection_command(args: &[String], scope: Option<u128>) {
     if action == "get" && args.len() == 1 {
         return;
     }
+    if matches!(action, "set" | "walls" | "shell") && args.len() == 2 {
+        begin_selection_build(scope, action, &args[1]);
+        return;
+    }
     if !matches!(action, "pos1" | "pos2") || !(args.len() == 1 || args.len() == 4) {
         return;
     }
@@ -3157,6 +3161,67 @@ fn apply_selection_command(args: &[String], scope: Option<u128>) {
     } else {
         selection.pos2 = Some(position);
     }
+}
+
+const MAX_SELECTION_BUILD_BLOCKS: i64 = 100_000;
+
+fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str) {
+    let Some((min, max)) = selection_bounds(scope) else {
+        return;
+    };
+    let Some(placements) = selection_build_placements(min, max, mode, block) else {
+        return;
+    };
+    begin_task(ActiveTask::Build {
+        placements,
+        index: 0,
+    });
+}
+
+fn selection_build_placements(
+    min: Position,
+    max: Position,
+    mode: &str,
+    block: &str,
+) -> Option<Vec<BuildPlacement>> {
+    let width = i64::from(max.x) - i64::from(min.x) + 1;
+    let height = i64::from(max.y) - i64::from(min.y) + 1;
+    let depth = i64::from(max.z) - i64::from(min.z) + 1;
+    let Some(volume) = width.checked_mul(height).and_then(|value| value.checked_mul(depth))
+    else {
+        return None;
+    };
+    if !(1..=MAX_SELECTION_BUILD_BLOCKS).contains(&volume) {
+        return None;
+    }
+    let mut placements = Vec::with_capacity(volume as usize);
+    for y in min.y..=max.y {
+        for z in min.z..=max.z {
+            for x in min.x..=max.x {
+                let boundary = x == min.x
+                    || x == max.x
+                    || z == min.z
+                    || z == max.z
+                    || y == min.y
+                    || y == max.y;
+                let include = match mode {
+                    "set" => true,
+                    "walls" => {
+                        x == min.x || x == max.x || z == min.z || z == max.z
+                    }
+                    "shell" => boundary,
+                    _ => false,
+                };
+                if include {
+                    placements.push(BuildPlacement {
+                        position: Position { x, y, z },
+                        block: block.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    (!placements.is_empty()).then_some(placements)
 }
 
 fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
@@ -4166,6 +4231,27 @@ mod tests {
             farm_arguments(&["3".to_owned(), "wheat".to_owned()]),
             Some(("*".to_owned(), Some(3)))
         );
+    }
+
+    #[test]
+    fn selection_build_modes_generate_bounded_deterministic_placements() {
+        let min = Position { x: 0, y: 0, z: 0 };
+        let max = Position { x: 2, y: 1, z: 2 };
+        let filled = selection_build_placements(min, max, "set", "minecraft:stone").unwrap();
+        assert_eq!(filled.len(), 18);
+        assert_eq!(filled.first().unwrap().position, min);
+        assert_eq!(filled.last().unwrap().position, Position { x: 2, y: 1, z: 2 });
+        let walls = selection_build_placements(min, max, "walls", "minecraft:stone").unwrap();
+        assert_eq!(walls.len(), 16);
+        let shell = selection_build_placements(min, max, "shell", "minecraft:stone").unwrap();
+        assert_eq!(shell.len(), 18);
+        assert!(selection_build_placements(
+            min,
+            Position { x: 100, y: 100, z: 100 },
+            "set",
+            "minecraft:stone"
+        )
+        .is_none());
     }
 
     #[test]

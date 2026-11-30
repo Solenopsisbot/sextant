@@ -167,7 +167,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "sel",
         aliases: &["selection", "s"],
-        usage: "sel <pos1|pos2|clear|reset|get> [x y z]",
+        usage: "sel <pos1|pos2|clear|reset|get|set|walls|shell> [block] [x y z]",
     },
     CommandSpec {
         name: "waypoint",
@@ -313,6 +313,9 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant inventory",
     "sextant sel <action:word>",
     "sextant sel <action:word> <x:number> <y:number> <z:number>",
+    "sextant sel set <block:word>",
+    "sextant sel walls <block:word>",
+    "sextant sel shell <block:word>",
     "sextant waypoint <action:word> <name:word>",
     "sextant waypoint <action:word> <tag:word> <name:word>",
     "sextant waypoint list",
