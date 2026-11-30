@@ -70,6 +70,7 @@ pub enum PlanError {
 pub struct Planner {
     max_nodes: usize,
     allow_jump: bool,
+    allow_downward: bool,
     allow_diagonal_ascend: bool,
     allow_diagonal_descend: bool,
     max_fall_height: u32,
@@ -80,6 +81,7 @@ impl Planner {
         Self {
             max_nodes,
             allow_jump: true,
+            allow_downward: true,
             allow_diagonal_ascend: false,
             allow_diagonal_descend: false,
             max_fall_height: u32::MAX,
@@ -90,6 +92,7 @@ impl Planner {
         Self {
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
+            allow_downward: settings.allow_downward,
             allow_diagonal_ascend: settings.allow_diagonal_ascend,
             allow_diagonal_descend: settings.allow_diagonal_descend,
             max_fall_height: settings.max_fall_height,
@@ -131,6 +134,9 @@ impl Planner {
                     continue;
                 }
                 if next.y > position.y && !self.allow_jump {
+                    continue;
+                }
+                if next.y < position.y && !self.allow_downward {
                     continue;
                 }
                 if position.y > next.y && position.y.abs_diff(next.y) > self.max_fall_height {
@@ -305,6 +311,11 @@ mod tests {
             Planner::from_settings(&settings).plan(&grid, start, jump),
             Err(PlanError::Unreachable)
         );
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, fall),
+            Err(PlanError::Unreachable)
+        );
+        settings.allow_downward = false;
         assert_eq!(
             Planner::from_settings(&settings).plan(&grid, start, fall),
             Err(PlanError::Unreachable)

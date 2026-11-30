@@ -17,6 +17,8 @@ pub struct NavigationSettings {
     pub allow_sprint: bool,
     #[serde(rename = "allowJump")]
     pub allow_jump: bool,
+    #[serde(rename = "allowDownward")]
+    pub allow_downward: bool,
     #[serde(rename = "allowDiagonalAscend")]
     pub allow_diagonal_ascend: bool,
     #[serde(rename = "allowDiagonalDescend")]
@@ -40,6 +42,7 @@ impl Default for NavigationSettings {
             allow_place: true,
             allow_sprint: true,
             allow_jump: true,
+            allow_downward: true,
             allow_diagonal_ascend: false,
             allow_diagonal_descend: false,
             allow_water: false,
@@ -84,6 +87,7 @@ impl NavigationSettings {
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
+            "allowDownward" => Some(SettingValue::Bool(self.allow_downward)),
             "allowDiagonalAscend" => Some(SettingValue::Bool(self.allow_diagonal_ascend)),
             "allowDiagonalDescend" => Some(SettingValue::Bool(self.allow_diagonal_descend)),
             "allowWater" => Some(SettingValue::Bool(self.allow_water)),
@@ -103,6 +107,7 @@ impl NavigationSettings {
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
+            ("allowDownward", SettingValue::Bool(value)) => self.allow_downward = value,
             ("allowDiagonalAscend", SettingValue::Bool(value)) => {
                 self.allow_diagonal_ascend = value
             }
@@ -147,6 +152,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowPlace",
     "allowSprint",
     "allowJump",
+    "allowDownward",
     "allowDiagonalAscend",
     "allowDiagonalDescend",
     "allowWater",
@@ -176,6 +182,10 @@ mod tests {
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
+        assert_eq!(
+            settings.get("allowDownward"),
+            Some(SettingValue::Bool(true))
+        );
         assert_eq!(
             settings.get("allowDiagonalDescend"),
             Some(SettingValue::Bool(false))
