@@ -120,6 +120,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "craft <item>",
     },
     CommandSpec {
+        name: "click",
+        aliases: &[],
+        usage: "click <slot> [left|right|quick|swap|throw|clone]",
+    },
+    CommandSpec {
         name: "waypoint",
         aliases: &["wp"],
         usage: "waypoint <save|go|delete> <name>",
@@ -191,6 +196,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant mount <entity:word>",
     "sextant elytra <action:word>",
     "sextant craft <item:word> [all:word]",
+    "sextant click <slot:integer> [mode:word]",
     "sextant waypoint <action:word> <name:word>",
     "sextant wp <action:word> <name:word>",
     "sextant sethome",

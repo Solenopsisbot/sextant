@@ -28,8 +28,9 @@ use std::time::{Duration, Instant};
 
 use mod_api::{
     ClientChatEvent, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandEvent,
-    Flow, Hooks, HostSide, LevelRef, MoveCause, RegisterClientCommandsEvent, RegisterCommandsEvent,
-    ServerHost, ServerTickEvent, Text,
+    Flow, Hooks, HostSide, LevelRef, MenuClick, MouseButton, MoveCause,
+    RegisterClientCommandsEvent, RegisterCommandsEvent, ServerHost, ServerTickEvent, SwapWith,
+    Text,
 };
 
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
@@ -259,6 +260,12 @@ impl Hooks for SextantMod {
                     apply_client_reload(host);
                     return Flow::Cancel;
                 }
+                if name == "click" && !args.is_empty() {
+                    if let Some(player) = host.local_player() {
+                        apply_client_click(host, player, args);
+                    }
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -290,6 +297,12 @@ impl Hooks for SextantMod {
             }
             if name == "reload" && args.is_empty() {
                 apply_client_reload(host);
+                return Flow::Cancel;
+            }
+            if name == "click" && !args.is_empty() {
+                if let Some(player) = host.local_player() {
+                    apply_client_click(host, player, args);
+                }
                 return Flow::Cancel;
             }
         }
@@ -1590,6 +1603,51 @@ fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
     client.transfer_recipe_id(&item, all);
 }
 
+fn apply_client_click(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
+    let Some(menu) = player.container_menu(client) else {
+        return;
+    };
+    let slot = if args[0].eq_ignore_ascii_case("outside") {
+        None
+    } else {
+        args[0].parse::<usize>().ok()
+    };
+    let mode = args.get(1).map_or("left", String::as_str);
+    let click = match mode.to_ascii_lowercase().as_str() {
+        "left" | "pickup" => Some(MenuClick::Pickup {
+            slot,
+            button: MouseButton::Left,
+        }),
+        "right" => Some(MenuClick::Pickup {
+            slot,
+            button: MouseButton::Right,
+        }),
+        "quick" | "shift" => slot.map(|slot| MenuClick::QuickMove { slot }),
+        "throw" => slot.map(|slot| MenuClick::Throw {
+            slot,
+            whole_stack: args
+                .get(2)
+                .is_some_and(|value| matches!(value.as_str(), "all" | "true")),
+        }),
+        "clone" => slot.map(|slot| MenuClick::Clone { slot }),
+        "swap" => args
+            .get(2)
+            .and_then(|value| value.parse::<u8>().ok())
+            .filter(|slot| *slot < 9)
+            .and_then(|hotbar| {
+                slot.map(|slot| MenuClick::Swap {
+                    slot,
+                    with: SwapWith::Hotbar(hotbar),
+                })
+            }),
+        _ => None,
+    };
+    let Some(click) = click else {
+        return;
+    };
+    let _ = menu.click(client, &[click]);
+}
+
 fn apply_server_mount(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
     let entity = player.entity();
     if args.is_empty() {
@@ -2243,6 +2301,13 @@ mod tests {
             RequestKind::Command {
                 name: "reload".to_owned(),
                 args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_client_command("sextant click 5 quick").unwrap().kind,
+            RequestKind::Command {
+                name: "click".to_owned(),
+                args: vec!["5".to_owned(), "quick".to_owned()],
             }
         );
     }
