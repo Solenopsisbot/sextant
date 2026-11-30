@@ -22,6 +22,7 @@ pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -854,6 +855,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "reload" && args.is_empty() => {
                 apply_server_reload(server, event.player);
             }
+            RequestKind::Command { name, args } if name == "follow" && args.len() == 1 => {
+                apply_server_follow(server, event.player, &args);
+            }
             RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
                 apply_server_status(server, event.player);
             }
@@ -1562,6 +1566,34 @@ fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
         server,
         Text::translate("sextant.settings.reloaded", Vec::new()),
     );
+}
+
+fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    let Some(target) = args.first() else {
+        return;
+    };
+    if let Ok(uuid) = target.parse::<u128>() {
+        begin_task(ActiveTask::Follow { player: uuid });
+        return;
+    }
+    let Some(level) = player.level(server) else {
+        return;
+    };
+    let mut found = None;
+    let _ = level.visit_online_players(server, &mut |candidate| {
+        if candidate
+            .name(server)
+            .is_some_and(|name| name.eq_ignore_ascii_case(target))
+        {
+            found = Some(candidate.uuid());
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    if let Some(uuid) = found {
+        begin_task(ActiveTask::Follow { player: uuid });
+    }
 }
 
 fn setting_value_text(name: &str) -> Option<Text> {

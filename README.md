@@ -32,7 +32,8 @@ non-air blocks within the requested radius. `axis <direction>` advances in a fix
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
 current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
 for the current process, or persisted atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
-`home [name]` provide default and named home aliases. `follow <uuid>` tracks an online player by UUID and refreshes its target each tick.
+`home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
+case-insensitive name and refreshes its target each tick.
 `tunnel` repeatedly breaks the block in the player’s facing direction through the authoritative server path.
 `build` accepts a JSON blueprint such as
 
