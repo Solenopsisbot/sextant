@@ -278,6 +278,9 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
                     .set_goal(Goal::Position(target));
             }
             RequestKind::Status => {}
+            RequestKind::Command { name, args } if name == "elytra" => {
+                apply_client_elytra(client, &args);
+            }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
@@ -339,6 +342,9 @@ fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTi
                     .expect("Sextant player state poisoned") = Some(player_id);
             }
             RequestKind::Status => {}
+            RequestKind::Command { name, args } if name == "mount" => {
+                apply_server_mount(server, event.player, &args);
+            }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
     }
@@ -821,6 +827,27 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3]) {
     });
 }
 
+fn apply_client_elytra(client: &mut dyn ClientHost, args: &[String]) {
+    if args.first().is_some_and(|action| action == "launch") {
+        let _ = client.start_local_player_gliding();
+    }
+}
+
+fn apply_server_mount(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
+    let entity = player.entity();
+    if args.is_empty() {
+        let _ = entity.stop_riding(server);
+        return;
+    }
+    let Some(id) = args[0].parse::<u32>().ok() else {
+        return;
+    };
+    let Some(vehicle) = server.entity(id) else {
+        return;
+    };
+    let _ = entity.start_riding(server, vehicle, false);
+}
+
 fn apply_command(name: &str, args: &[String]) {
     match name {
         "find" if args.len() == 1 => {
@@ -880,6 +907,12 @@ fn apply_command(name: &str, args: &[String]) {
             target: None,
             last_scan: None,
         }),
+        "portal" if args.len() == 3 => {
+            let Some(target) = parse_position(args) else {
+                return;
+            };
+            begin_goal(target);
+        }
         "axis" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
                 return;
@@ -994,6 +1027,27 @@ fn begin_task(task: ActiveTask) {
         .lock()
         .expect("Sextant navigation state poisoned")
         .stop();
+}
+
+fn begin_goal(target: Position) {
+    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+    *active_task().lock().expect("Sextant task state poisoned") = None;
+    client_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .set_goal(Goal::Position(target));
+    server_navigation()
+        .lock()
+        .expect("Sextant navigation state poisoned")
+        .set_goal(Goal::Position(target));
+}
+
+fn parse_position(args: &[String]) -> Option<Position> {
+    Some(Position {
+        x: args.first()?.parse().ok()?,
+        y: args.get(1)?.parse().ok()?,
+        z: args.get(2)?.parse().ok()?,
+    })
 }
 
 fn axis_step(direction: &str) -> Option<[i32; 3]> {
@@ -1153,6 +1207,19 @@ mod tests {
         assert_eq!(tunnel_direction(Some([0.0, 0.0])), [0, 0, 1]);
         assert_eq!(tunnel_direction(Some([90.0, 0.0])), [-1, 0, 0]);
         assert_eq!(tunnel_direction(None), [0, 0, 1]);
+    }
+
+    #[test]
+    fn parses_portal_coordinates_as_a_position_goal() {
+        let args = vec!["10".to_owned(), "64".to_owned(), "-4".to_owned()];
+        assert_eq!(
+            parse_position(&args),
+            Some(Position {
+                x: 10,
+                y: 64,
+                z: -4
+            })
+        );
     }
 
     #[test]

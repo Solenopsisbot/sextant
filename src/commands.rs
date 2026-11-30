@@ -137,6 +137,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant find <block:word>",
     "sextant portal <x:number> <y:number> <z:number>",
     "sextant mount",
+    "sextant mount <entity:word>",
     "sextant elytra <action:word>",
     "sextant craft <item:word>",
     "sextant waypoint <action:word> <name:word>",
