@@ -62,7 +62,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "mine",
         aliases: &[],
-        usage: "mine <block> [count]",
+        usage: "mine <block>... [count]",
     },
     CommandSpec {
         name: "cleararea",

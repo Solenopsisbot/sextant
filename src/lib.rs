@@ -748,10 +748,10 @@ fn client_target_is_gone(
         return false;
     };
     match wanted {
-        Some(wanted) => {
+        Some(wanted) => !wanted.split('\0').any(|wanted| {
             actual.strip_prefix("minecraft:").unwrap_or(actual)
-                != wanted.strip_prefix("minecraft:").unwrap_or(wanted)
-        }
+                == wanted.strip_prefix("minecraft:").unwrap_or(wanted)
+        }),
         None => matches!(
             actual,
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
@@ -1983,44 +1983,29 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .stop();
         }
         "goto" | "go" | "find" if args.len() == 1 => {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Find {
+            begin_task(ActiveTask::Find {
                 block: args[0].clone(),
                 target: None,
                 last_scan: None,
             });
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
         }
-        "mine" if (1..=2).contains(&args.len()) => {
-            let remaining = args
-                .get(1)
-                .and_then(|count| count.parse::<u32>().ok())
-                .filter(|count| *count > 0);
-            if args.len() == 2 && remaining.is_none() {
+        "mine" if !args.is_empty() => {
+            let count = args.last().and_then(|value| value.parse::<u32>().ok());
+            let (blocks, remaining) = match count {
+                Some(count) if count > 0 => (&args[..args.len() - 1], Some(count)),
+                Some(_) => return,
+                None => (args, None),
+            };
+            if blocks.is_empty() {
                 return;
             }
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            *active_task().lock().expect("Sextant task state poisoned") = Some(ActiveTask::Mine {
-                block: args[0].clone(),
+            let block = blocks.join("\0");
+            begin_task(ActiveTask::Mine {
+                block,
                 target: None,
                 last_scan: None,
                 remaining,
             });
-            client_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
-            server_navigation()
-                .lock()
-                .expect("Sextant navigation state poisoned")
-                .stop();
         }
         "sel" if (1..=4).contains(&args.len()) => apply_selection_command(args, scope),
         "cleararea" if args.len() == 1 && args[0] == "selection" => {
@@ -2726,6 +2711,19 @@ mod tests {
             RequestKind::Command {
                 name: "mine".to_owned(),
                 args: vec!["diamond_ore".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#mine diamond_ore iron_ore 3")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "mine".to_owned(),
+                args: vec![
+                    "diamond_ore".to_owned(),
+                    "iron_ore".to_owned(),
+                    "3".to_owned(),
+                ],
             }
         );
         assert_eq!(

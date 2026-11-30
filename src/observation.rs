@@ -54,7 +54,7 @@ pub fn find_block(
                 let Some(id) = block.id(host) else {
                     continue;
                 };
-                if !block_id_matches(id, wanted_id) {
+                if !block_id_matches_any(id, wanted_id) {
                     continue;
                 }
                 if blacklist.contains(block_key(id)) {
@@ -268,13 +268,19 @@ fn block_id_matches(actual: &str, wanted: &str) -> bool {
     actual.strip_prefix("minecraft:").unwrap_or(actual) == wanted
 }
 
+fn block_id_matches_any(actual: &str, wanted: &str) -> bool {
+    wanted
+        .split('\0')
+        .any(|wanted| block_id_matches(actual, wanted))
+}
+
 fn block_key(id: &str) -> &str {
     id.strip_prefix("minecraft:").unwrap_or(id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{block_id_matches, crop_spec, is_air_id};
+    use super::{block_id_matches, block_id_matches_any, crop_spec, is_air_id};
 
     #[test]
     fn recognizes_only_vanilla_air_blocks_as_empty() {
@@ -293,6 +299,10 @@ mod tests {
             "minecraft:diamond_ore"
         ));
         assert!(!block_id_matches("minecraft:deepslate", "diamond_ore"));
+        assert!(block_id_matches_any(
+            "minecraft:iron_ore",
+            "diamond_ore\0iron_ore"
+        ));
     }
 
     #[test]

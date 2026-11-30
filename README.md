@@ -29,7 +29,8 @@ Navigation honors the `allowSprint`, `allowJump`, `allowDiagonalAscend`, `allowD
 settings on both logical sides. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
-the player to an adjacent position. The server-side `mine <block> [count]` task uses the same search and route, then calls
+the player to an adjacent position. The server-side `mine <block>... [count]` task accepts several target ids, uses
+the same search and route, then calls
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `cleararea <radius>` repeats the same authoritative break path for loaded
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
