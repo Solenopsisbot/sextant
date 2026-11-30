@@ -26,7 +26,8 @@ the player to an adjacent position. The server-side `mine <block>` task uses the
 Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `axis <direction>` advances in a fixed directional segment, `explore`
 continues through successive exploration segments, and `surface` selects the highest walkable position in the
-current loaded column.
+current loaded column. Waypoints can be saved, revisited, and deleted with `waypoint save|go|delete <name>`
+for the current process.
 
 ## Control API
 

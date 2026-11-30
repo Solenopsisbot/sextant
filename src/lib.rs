@@ -19,6 +19,7 @@ pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,7 @@ static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new(
 static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static SERVER_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
+static WAYPOINTS: OnceLock<Mutex<HashMap<String, Position>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
@@ -98,6 +100,10 @@ fn server_navigation() -> &'static Mutex<NavigationEngine> {
 
 fn active_task() -> &'static Mutex<Option<ActiveTask>> {
     ACTIVE_TASK.get_or_init(|| Mutex::new(None))
+}
+
+fn waypoints() -> &'static Mutex<HashMap<String, Position>> {
+    WAYPOINTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Takes the next queued request, allowing the planner and transport adapters to share work.
@@ -625,6 +631,7 @@ fn apply_command(name: &str, args: &[String]) {
         }
         "explore" if args.is_empty() => begin_task(ActiveTask::Explore { target: None }),
         "surface" if args.is_empty() => begin_task(ActiveTask::Surface { target: None }),
+        "waypoint" if args.len() == 2 => apply_waypoint_command(&args[0], &args[1]),
         "pause" if args.is_empty() => {
             *active_paused()
                 .lock()
@@ -649,6 +656,54 @@ fn apply_command(name: &str, args: &[String]) {
             }
         }
         _ => {}
+    }
+}
+
+fn apply_waypoint_command(action: &str, name: &str) {
+    match action {
+        "save" => {
+            let Some(position) = remembered_position() else {
+                return;
+            };
+            waypoints()
+                .lock()
+                .expect("Sextant waypoint state poisoned")
+                .insert(name.to_owned(), position);
+        }
+        "delete" => {
+            waypoints()
+                .lock()
+                .expect("Sextant waypoint state poisoned")
+                .remove(name);
+        }
+        "go" => {
+            let target = waypoints()
+                .lock()
+                .expect("Sextant waypoint state poisoned")
+                .get(name)
+                .copied();
+            let Some(target) = target else {
+                return;
+            };
+            *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+            *active_task().lock().expect("Sextant task state poisoned") = None;
+            client_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .set_goal(Goal::Position(target));
+            server_navigation()
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .set_goal(Goal::Position(target));
+        }
+        _ => {}
+    }
+}
+
+fn remembered_position() -> Option<Position> {
+    match control_hub().state("waypoint") {
+        ControlResponse::State { position, .. } => position,
+        _ => None,
     }
 }
 
