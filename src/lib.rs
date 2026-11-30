@@ -235,6 +235,10 @@ impl Hooks for SextantMod {
                     apply_client_craft(host, args);
                     return Flow::Cancel;
                 }
+                if name == "help" && args.is_empty() {
+                    apply_client_help(host);
+                    return Flow::Cancel;
+                }
             }
             let hub = control_hub();
             hub.submit_with_id(request.request_id, request.kind);
@@ -250,6 +254,10 @@ impl Hooks for SextantMod {
         if let RequestKind::Command { name, args } = &request.kind {
             if name == "craft" {
                 apply_client_craft(host, args);
+                return Flow::Cancel;
+            }
+            if name == "help" && args.is_empty() {
+                apply_client_help(host);
                 return Flow::Cancel;
             }
         }
@@ -694,6 +702,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "portal" && args.len() == 4 => {
                 apply_server_portal(server, event.player, &args);
+            }
+            RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
+                apply_server_help(server, event.player);
             }
             RequestKind::Command { name, args } => apply_command(&name, &args),
         }
@@ -1285,6 +1296,14 @@ fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, 
             velocity[2] + look[2] * 1.2,
         ]);
     }
+}
+
+fn apply_client_help(client: &mut dyn ClientHost) {
+    let _ = client.chat_line(Text::translate("sextant.help", Vec::new()));
+}
+
+fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let _ = player.tell(server, Text::translate("sextant.help", Vec::new()));
 }
 
 fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
