@@ -1526,6 +1526,7 @@ fn planned_step(
         current_block,
         LOCAL_PLAN_RADIUS,
         LOCAL_PLAN_RADIUS,
+        &navigation_settings(),
     );
     match engine.tick(&grid, current_block).1 {
         NavigationStep::MoveTo(next) => navigation::direct_step(current, next),

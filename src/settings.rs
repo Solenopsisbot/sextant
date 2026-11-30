@@ -13,6 +13,10 @@ pub struct NavigationSettings {
     pub allow_sprint: bool,
     #[serde(rename = "allowJump")]
     pub allow_jump: bool,
+    #[serde(rename = "allowWater")]
+    pub allow_water: bool,
+    #[serde(rename = "allowLava")]
+    pub allow_lava: bool,
     #[serde(rename = "maxFallHeight")]
     pub max_fall_height: u32,
     #[serde(rename = "maxSearchNodes")]
@@ -26,6 +30,8 @@ impl Default for NavigationSettings {
             allow_place: true,
             allow_sprint: true,
             allow_jump: true,
+            allow_water: false,
+            allow_lava: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
         }
@@ -51,6 +57,8 @@ impl NavigationSettings {
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
+            "allowWater" => Some(SettingValue::Bool(self.allow_water)),
+            "allowLava" => Some(SettingValue::Bool(self.allow_lava)),
             "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             _ => None,
@@ -63,6 +71,8 @@ impl NavigationSettings {
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
+            ("allowWater", SettingValue::Bool(value)) => self.allow_water = value,
+            ("allowLava", SettingValue::Bool(value)) => self.allow_lava = value,
             ("maxFallHeight", SettingValue::Number(value))
                 if value.is_finite()
                     && (0.0..=u32::MAX as f64).contains(&value)
@@ -95,6 +105,11 @@ mod tests {
             .set("allowBreak", SettingValue::Bool(false))
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
+        assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        settings
+            .set("allowWater", SettingValue::Bool(true))
+            .unwrap();
+        assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(true)));
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("allowBreak"));
         assert!(!json.contains("allow_break"));

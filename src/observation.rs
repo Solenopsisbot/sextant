@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use mod_api::{Host, LevelRef};
 
 use crate::planner::{Grid, Position, Tile};
+use crate::settings::NavigationSettings;
 
 /// Samples the loaded client world into a conservative walking grid.
 ///
@@ -14,13 +15,16 @@ pub fn observe_walk_grid(
     center: Position,
     horizontal_radius: i32,
     vertical_radius: i32,
+    settings: &NavigationSettings,
 ) -> Grid {
     let mut grid = Grid::new();
     for x in center.x - horizontal_radius..=center.x + horizontal_radius {
         for y in center.y - vertical_radius..=center.y + vertical_radius {
             for z in center.z - horizontal_radius..=center.z + horizontal_radius {
                 let position = Position { x, y, z };
-                if is_air(host, level, position) && is_known_solid(host, level, [x, y - 1, z]) {
+                if is_traversable(host, level, position, settings)
+                    && is_known_solid(host, level, [x, y - 1, z])
+                {
                     grid.set(position, Tile::Open);
                 }
             }
@@ -219,6 +223,25 @@ fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
         .block(host, [position.x, position.y, position.z])
         .and_then(|block| block.id(host))
         .is_some_and(is_air_id)
+}
+
+fn is_traversable(
+    host: &dyn Host,
+    level: LevelRef,
+    position: Position,
+    settings: &NavigationSettings,
+) -> bool {
+    if is_air(host, level, position) {
+        return true;
+    }
+    let Some(fluid) = level.fluid_state(host, [position.x, position.y, position.z]) else {
+        return false;
+    };
+    let Some(id) = fluid.fluid.id(host) else {
+        return false;
+    };
+    (id == "minecraft:water" && settings.allow_water)
+        || (id == "minecraft:lava" && settings.allow_lava)
 }
 
 fn is_known_solid(host: &dyn Host, level: LevelRef, position: [i32; 3]) -> bool {
