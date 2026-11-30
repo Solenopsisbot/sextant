@@ -543,7 +543,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             if !navigation_settings().allow_place {
                 true
             } else {
-                place_build_block(server, level, placement)
+                place_build_block(server, level, event.player, placement)
             }
         } else {
             true
@@ -836,22 +836,79 @@ fn active_build_target() -> Option<BuildPlacement> {
 fn place_build_block(
     server: &mut dyn ServerHost,
     level: LevelRef,
+    player: mod_api::PlayerRef,
     placement: &BuildPlacement,
 ) -> bool {
     let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(server, &placement.block)
     else {
         return true;
     };
-    let _ = level.set_block(
-        server,
-        [
-            placement.position.x,
-            placement.position.y,
-            placement.position.z,
-        ],
-        state,
-        mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
-    );
+    if level
+        .block_state(
+            server,
+            [
+                placement.position.x,
+                placement.position.y,
+                placement.position.z,
+            ],
+        )
+        .is_some_and(|existing| existing == state)
+    {
+        return true;
+    }
+    let block_name = placement
+        .block
+        .split_once('[')
+        .map_or(placement.block.as_str(), |(name, _)| name);
+    let block_name = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+    let material = if player.is_creative(server).unwrap_or(false) {
+        None
+    } else {
+        let Some(material) = find_seed_slot(server, player, block_name) else {
+            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            *active_task().lock().expect("Sextant task state poisoned") = None;
+            return true;
+        };
+        Some(material)
+    };
+    let original_stack = material.as_ref().map(|(_, stack)| stack.clone());
+    if let Some((slot, stack)) = material.as_ref() {
+        let replacement = if stack.count() > 1 {
+            let mut stack = stack.clone();
+            if stack.set_count(stack.count() - 1).is_err() {
+                return true;
+            }
+            Some(stack)
+        } else {
+            None
+        };
+        if player
+            .set_inventory_slot(server, *slot, replacement)
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if level
+        .set_block(
+            server,
+            [
+                placement.position.x,
+                placement.position.y,
+                placement.position.z,
+            ],
+            state,
+            mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
+        )
+        .is_err()
+    {
+        if let Some((slot, _)) = material {
+            if let Some(original_stack) = original_stack {
+                let _ = player.set_inventory_slot(server, slot, Some(original_stack));
+            }
+        }
+        return false;
+    }
     true
 }
 
