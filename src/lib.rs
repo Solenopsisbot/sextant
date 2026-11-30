@@ -500,19 +500,21 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         }
     }
     release_client_actions(client);
+    let Some(current) = event.player.entity().position(client) else {
+        return;
+    };
     if *active_paused()
         .lock()
         .expect("Sextant pause state poisoned")
     {
+        update_agent_state(current, [0.0; 3], None);
         return;
     }
-    let Some(current) = event.player.entity().position(client) else {
-        return;
-    };
     let level = event.player.level(client);
     let rotation = event.player.entity().rotation(client);
     resolve_find_task(client, level, current, rotation, false);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        update_agent_state(current, [0.0; 3], None);
         return;
     };
     let delta = client_step(client, level, current, target);
@@ -795,20 +797,22 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
         }
     }
-    if *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned")
-    {
-        return;
-    }
     let entity = event.player.entity();
     let Some(current) = entity.position(server) else {
         return;
     };
+    if *active_paused()
+        .lock()
+        .expect("Sextant pause state poisoned")
+    {
+        update_agent_state(current, [0.0; 3], Some(player_id));
+        return;
+    }
     let level = event.player.level(server);
     let rotation = event.player.entity().rotation(server);
     resolve_find_task(server, level, current, rotation, true);
     let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+        update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
     let delta = server_step(server, level, current, target);
