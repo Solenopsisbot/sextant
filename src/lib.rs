@@ -516,6 +516,29 @@ impl Hooks for SextantMod {
                     Ok(0)
                 },
             ));
+        event
+            .commands
+            .push(Command::new("sextant goto <y:number>").executes(
+                |_host, _source, invocation| {
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: "goto".to_owned(),
+                            args: vec![y.to_string()],
+                        },
+                    );
+                    Ok(0)
+                },
+            ));
         event.commands.push(
             Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>")
                 .executes(|_host, _source, invocation| {
@@ -708,6 +731,22 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
                 if let Some(position) = event.player.entity().position(client) {
                     set_goal_only(block_position(position));
+                }
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "goto" | "go") && args.len() == 3 =>
+            {
+                let current = event.player.entity().position(client).map(block_position);
+                if let Some(target) = parse_relative_position(&args, current) {
+                    begin_goal(target);
+                }
+            }
+            RequestKind::Command { name, args }
+                if name == "goal" && (args.len() == 1 || args.len() == 2) =>
+            {
+                let current = event.player.entity().position(client).map(block_position);
+                if let Some(target) = parse_goal_position(&args, current) {
+                    set_goal_only(target);
                 }
             }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
@@ -1080,6 +1119,22 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
                 if let Some(position) = event.player.entity().position(server) {
                     set_goal_only(block_position(position));
+                }
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "goto" | "go") && args.len() == 3 =>
+            {
+                let current = event.player.entity().position(server).map(block_position);
+                if let Some(target) = parse_relative_position(&args, current) {
+                    begin_goal(target);
+                }
+            }
+            RequestKind::Command { name, args }
+                if name == "goal" && (args.len() == 1 || args.len() == 2) =>
+            {
+                let current = event.player.entity().position(server).map(block_position);
+                if let Some(target) = parse_goal_position(&args, current) {
+                    set_goal_only(target);
                 }
             }
             RequestKind::Command { name, args } if name == "help" && args.is_empty() => {
@@ -2451,11 +2506,30 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 last_scan: None,
             });
         }
-        "goto" | "go" if args.len() == 2 => {
-            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
+        "goto" | "go" if args.len() == 1 => {
+            let Some(base) = remembered_position(scope) else {
                 return;
             };
-            let y = remembered_position(scope).map_or(0, |position| position.y);
+            let Some(y) = parse_coordinate(&args[0], base.y) else {
+                return;
+            };
+            begin_goal(Position {
+                x: base.x,
+                y,
+                z: base.z,
+            });
+        }
+        "goto" | "go" if args.len() == 2 => {
+            let Some(base) = remembered_position(scope) else {
+                return;
+            };
+            let (Some(x), Some(z)) = (
+                parse_coordinate(&args[0], base.x),
+                parse_coordinate(&args[1], base.z),
+            ) else {
+                return;
+            };
+            let y = base.y;
             begin_goal(Position { x, y, z });
         }
         "mine" if !args.is_empty() => {
@@ -2513,7 +2587,8 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 return;
             };
             let origin = if args.len() == 4 {
-                let Some(origin) = parse_position(&args[1..]) else {
+                let Some(origin) = parse_relative_position(&args[1..], remembered_position(scope))
+                else {
                     return;
                 };
                 origin
@@ -2562,17 +2637,36 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             };
             begin_goal(target);
         }
+        "goal" if args.len() == 1 => {
+            let Some(base) = remembered_position(scope) else {
+                return;
+            };
+            let Some(y) = parse_coordinate(&args[0], base.y) else {
+                return;
+            };
+            set_goal_only(Position {
+                x: base.x,
+                y,
+                z: base.z,
+            });
+        }
         "goal" if args.len() == 3 => {
-            let Some(target) = parse_position(args) else {
+            let Some(target) = parse_relative_position(args, remembered_position(scope)) else {
                 return;
             };
             set_goal_only(target);
         }
         "goal" if args.len() == 2 => {
-            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
+            let Some(base) = remembered_position(scope) else {
                 return;
             };
-            let y = remembered_position(scope).map_or(0, |position| position.y);
+            let (Some(x), Some(z)) = (
+                parse_coordinate(&args[0], base.x),
+                parse_coordinate(&args[1], base.z),
+            ) else {
+                return;
+            };
+            let y = base.y;
             set_goal_only(Position { x, y, z });
         }
         "path" if args.is_empty() => start_path(),
@@ -3073,6 +3167,53 @@ fn parse_position(args: &[String]) -> Option<Position> {
     })
 }
 
+fn parse_coordinate(value: &str, base: i32) -> Option<i32> {
+    let offset = value.strip_prefix('~')?;
+    if offset.is_empty() {
+        Some(base)
+    } else {
+        offset
+            .parse::<i32>()
+            .ok()
+            .and_then(|offset| base.checked_add(offset))
+    }
+}
+
+fn parse_coordinate_or_absolute(value: &str, base: Option<i32>) -> Option<i32> {
+    value
+        .parse()
+        .ok()
+        .or_else(|| base.and_then(|base| parse_coordinate(value, base)))
+}
+
+fn parse_relative_position(args: &[String], base: Option<Position>) -> Option<Position> {
+    if args.len() != 3 {
+        return None;
+    }
+    let x = parse_coordinate_or_absolute(&args[0], base.map(|base| base.x))?;
+    let y = parse_coordinate_or_absolute(&args[1], base.map(|base| base.y))?;
+    let z = parse_coordinate_or_absolute(&args[2], base.map(|base| base.z))?;
+    Some(Position { x, y, z })
+}
+
+fn parse_goal_position(args: &[String], base: Option<Position>) -> Option<Position> {
+    let base = base?;
+    match args.len() {
+        1 => Some(Position {
+            x: base.x,
+            y: parse_coordinate_or_absolute(&args[0], Some(base.y))?,
+            z: base.z,
+        }),
+        2 => Some(Position {
+            x: parse_coordinate_or_absolute(&args[0], Some(base.x))?,
+            y: base.y,
+            z: parse_coordinate_or_absolute(&args[1], Some(base.z))?,
+        }),
+        3 => parse_relative_position(args, Some(base)),
+        _ => None,
+    }
+}
+
 fn axis_step(direction: &str) -> Option<[i32; 3]> {
     match direction.to_ascii_lowercase().as_str() {
         "north" | "-z" => Some([0, 0, -32]),
@@ -3145,6 +3286,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     }
     if action == "goal"
         && !(args.is_empty()
+            || args.len() == 1
             || args.len() == 2
             || args.len() == 3
             || (args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset" | "get")))
@@ -3152,17 +3294,30 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
         return None;
     }
     let kind = match action {
-        "goto" | "go" if args.len() == 1 => RequestKind::Command {
-            name: "find".to_owned(),
-            args,
-        },
-        "goto" | "go" if args.len() == 3 => RequestKind::Go {
-            target: Position {
-                x: args.first()?.parse().ok()?,
-                y: args.get(1)?.parse().ok()?,
-                z: args.get(2)?.parse().ok()?,
-            },
-        },
+        "goto" | "go"
+            if args.len() == 1 && args[0].parse::<i32>().is_err() && !args[0].starts_with('~') =>
+        {
+            RequestKind::Command {
+                name: "find".to_owned(),
+                args,
+            }
+        }
+        "goto" | "go" if args.len() == 3 => {
+            if let (Some(x), Some(y), Some(z)) = (
+                args.first()?.parse().ok(),
+                args.get(1)?.parse().ok(),
+                args.get(2)?.parse().ok(),
+            ) {
+                RequestKind::Go {
+                    target: Position { x, y, z },
+                }
+            } else {
+                RequestKind::Command {
+                    name: "goto".to_owned(),
+                    args,
+                }
+            }
+        }
         "goal" if args.len() == 3 => RequestKind::Command {
             name: "goal".to_owned(),
             args,
@@ -3639,6 +3794,34 @@ mod tests {
                     z: -4,
                 },
             }
+        );
+        assert_eq!(
+            parse_baritone_chat("#goto ~10 ~ ~-5").unwrap().kind,
+            RequestKind::Command {
+                name: "goto".to_owned(),
+                args: vec!["~10".to_owned(), "~".to_owned(), "~-5".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#goto 120").unwrap().kind,
+            RequestKind::Command {
+                name: "goto".to_owned(),
+                args: vec!["120".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_relative_position(
+                &["~10".to_owned(), "~".to_owned(), "~-5".to_owned()],
+                Some(Position { x: 4, y: 70, z: 9 }),
+            ),
+            Some(Position { x: 14, y: 70, z: 4 })
+        );
+        assert_eq!(
+            parse_goal_position(
+                &["~5".to_owned(), "~-2".to_owned()],
+                Some(Position { x: 4, y: 70, z: 9 }),
+            ),
+            Some(Position { x: 9, y: 70, z: 7 })
         );
         assert!(parse_baritone_chat("hello world").is_none());
         assert!(parse_chat_request("goto 1 2 3").is_none());

@@ -12,12 +12,12 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goto",
         aliases: &["go"],
-        usage: "goto <x> <y> <z>|<x> <z>|<block>",
+        usage: "goto <x> <y> <z>|<x> <z>|<y>|<block>",
     },
     CommandSpec {
         name: "goal",
         aliases: &[],
-        usage: "goal [x y z]|clear|reset|get",
+        usage: "goal [x y z]|[x z]|[y]|clear|reset|get",
     },
     CommandSpec {
         name: "thisway",
@@ -219,11 +219,15 @@ const COMMANDS: &[CommandSpec] = &[
 pub const CLIENT_USAGES: &[&str] = &[
     "sextant goto <x:number> <y:number> <z:number>",
     "sextant goto <x:number> <z:number>",
+    "sextant goto <y:number>",
     "sextant go <x:number> <y:number> <z:number>",
     "sextant go <x:number> <z:number>",
+    "sextant go <y:number>",
     "sextant goto <block:word>",
     "sextant go <block:word>",
     "sextant goal <x:number> <y:number> <z:number>",
+    "sextant goal <x:number> <z:number>",
+    "sextant goal <y:number>",
     "sextant goal",
     "sextant goal clear",
     "sextant goal reset",
@@ -317,11 +321,11 @@ mod tests {
         assert_eq!(find_command("go").map(|command| command.name), Some("goto"));
         assert_eq!(
             find_command("goto").map(|command| command.usage),
-            Some("goto <x> <y> <z>|<x> <z>|<block>")
+            Some("goto <x> <y> <z>|<x> <z>|<y>|<block>")
         );
         assert_eq!(
             find_command("goal").map(|command| command.usage),
-            Some("goal [x y z]|clear|reset|get")
+            Some("goal [x y z]|[x z]|[y]|clear|reset|get")
         );
         assert!(find_command("thisway").is_some());
         assert_eq!(
