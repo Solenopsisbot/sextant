@@ -9,6 +9,7 @@ the Sunrise mod API.
 ## Design goals
 
 - Baritone-compatible command names, settings, and task vocabulary.
+- Baritone's `#` chat prefix is accepted alongside the `/sextant` command namespace.
 - Deterministic, testable navigation and world-model code independent of the game hooks.
 - Optional localhost or configured HTTP and WebSocket control endpoints.
 - An explicit API key option for deployments that bind beyond loopback.
