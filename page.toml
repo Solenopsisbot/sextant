@@ -1,0 +1,3 @@
+summary = "Baritone-compatible navigation and automation for Sunrise 26.3"
+description = "Sextant is a clean-room Sunrise 26.3 mod with Baritone-compatible commands, settings, path navigation, mining, building, farming, and optional HTTP and WebSocket control APIs for client and server play."
+categories = ["utility"]
