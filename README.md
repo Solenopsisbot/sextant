@@ -139,7 +139,7 @@ their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes
 `saveall` persists settings and waypoints. `render` resends nearby loaded chunks through Sunrise's authoritative
 server chunk path, fixing stale client chunk visuals without restarting the world.
 Common Baritone aliases are accepted, including `p`/`paws`, `r`/`unpause`/`unpaws`, `c`, `forward`, `highway`,
-`waypoints`, `wp`, `selection`, `s`, `mod`, and `modifiedsettings`. `paused` reports the current pause state.
+`waypoints`, `wp`, `selection`, `s`, `process`, `default`, `destroy`, `mod`, and `modifiedsettings`. `paused` reports the current pause state.
 
 ## Build
 

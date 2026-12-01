@@ -824,7 +824,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
             }
-            RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "proc" | "process") && args.is_empty() =>
+            {
                 let _ = client.chat_line(process_text(None));
             }
             RequestKind::Command { name, args } if name == "paused" && args.is_empty() => {
@@ -1239,7 +1241,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                     .player
                     .tell(server, route_progress_text(Some(player_id)));
             }
-            RequestKind::Command { name, args } if name == "proc" && args.is_empty() => {
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "proc" | "process") && args.is_empty() =>
+            {
                 let _ = event.player.tell(server, process_text(Some(player_id)));
             }
             RequestKind::Command { name, args } if name == "paused" && args.is_empty() => {
@@ -3161,6 +3165,20 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 scope,
             );
         }
+        "destroy" if !args.is_empty() => {
+            let Some((block, remaining)) = mine_arguments(args) else {
+                return;
+            };
+            begin_task_for_scope(
+                ActiveTask::Mine {
+                    block,
+                    target: None,
+                    last_scan: None,
+                    remaining,
+                },
+                scope,
+            );
+        }
         "sel" if (1..=4).contains(&args.len()) => apply_selection_command(args, scope),
         "cleararea" if args.len() == 1 && args[0] == "selection" => {
             let Some((min, max)) = selection_bounds(scope) else {
@@ -3396,6 +3414,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 .expect("Sextant pause state poisoned") = false;
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
+        "default" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 1 && matches!(args[0].as_str(), "list" | "modified" | "save") => {
             if args[0] == "save" {
                 persist_navigation_settings(&navigation_settings());
@@ -4636,6 +4655,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_baritone_chat("#process").unwrap().kind,
+            RequestKind::Command {
+                name: "proc".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
             parse_baritone_chat("#repack").unwrap().kind,
             RequestKind::Command {
                 name: "repack".to_owned(),
@@ -4815,6 +4841,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_baritone_chat("#default").unwrap().kind,
+            RequestKind::Command {
+                name: "reset".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
             parse_baritone_chat("#modified").unwrap().kind,
             RequestKind::Command {
                 name: "modified".to_owned(),
@@ -4833,6 +4866,13 @@ mod tests {
             RequestKind::Command {
                 name: "click".to_owned(),
                 args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#destroy diamond_ore 2").unwrap().kind,
+            RequestKind::Command {
+                name: "destroy".to_owned(),
+                args: vec!["diamond_ore".to_owned(), "2".to_owned()],
             }
         );
     }

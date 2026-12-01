@@ -71,8 +71,13 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "proc",
-        aliases: &[],
+        aliases: &["process"],
         usage: "proc",
+    },
+    CommandSpec {
+        name: "destroy",
+        aliases: &[],
+        usage: "destroy [count] <block>...|<block>... [count]",
     },
     CommandSpec {
         name: "mine",
@@ -196,7 +201,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "reset",
-        aliases: &[],
+        aliases: &["default"],
         usage: "reset",
     },
     CommandSpec {
@@ -280,6 +285,9 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant invert",
     "sextant eta",
     "sextant proc",
+    "sextant process",
+    "sextant destroy <block:word> [count:integer]",
+    "sextant destroy <count:integer> <block:word>",
     "sextant mine <block:word> [count:integer]",
     "sextant mine <count:integer> <block:word>",
     "sextant cleararea <radius:integer>",
@@ -364,6 +372,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant setting",
     "sextant settings",
     "sextant reset",
+    "sextant default",
     "sextant get <setting:word>",
     "sextant modified",
     "sextant reload",
@@ -407,6 +416,15 @@ mod tests {
             find_command("eta").map(|command| command.usage),
             Some("eta")
         );
+        assert_eq!(
+            find_command("process").map(|command| command.name),
+            Some("proc")
+        );
+        assert_eq!(
+            find_command("default").map(|command| command.name),
+            Some("reset")
+        );
+        assert!(find_command("destroy").is_some());
         assert_eq!(
             find_command("invert").map(|command| command.usage),
             Some("invert")
