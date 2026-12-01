@@ -931,7 +931,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         .unwrap_or([0.0; 3]);
     if at_goal(current, target) {
         if let Some((position, wanted)) = active_client_break_target() {
-            if level.is_some_and(|level| {
+            if !client_action_allowed(&navigation_settings(), false) {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                finish_block_task();
+            } else if level.is_some_and(|level| {
                 client_target_is_gone(client, level, position, wanted.as_deref())
             }) {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -940,35 +943,40 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 let _ = client_block_action(client, event.player, position, false, None);
             }
         } else if let Some(placement) = active_build_target() {
-            let placed = level
-                .and_then(|level| {
-                    let expected = mod_api::prelude::BlockStatesHost::block_state_id(
-                        client,
-                        &placement.block,
-                    )?;
-                    Some(
-                        level.block_state(
-                            client,
-                            [
-                                placement.position.x,
-                                placement.position.y,
-                                placement.position.z,
-                            ],
-                        ) == Some(expected),
-                    )
-                })
-                .unwrap_or(false);
-            if placed {
+            if !client_action_allowed(&navigation_settings(), true) {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
                 advance_build_task();
             } else {
-                let _ = client_block_action(
-                    client,
-                    event.player,
-                    placement.position,
-                    true,
-                    Some(&placement.block),
-                );
+                let placed = level
+                    .and_then(|level| {
+                        let expected = mod_api::prelude::BlockStatesHost::block_state_id(
+                            client,
+                            &placement.block,
+                        )?;
+                        Some(
+                            level.block_state(
+                                client,
+                                [
+                                    placement.position.x,
+                                    placement.position.y,
+                                    placement.position.z,
+                                ],
+                            ) == Some(expected),
+                        )
+                    })
+                    .unwrap_or(false);
+                if placed {
+                    *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                    advance_build_task();
+                } else {
+                    let _ = client_block_action(
+                        client,
+                        event.player,
+                        placement.position,
+                        true,
+                        Some(&placement.block),
+                    );
+                }
             }
         } else {
             *active_goal().lock().expect("Sextant goal state poisoned") = None;
@@ -1031,6 +1039,14 @@ fn client_target_is_gone(
             actual,
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
         ),
+    }
+}
+
+fn client_action_allowed(settings: &NavigationSettings, placing: bool) -> bool {
+    if placing {
+        settings.allow_place
+    } else {
+        settings.allow_break
     }
 }
 
@@ -5142,6 +5158,17 @@ mod tests {
         no_ascend_sprint.sprint_ascends = false;
         assert!(!should_sprint(&no_ascend_sprint, [0.1, 0.2, 0.0]));
         assert!(should_sprint(&no_ascend_sprint, [0.1, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn client_actions_follow_break_and_place_settings() {
+        let mut settings = NavigationSettings::default();
+        assert!(client_action_allowed(&settings, false));
+        assert!(client_action_allowed(&settings, true));
+        settings.allow_break = false;
+        settings.allow_place = false;
+        assert!(!client_action_allowed(&settings, false));
+        assert!(!client_action_allowed(&settings, true));
     }
 
     #[test]
