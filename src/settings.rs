@@ -39,6 +39,8 @@ pub struct NavigationSettings {
     pub allow_water: bool,
     #[serde(rename = "allowLava")]
     pub allow_lava: bool,
+    #[serde(rename = "legitMine")]
+    pub legit_mine: bool,
     #[serde(rename = "maxFallHeight")]
     pub max_fall_height: u32,
     #[serde(rename = "maxSearchNodes")]
@@ -75,6 +77,7 @@ impl Default for NavigationSettings {
             allow_diagonal_descend: false,
             allow_water: false,
             allow_lava: false,
+            legit_mine: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
             follow_radius: 3,
@@ -131,6 +134,7 @@ impl NavigationSettings {
             "allowDiagonalDescend" => Some(SettingValue::Bool(self.allow_diagonal_descend)),
             "allowWater" => Some(SettingValue::Bool(self.allow_water)),
             "allowLava" => Some(SettingValue::Bool(self.allow_lava)),
+            "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
@@ -172,6 +176,7 @@ impl NavigationSettings {
             }
             ("allowWater", SettingValue::Bool(value)) => self.allow_water = value,
             ("allowLava", SettingValue::Bool(value)) => self.allow_lava = value,
+            ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
             ("maxFallHeight", SettingValue::Number(value))
                 if value.is_finite()
                     && (0.0..=u32::MAX as f64).contains(&value)
@@ -250,6 +255,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowDiagonalDescend",
     "allowWater",
     "allowLava",
+    "legitMine",
     "maxFallHeight",
     "maxSearchNodes",
     "followRadius",
@@ -279,6 +285,7 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(settings.get("legitMine"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("sprintAscends"),
             Some(SettingValue::Bool(true))
@@ -329,6 +336,8 @@ mod tests {
             .set("allowWater", SettingValue::Bool(true))
             .unwrap();
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(true)));
+        settings.set("legitMine", SettingValue::Bool(true)).unwrap();
+        assert_eq!(settings.get("legitMine"), Some(SettingValue::Bool(true)));
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("allowBreak"));
         assert!(!json.contains("allow_break"));

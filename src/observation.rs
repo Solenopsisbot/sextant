@@ -45,6 +45,7 @@ pub fn find_block(
     radius: i32,
     wanted_id: &str,
     blacklist: &HashSet<String>,
+    legit_mine: bool,
 ) -> Option<Position> {
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
@@ -64,6 +65,9 @@ pub fn find_block(
                 if blacklist.contains(block_key(id)) {
                     continue;
                 }
+                if legit_mine && !has_known_air_face(host, level, position) {
+                    continue;
+                }
                 let distance = i64::from((x - center.x).abs())
                     + i64::from((y - center.y).abs())
                     + i64::from((z - center.z).abs());
@@ -75,6 +79,29 @@ pub fn find_block(
         }
     }
     nearest
+}
+
+fn has_known_air_face(host: &dyn Host, level: LevelRef, position: Position) -> bool {
+    [
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ]
+    .into_iter()
+    .any(|(x, y, z)| {
+        is_air(
+            host,
+            level,
+            Position {
+                x: position.x.saturating_add(x),
+                y: position.y.saturating_add(y),
+                z: position.z.saturating_add(z),
+            },
+        )
+    })
 }
 
 /// Finds the nearest loaded clearable block in a cubic area around `center`.

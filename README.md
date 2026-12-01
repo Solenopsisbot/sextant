@@ -28,7 +28,7 @@ the goal and starts walking immediately. `invert` creates an escape target in th
 goal and starts walking toward it.
 Navigation honors the `allowSprint`, `sprintAscends`, `sprintJumping`, `sprintJumpingDiagonals`, `allowJump`, `assumeStep`, `allowParkour`, `allowParkourAscend`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
 `allowLava`, `maxFallHeight`, `maxSearchNodes`, `followRadius`, `followOffsetDistance`, `followOffsetDirection`, and
-`followTargetMaxDistance`
+`legitMine` restricts mining scans to matching blocks with a known air face. `followTargetMaxDistance`
 settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain
 independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.

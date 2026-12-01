@@ -1532,6 +1532,7 @@ fn resolve_find_task(
     let Some(task) = task_state.as_mut() else {
         return;
     };
+    let legit_mine = matches!(task, ActiveTask::Mine { .. }) && navigation_settings().legit_mine;
     let mut hold_follow = false;
     let mut stop_follow = false;
     let goal = match task {
@@ -1564,6 +1565,7 @@ fn resolve_find_task(
                     FIND_RADIUS,
                     block,
                     &blacklist,
+                    legit_mine,
                 );
             }
             let Some(found) = *target else {
