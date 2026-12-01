@@ -39,6 +39,8 @@ pub struct NavigationSettings {
     pub follow_offset_distance: f64,
     #[serde(rename = "followOffsetDirection")]
     pub follow_offset_direction: f32,
+    #[serde(rename = "followTargetMaxDistance")]
+    pub follow_target_max_distance: u32,
 }
 
 impl Default for NavigationSettings {
@@ -61,6 +63,7 @@ impl Default for NavigationSettings {
             follow_radius: 3,
             follow_offset_distance: 0.0,
             follow_offset_direction: 0.0,
+            follow_target_max_distance: 0,
         }
     }
 }
@@ -111,6 +114,9 @@ impl NavigationSettings {
             "followOffsetDistance" => Some(SettingValue::Number(self.follow_offset_distance)),
             "followOffsetDirection" => {
                 Some(SettingValue::Number(self.follow_offset_direction as f64))
+            }
+            "followTargetMaxDistance" => {
+                Some(SettingValue::Number(self.follow_target_max_distance as f64))
             }
             _ => None,
         }
@@ -166,6 +172,13 @@ impl NavigationSettings {
             {
                 self.follow_offset_direction = value as f32
             }
+            ("followTargetMaxDistance", SettingValue::Number(value))
+                if value.is_finite()
+                    && (0.0..=u32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
+                self.follow_target_max_distance = value as u32
+            }
             (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
             _ => return Err(SettingError::Unknown),
         }
@@ -199,6 +212,7 @@ const SETTING_NAMES: &[&str] = &[
     "followRadius",
     "followOffsetDistance",
     "followOffsetDirection",
+    "followTargetMaxDistance",
 ];
 
 fn canonical_name(name: &str) -> Option<&'static str> {
@@ -231,6 +245,10 @@ mod tests {
         );
         assert_eq!(
             settings.get("followOffsetDistance"),
+            Some(SettingValue::Number(0.0))
+        );
+        assert_eq!(
+            settings.get("followTargetMaxDistance"),
             Some(SettingValue::Number(0.0))
         );
         assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
@@ -290,6 +308,13 @@ mod tests {
         assert_eq!(
             settings.get("followOffsetDirection"),
             Some(SettingValue::Number(90.0))
+        );
+        settings
+            .set("followTargetMaxDistance", SettingValue::Number(24.0))
+            .unwrap();
+        assert_eq!(
+            settings.get("followTargetMaxDistance"),
+            Some(SettingValue::Number(24.0))
         );
         settings
             .set("ALLOWBREAK", SettingValue::Bool(true))

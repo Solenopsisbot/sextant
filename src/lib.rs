@@ -1450,7 +1450,14 @@ fn resolve_find_task(
             .as_ref()
             .and_then(|task| follow_target_position(host, task));
         if let Some(target) = follow_target {
-            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+            if !within_follow_max_distance(
+                current,
+                target,
+                navigation_settings().follow_target_max_distance,
+            ) {
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                stop_navigation_for_scope(scope);
+            } else if within_follow_radius(current, target, navigation_settings().follow_radius) {
                 *active_goal().lock().expect("Sextant goal state poisoned") = None;
                 stop_navigation_for_scope(scope);
             } else {
@@ -1490,11 +1497,12 @@ fn resolve_find_task(
         y: current[1].floor() as i32,
         z: current[2].floor() as i32,
     };
-    let mut task = active_task().lock().expect("Sextant task state poisoned");
-    let Some(task) = task.as_mut() else {
+    let mut task_state = active_task().lock().expect("Sextant task state poisoned");
+    let Some(task) = task_state.as_mut() else {
         return;
     };
     let mut hold_follow = false;
+    let mut stop_follow = false;
     let goal = match task {
         ActiveTask::Find {
             block,
@@ -1646,7 +1654,13 @@ fn resolve_find_task(
                 return;
             };
             let target = follow_offset_position(target);
-            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+            if !within_follow_max_distance(
+                current,
+                target,
+                navigation_settings().follow_target_max_distance,
+            ) {
+                stop_follow = true;
+            } else if within_follow_radius(current, target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
             Position {
@@ -1668,6 +1682,13 @@ fn resolve_find_task(
                     let distance = (position[0] - current[0]).powi(2)
                         + (position[1] - current[1]).powi(2)
                         + (position[2] - current[2]).powi(2);
+                    if !within_follow_max_distance(
+                        current,
+                        position,
+                        navigation_settings().follow_target_max_distance,
+                    ) {
+                        return ControlFlow::Continue(());
+                    }
                     let uuid = candidate.uuid();
                     if allowed
                         .as_ref()
@@ -1685,21 +1706,29 @@ fn resolve_find_task(
                 });
                 *target = nearest.map(|(_, uuid)| uuid);
             }
-            let Some(target) = target
+            let Some(target_position) = target
                 .and_then(|target| host.player(target))
                 .and_then(|target| target.entity().position(host))
             else {
                 *target = None;
                 return;
             };
-            let target = follow_offset_position(target);
-            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+            let offset_target = follow_offset_position(target_position);
+            if !within_follow_max_distance(
+                current,
+                offset_target,
+                navigation_settings().follow_target_max_distance,
+            ) {
+                *target = None;
+                return;
+            }
+            if within_follow_radius(current, offset_target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
             Position {
-                x: target[0].floor() as i32,
-                y: target[1].floor() as i32,
-                z: target[2].floor() as i32,
+                x: offset_target[0].floor() as i32,
+                y: offset_target[1].floor() as i32,
+                z: offset_target[2].floor() as i32,
             }
         }
         ActiveTask::FollowEntities { selectors, target } => {
@@ -1712,6 +1741,13 @@ fn resolve_find_task(
                     let distance = (position[0] - current[0]).powi(2)
                         + (position[1] - current[1]).powi(2)
                         + (position[2] - current[2]).powi(2);
+                    if !within_follow_max_distance(
+                        current,
+                        position,
+                        navigation_settings().follow_target_max_distance,
+                    ) {
+                        return ControlFlow::Continue(());
+                    }
                     if distance <= 1.0 {
                         return ControlFlow::Continue(());
                     }
@@ -1742,18 +1778,26 @@ fn resolve_find_task(
                 });
                 *target = nearest.map(|(_, _, entity)| entity);
             }
-            let Some(target) = target.and_then(|target| target.position(host)) else {
+            let Some(target_position) = target.and_then(|target| target.position(host)) else {
                 *target = None;
                 return;
             };
-            let target = follow_offset_position(target);
-            if within_follow_radius(current, target, navigation_settings().follow_radius) {
+            let offset_target = follow_offset_position(target_position);
+            if !within_follow_max_distance(
+                current,
+                offset_target,
+                navigation_settings().follow_target_max_distance,
+            ) {
+                *target = None;
+                return;
+            }
+            if within_follow_radius(current, offset_target, navigation_settings().follow_radius) {
                 hold_follow = true;
             }
             Position {
-                x: target[0].floor() as i32,
-                y: target[1].floor() as i32,
-                z: target[2].floor() as i32,
+                x: offset_target[0].floor() as i32,
+                y: offset_target[1].floor() as i32,
+                z: offset_target[2].floor() as i32,
             }
         }
         ActiveTask::Tunnel {
@@ -1839,6 +1883,15 @@ fn resolve_find_task(
             target
         }
     };
+    if stop_follow {
+        drop(task_state);
+        *active_task().lock().expect("Sextant task state poisoned") = None;
+        *active_pathing()
+            .lock()
+            .expect("Sextant pathing state poisoned") = false;
+        stop_navigation_for_scope(scope);
+        return;
+    }
     if hold_follow {
         return;
     }
@@ -2179,6 +2232,14 @@ fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> boo
     let dx = current[0] - target[0];
     let dz = current[2] - target[2];
     dx.is_finite() && dz.is_finite() && dx.mul_add(dx, dz * dz) <= f64::from(radius).powi(2)
+}
+
+fn within_follow_max_distance(current: [f64; 3], target: [f64; 3], max_distance: u32) -> bool {
+    max_distance == 0
+        || (current[0] - target[0]).powi(2)
+            + (current[1] - target[1]).powi(2)
+            + (current[2] - target[2]).powi(2)
+            <= f64::from(max_distance).powi(2)
 }
 
 fn client_step(
@@ -5042,6 +5103,15 @@ mod tests {
         assert!((offset[0] - 14.0).abs() < 1e-9);
         assert_eq!(offset[1], 90.0);
         assert!((offset[2] + 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn follow_target_max_distance_zero_disables_the_limit() {
+        let current = [0.0, 64.0, 0.0];
+        let target = [100.0, 64.0, 0.0];
+        assert!(within_follow_max_distance(current, target, 0));
+        assert!(within_follow_max_distance(current, target, 100));
+        assert!(!within_follow_max_distance(current, target, 99));
     }
 
     #[test]
