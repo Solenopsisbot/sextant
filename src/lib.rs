@@ -4361,7 +4361,7 @@ fn farm_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
 }
 
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
-    settings.allow_sprint && delta != [0.0; 3]
+    settings.allow_sprint && (settings.sprint_ascends || delta[1] <= 0.0) && delta != [0.0; 3]
 }
 
 fn enqueue_server_request(player: u128, kind: RequestKind) {
@@ -5119,9 +5119,13 @@ mod tests {
         let settings = NavigationSettings::default();
         assert!(should_sprint(&settings, [0.1, 0.0, 0.0]));
         assert!(!should_sprint(&settings, [0.0; 3]));
-        let mut disabled = settings;
+        let mut disabled = settings.clone();
         disabled.allow_sprint = false;
         assert!(!should_sprint(&disabled, [0.1, 0.0, 0.0]));
+        let mut no_ascend_sprint = settings;
+        no_ascend_sprint.sprint_ascends = false;
+        assert!(!should_sprint(&no_ascend_sprint, [0.1, 0.2, 0.0]));
+        assert!(should_sprint(&no_ascend_sprint, [0.1, 0.0, 0.0]));
     }
 
     #[test]

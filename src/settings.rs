@@ -15,6 +15,8 @@ pub struct NavigationSettings {
     pub allow_place: bool,
     #[serde(rename = "allowSprint")]
     pub allow_sprint: bool,
+    #[serde(rename = "sprintAscends")]
+    pub sprint_ascends: bool,
     #[serde(rename = "allowJump")]
     pub allow_jump: bool,
     #[serde(rename = "assumeStep")]
@@ -55,6 +57,7 @@ impl Default for NavigationSettings {
             allow_break: true,
             allow_place: true,
             allow_sprint: true,
+            sprint_ascends: true,
             allow_jump: true,
             assume_step: false,
             allow_parkour: false,
@@ -107,6 +110,7 @@ impl NavigationSettings {
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
+            "sprintAscends" => Some(SettingValue::Bool(self.sprint_ascends)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
             "assumeStep" => Some(SettingValue::Bool(self.assume_step)),
             "allowParkour" => Some(SettingValue::Bool(self.allow_parkour)),
@@ -138,6 +142,7 @@ impl NavigationSettings {
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
+            ("sprintAscends", SettingValue::Bool(value)) => self.sprint_ascends = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
             ("assumeStep", SettingValue::Bool(value)) => self.assume_step = value,
             ("allowParkour", SettingValue::Bool(value)) => self.allow_parkour = value,
@@ -210,6 +215,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowBreak",
     "allowPlace",
     "allowSprint",
+    "sprintAscends",
     "allowJump",
     "assumeStep",
     "allowParkour",
@@ -247,6 +253,10 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(
+            settings.get("sprintAscends"),
+            Some(SettingValue::Bool(true))
+        );
         assert_eq!(settings.get("assumeStep"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("allowParkour"),
