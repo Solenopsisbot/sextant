@@ -17,6 +17,10 @@ pub struct NavigationSettings {
     pub allow_sprint: bool,
     #[serde(rename = "sprintAscends")]
     pub sprint_ascends: bool,
+    #[serde(rename = "sprintJumping")]
+    pub sprint_jumping: bool,
+    #[serde(rename = "sprintJumpingDiagonals")]
+    pub sprint_jumping_diagonals: bool,
     #[serde(rename = "allowJump")]
     pub allow_jump: bool,
     #[serde(rename = "assumeStep")]
@@ -58,6 +62,8 @@ impl Default for NavigationSettings {
             allow_place: true,
             allow_sprint: true,
             sprint_ascends: true,
+            sprint_jumping: false,
+            sprint_jumping_diagonals: true,
             allow_jump: true,
             assume_step: false,
             allow_parkour: false,
@@ -111,6 +117,8 @@ impl NavigationSettings {
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "sprintAscends" => Some(SettingValue::Bool(self.sprint_ascends)),
+            "sprintJumping" => Some(SettingValue::Bool(self.sprint_jumping)),
+            "sprintJumpingDiagonals" => Some(SettingValue::Bool(self.sprint_jumping_diagonals)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
             "assumeStep" => Some(SettingValue::Bool(self.assume_step)),
             "allowParkour" => Some(SettingValue::Bool(self.allow_parkour)),
@@ -143,6 +151,10 @@ impl NavigationSettings {
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("sprintAscends", SettingValue::Bool(value)) => self.sprint_ascends = value,
+            ("sprintJumping", SettingValue::Bool(value)) => self.sprint_jumping = value,
+            ("sprintJumpingDiagonals", SettingValue::Bool(value)) => {
+                self.sprint_jumping_diagonals = value
+            }
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
             ("assumeStep", SettingValue::Bool(value)) => self.assume_step = value,
             ("allowParkour", SettingValue::Bool(value)) => self.allow_parkour = value,
@@ -216,6 +228,8 @@ const SETTING_NAMES: &[&str] = &[
     "allowPlace",
     "allowSprint",
     "sprintAscends",
+    "sprintJumping",
+    "sprintJumpingDiagonals",
     "allowJump",
     "assumeStep",
     "allowParkour",
@@ -255,6 +269,14 @@ mod tests {
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("sprintAscends"),
+            Some(SettingValue::Bool(true))
+        );
+        assert_eq!(
+            settings.get("sprintJumping"),
+            Some(SettingValue::Bool(false))
+        );
+        assert_eq!(
+            settings.get("sprintJumpingDiagonals"),
             Some(SettingValue::Bool(true))
         );
         assert_eq!(settings.get("assumeStep"), Some(SettingValue::Bool(false)));

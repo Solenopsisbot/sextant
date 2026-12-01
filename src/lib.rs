@@ -2308,11 +2308,17 @@ fn planned_step(
 }
 
 fn jump_required(current: Position, next: Position, settings: &NavigationSettings) -> bool {
-    settings.allow_jump
-        && (!settings.assume_step && next.y > current.y
-            || (settings.allow_parkour
-                && next.y == current.y
-                && current.x.abs_diff(next.x) + current.z.abs_diff(next.z) == 2))
+    if !settings.allow_jump {
+        return false;
+    }
+    let horizontal_distance = current.x.abs_diff(next.x) + current.z.abs_diff(next.z);
+    let diagonal = current.x != next.x && current.z != next.z;
+    (!settings.assume_step && next.y > current.y)
+        || (settings.allow_parkour && next.y == current.y && horizontal_distance == 2)
+        || (settings.sprint_jumping
+            && next.y == current.y
+            && (horizontal_distance == 1 || (diagonal && horizontal_distance == 2))
+            && (!diagonal || settings.sprint_jumping_diagonals))
 }
 
 fn set_server_jumping(server: &mut dyn ServerHost, entity: mod_api::EntityRef, jumping: bool) {
@@ -5140,6 +5146,20 @@ mod tests {
         assert!(!jump_required(current, ascend, &stepped));
         stepped.allow_parkour = true;
         assert!(jump_required(current, parkour, &stepped));
+    }
+
+    #[test]
+    fn sprint_jumping_adds_flat_jump_input_with_diagonal_control() {
+        let current = Position { x: 0, y: 0, z: 0 };
+        let straight = Position { x: 1, y: 0, z: 0 };
+        let diagonal = Position { x: 1, y: 0, z: 1 };
+        let mut settings = NavigationSettings::default();
+        assert!(!jump_required(current, straight, &settings));
+        settings.sprint_jumping = true;
+        assert!(jump_required(current, straight, &settings));
+        assert!(jump_required(current, diagonal, &settings));
+        settings.sprint_jumping_diagonals = false;
+        assert!(!jump_required(current, diagonal, &settings));
     }
 
     #[test]
