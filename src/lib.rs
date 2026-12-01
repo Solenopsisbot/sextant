@@ -2309,7 +2309,7 @@ fn planned_step(
 
 fn jump_required(current: Position, next: Position, settings: &NavigationSettings) -> bool {
     settings.allow_jump
-        && (next.y > current.y
+        && (!settings.assume_step && next.y > current.y
             || (settings.allow_parkour
                 && next.y == current.y
                 && current.x.abs_diff(next.x) + current.z.abs_diff(next.z) == 2))
@@ -5122,6 +5122,20 @@ mod tests {
         let mut disabled = settings;
         disabled.allow_sprint = false;
         assert!(!should_sprint(&disabled, [0.1, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn assume_step_suppresses_jumps_for_single_block_ascents() {
+        let current = Position { x: 0, y: 0, z: 0 };
+        let ascend = Position { x: 1, y: 1, z: 0 };
+        let parkour = Position { x: 2, y: 0, z: 0 };
+        let settings = NavigationSettings::default();
+        assert!(jump_required(current, ascend, &settings));
+        let mut stepped = settings;
+        stepped.assume_step = true;
+        assert!(!jump_required(current, ascend, &stepped));
+        stepped.allow_parkour = true;
+        assert!(jump_required(current, parkour, &stepped));
     }
 
     #[test]

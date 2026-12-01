@@ -17,6 +17,8 @@ pub struct NavigationSettings {
     pub allow_sprint: bool,
     #[serde(rename = "allowJump")]
     pub allow_jump: bool,
+    #[serde(rename = "assumeStep")]
+    pub assume_step: bool,
     #[serde(rename = "allowParkour")]
     pub allow_parkour: bool,
     #[serde(rename = "allowParkourAscend")]
@@ -54,6 +56,7 @@ impl Default for NavigationSettings {
             allow_place: true,
             allow_sprint: true,
             allow_jump: true,
+            assume_step: false,
             allow_parkour: false,
             allow_parkour_ascend: true,
             allow_downward: true,
@@ -105,6 +108,7 @@ impl NavigationSettings {
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
+            "assumeStep" => Some(SettingValue::Bool(self.assume_step)),
             "allowParkour" => Some(SettingValue::Bool(self.allow_parkour)),
             "allowParkourAscend" => Some(SettingValue::Bool(self.allow_parkour_ascend)),
             "allowDownward" => Some(SettingValue::Bool(self.allow_downward)),
@@ -135,6 +139,7 @@ impl NavigationSettings {
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
+            ("assumeStep", SettingValue::Bool(value)) => self.assume_step = value,
             ("allowParkour", SettingValue::Bool(value)) => self.allow_parkour = value,
             ("allowParkourAscend", SettingValue::Bool(value)) => self.allow_parkour_ascend = value,
             ("allowDownward", SettingValue::Bool(value)) => self.allow_downward = value,
@@ -206,6 +211,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowPlace",
     "allowSprint",
     "allowJump",
+    "assumeStep",
     "allowParkour",
     "allowParkourAscend",
     "allowDownward",
@@ -241,6 +247,7 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(settings.get("assumeStep"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("allowParkour"),
             Some(SettingValue::Bool(false))
