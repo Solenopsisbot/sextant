@@ -42,7 +42,7 @@ non-air blocks within the requested radius. `goto <block>` is an alias for the s
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, `sel get` reports the normalized bounds, and
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
 `look <yaw> <pitch>` applies an explicit player rotation through the authoritative server path.
-`cleararea selection` clears loaded non-air blocks inside the completed selection. `axis <direction>` advances in a fixed directional segment, `explore`
+`cleararea selection` clears loaded non-air blocks inside the completed selection. Bare `axis` routes to the nearest cardinal or diagonal world axis at `axisHeight` (default `120`). `axis <direction>` advances in a fixed directional segment, and `explore`
 selects the nearest unloaded chunk in deterministic rings around its origin, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
@@ -57,7 +57,7 @@ case-insensitive name and refreshes its target each tick. The explicit `follow p
 `follow players` forms are also accepted, with the latter tracking the nearest other player. Following stops within
 the configured horizontal `followRadius` (default `3`), matching Baritone's nearby-follow behavior. The optional
 `followOffsetDistance` and degree-valued `followOffsetDirection` settings keep a follow target at a deterministic
-horizontal offset. `followTargetMaxDistance` filters targets beyond a configured range, with `0` disabling the limit.
+horizontal offset. `followTargetMaxDistance` filters targets beyond a configured range, with `0` disabling the limit. `axisHeight` controls the Y level used by bare `axis`.
 `follow entity <type ...>`
 can track the nearest entity matching any of several registry types.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed

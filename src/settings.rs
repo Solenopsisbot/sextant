@@ -51,6 +51,8 @@ pub struct NavigationSettings {
     pub follow_offset_direction: f32,
     #[serde(rename = "followTargetMaxDistance")]
     pub follow_target_max_distance: u32,
+    #[serde(rename = "axisHeight")]
+    pub axis_height: i32,
 }
 
 impl Default for NavigationSettings {
@@ -79,6 +81,7 @@ impl Default for NavigationSettings {
             follow_offset_distance: 0.0,
             follow_offset_direction: 0.0,
             follow_target_max_distance: 0,
+            axis_height: 120,
         }
     }
 }
@@ -138,6 +141,7 @@ impl NavigationSettings {
             "followTargetMaxDistance" => {
                 Some(SettingValue::Number(self.follow_target_max_distance as f64))
             }
+            "axisHeight" => Some(SettingValue::Number(self.axis_height as f64)),
             _ => None,
         }
     }
@@ -206,6 +210,13 @@ impl NavigationSettings {
             {
                 self.follow_target_max_distance = value as u32
             }
+            ("axisHeight", SettingValue::Number(value))
+                if value.is_finite()
+                    && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
+                self.axis_height = value as i32
+            }
             (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
             _ => return Err(SettingError::Unknown),
         }
@@ -245,6 +256,7 @@ const SETTING_NAMES: &[&str] = &[
     "followOffsetDistance",
     "followOffsetDirection",
     "followTargetMaxDistance",
+    "axisHeight",
 ];
 
 fn canonical_name(name: &str) -> Option<&'static str> {
@@ -299,6 +311,10 @@ mod tests {
         assert_eq!(
             settings.get("followTargetMaxDistance"),
             Some(SettingValue::Number(0.0))
+        );
+        assert_eq!(
+            settings.get("axisHeight"),
+            Some(SettingValue::Number(120.0))
         );
         assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
         assert_eq!(
@@ -364,6 +380,13 @@ mod tests {
         assert_eq!(
             settings.get("followTargetMaxDistance"),
             Some(SettingValue::Number(24.0))
+        );
+        settings
+            .set("axisHeight", SettingValue::Number(-32.0))
+            .unwrap();
+        assert_eq!(
+            settings.get("axisHeight"),
+            Some(SettingValue::Number(-32.0))
         );
         settings
             .set("ALLOWBREAK", SettingValue::Bool(true))

@@ -3324,6 +3324,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 scope,
             );
         }
+        "axis" if args.is_empty() => {
+            let Some(current) = remembered_position(scope) else {
+                return;
+            };
+            begin_goal_for_scope(
+                nearest_axis_goal(current, navigation_settings().axis_height),
+                scope,
+            );
+        }
         "axis" | "highway" if args.len() == 1 => {
             let Some(step) = axis_step(&args[0]) else {
                 return;
@@ -4291,6 +4300,28 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
     }
 }
 
+fn nearest_axis_goal(current: Position, axis_height: i32) -> Position {
+    let x = i64::from(current.x);
+    let z = i64::from(current.z);
+    let candidates = [
+        (0, z),
+        (x, 0),
+        ((x + z) / 2, (x + z) / 2),
+        ((x - z) / 2, -(x - z) / 2),
+    ];
+    let (x, z) = candidates
+        .into_iter()
+        .min_by_key(|(candidate_x, candidate_z)| {
+            (x - candidate_x).unsigned_abs() + (z - candidate_z).unsigned_abs()
+        })
+        .expect("axis candidate list is non-empty");
+    Position {
+        x: x as i32,
+        y: axis_height,
+        z: z as i32,
+    }
+}
+
 fn next_explore_target(
     host: &dyn mod_api::Host,
     level: LevelRef,
@@ -5245,6 +5276,51 @@ mod tests {
         assert_eq!(axis_step("+x"), Some([32, 0, 0]));
         assert_eq!(axis_step("DOWN"), Some([0, -32, 0]));
         assert_eq!(axis_step("diagonal"), None);
+    }
+
+    #[test]
+    fn bare_axis_selects_the_nearest_cardinal_or_diagonal_axis() {
+        assert_eq!(
+            nearest_axis_goal(
+                Position {
+                    x: 20,
+                    y: 64,
+                    z: 10
+                },
+                120
+            ),
+            Position {
+                x: 20,
+                y: 120,
+                z: 0
+            }
+        );
+        assert_eq!(
+            nearest_axis_goal(
+                Position {
+                    x: 9,
+                    y: 64,
+                    z: -10
+                },
+                90
+            ),
+            Position { x: 9, y: 90, z: -9 }
+        );
+        assert_eq!(
+            nearest_axis_goal(
+                Position {
+                    x: 12,
+                    y: 64,
+                    z: 12
+                },
+                120
+            ),
+            Position {
+                x: 12,
+                y: 120,
+                z: 12
+            }
+        );
     }
 
     #[test]
