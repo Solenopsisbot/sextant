@@ -143,6 +143,18 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
             request_id: "http-settings".to_owned(),
             settings: crate::navigation_settings(),
         }),
+        ("POST", "/settings") => {
+            match serde_json::from_slice::<crate::NavigationSettings>(&request.body) {
+                Ok(settings) => {
+                    crate::replace_navigation_settings(settings.clone());
+                    json_response(&ControlResponse::Settings {
+                        request_id: "http-settings".to_owned(),
+                        settings,
+                    })
+                }
+                Err(_) => (400, r#"{"error":"invalid_settings"}"#.to_owned()),
+            }
+        }
         ("GET", "/commands") => match serde_json::to_string(crate::commands::command_catalog()) {
             Ok(body) => (200, body),
             Err(_) => (500, r#"{"error":"serialization"}"#.to_owned()),
@@ -414,6 +426,21 @@ mod tests {
         let (status, body) = route_http(&request, &hub);
         assert_eq!(status, 200);
         assert!(body.contains("allowBreak"));
+    }
+
+    #[test]
+    fn rejects_malformed_direct_settings_updates() {
+        let hub = ControlHub::default();
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/settings".to_owned(),
+            headers: HashMap::new(),
+            body: b"not-json".to_vec(),
+        };
+        assert_eq!(
+            route_http(&request, &hub),
+            (400, r#"{"error":"invalid_settings"}"#.to_owned())
+        );
     }
 
     #[test]

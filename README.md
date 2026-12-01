@@ -110,8 +110,10 @@ SEXTANT_API_KEY=change-me
 Both transports are enabled by default. Set `SEXTANT_API_HTTP=false` or
 `SEXTANT_API_WEBSOCKET=false` to disable one independently.
 
-HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
+HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `POST /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
+`POST /settings` accepts the JSON object returned by `GET /settings`, applies it immediately, refreshes active planners,
+and persists it when `SEXTANT_SETTINGS_FILE` is configured.
 Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status` request to read an individual
 server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route

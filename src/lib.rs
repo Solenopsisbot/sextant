@@ -189,6 +189,16 @@ pub fn navigation_settings() -> NavigationSettings {
         .clone()
 }
 
+/// Replaces the live navigation settings and refreshes every client and server planner.
+pub fn replace_navigation_settings(settings: NavigationSettings) {
+    *NAVIGATION_SETTINGS
+        .get_or_init(|| Mutex::new(load_navigation_settings()))
+        .lock()
+        .expect("Sextant settings poisoned") = settings.clone();
+    persist_navigation_settings(&settings);
+    refresh_navigation_settings();
+}
+
 fn load_navigation_settings() -> NavigationSettings {
     let defaults = SextantConfig::from_env().navigation;
     let Some(path) = settings_path() else {
