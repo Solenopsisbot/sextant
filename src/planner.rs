@@ -70,6 +70,7 @@ pub enum PlanError {
 pub struct Planner {
     max_nodes: usize,
     allow_jump: bool,
+    assume_step: bool,
     allow_parkour: bool,
     allow_parkour_ascend: bool,
     allow_downward: bool,
@@ -83,6 +84,7 @@ impl Planner {
         Self {
             max_nodes,
             allow_jump: true,
+            assume_step: false,
             allow_parkour: false,
             allow_parkour_ascend: true,
             allow_downward: true,
@@ -96,6 +98,7 @@ impl Planner {
         Self {
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
+            assume_step: settings.assume_step,
             allow_parkour: settings.allow_parkour,
             allow_parkour_ascend: settings.allow_parkour_ascend,
             allow_downward: settings.allow_downward,
@@ -141,7 +144,11 @@ impl Planner {
                 if !grid.is_open(next) {
                     continue;
                 }
-                if next.y > position.y && !self.allow_jump {
+                let horizontal_distance = position.x.abs_diff(next.x) + position.z.abs_diff(next.z);
+                if next.y > position.y
+                    && !self.allow_jump
+                    && !(self.assume_step && horizontal_distance <= 1)
+                {
                     continue;
                 }
                 if next.y < position.y && !self.allow_downward {
@@ -357,6 +364,27 @@ mod tests {
         assert_eq!(
             Planner::from_settings(&settings).plan(&grid, start, fall),
             Err(PlanError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn assume_step_allows_one_block_ascents_without_jump() {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let goal = Position { x: 0, y: 1, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(goal, Tile::Open);
+        let mut settings = NavigationSettings::default();
+        settings.allow_jump = false;
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, goal),
+            Err(PlanError::Unreachable)
+        );
+        settings.assume_step = true;
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, goal)
+                .is_ok()
         );
     }
 
