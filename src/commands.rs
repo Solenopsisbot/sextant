@@ -309,6 +309,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant farm <crop:word>",
     "sextant farm <crop:word> <count:integer>",
     "sextant farm <count:integer>",
+    "sextant farm range <range:integer>",
+    "sextant farm range <range:integer> <crop:word>",
     "sextant tunnel",
     "sextant tunnel <height:integer> <width:integer> <length:integer>",
     "sextant surface",

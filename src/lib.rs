@@ -88,6 +88,7 @@ enum ActiveTask {
         target: Option<Position>,
         last_scan: Option<Instant>,
         remaining: Option<u32>,
+        range: i32,
     },
     Axis {
         step: [i32; 3],
@@ -1579,6 +1580,7 @@ fn resolve_find_task(
             target_crop,
             target,
             last_scan,
+            range,
             ..
         } => {
             if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
@@ -1586,8 +1588,7 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target =
-                    observation::find_mature_crop(host, level, current_block, FIND_RADIUS, crop);
+                *target = observation::find_mature_crop(host, level, current_block, *range, crop);
                 if crop == "*" {
                     if let Some(found) = *target {
                         if let Some(block) = level
@@ -3248,6 +3249,22 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 );
             }
         }
+        "farm" if args.len() >= 2 && args.first().is_some_and(|value| value == "range") => {
+            let Some((crop, range)) = farm_range_arguments(&args[1..]) else {
+                return;
+            };
+            begin_task_for_scope(
+                ActiveTask::Farm {
+                    crop,
+                    target_crop: None,
+                    target: None,
+                    last_scan: None,
+                    remaining: None,
+                    range,
+                },
+                scope,
+            );
+        }
         "farm" if args.len() <= 2 => {
             let Some((crop, remaining)) = farm_arguments(args) else {
                 return;
@@ -3259,6 +3276,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                     target: None,
                     last_scan: None,
                     remaining,
+                    range: FIND_RADIUS,
                 },
                 scope,
             );
@@ -4442,6 +4460,15 @@ fn farm_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
     }
 }
 
+fn farm_range_arguments(args: &[String]) -> Option<(String, i32)> {
+    let range = args.first()?.parse::<i32>().ok()?;
+    if !(1..=128).contains(&range) {
+        return None;
+    }
+    let crop = args.get(1).cloned().unwrap_or_else(|| "*".to_owned());
+    (args.len() <= 2).then_some((crop, range))
+}
+
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
     settings.allow_sprint && (settings.sprint_ascends || delta[1] <= 0.0) && delta != [0.0; 3]
 }
@@ -5279,6 +5306,20 @@ mod tests {
     }
 
     #[test]
+    fn farm_range_limits_mature_crop_scans() {
+        assert_eq!(
+            farm_range_arguments(&["32".to_owned()]),
+            Some(("*".to_owned(), 32))
+        );
+        assert_eq!(
+            farm_range_arguments(&["24".to_owned(), "wheat".to_owned()]),
+            Some(("wheat".to_owned(), 24))
+        );
+        assert_eq!(farm_range_arguments(&["0".to_owned()]), None);
+        assert_eq!(farm_range_arguments(&["129".to_owned()]), None);
+    }
+
+    #[test]
     fn bare_axis_selects_the_nearest_cardinal_or_diagonal_axis() {
         assert_eq!(
             nearest_axis_goal(
@@ -5567,6 +5608,7 @@ mod tests {
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: Some(2),
+            range: FIND_RADIUS,
         });
         finish_block_task();
         assert!(matches!(
