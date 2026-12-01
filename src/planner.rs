@@ -133,6 +133,7 @@ impl Planner {
 
             for next in neighbors(
                 position,
+                self.assume_step,
                 self.allow_diagonal_ascend,
                 self.allow_diagonal_descend,
                 self.allow_parkour && self.allow_jump,
@@ -196,11 +197,12 @@ impl PartialOrd for Node {
 
 fn neighbors(
     position: Position,
+    allow_step: bool,
     allow_diagonal_ascend: bool,
     allow_diagonal_descend: bool,
     allow_parkour: bool,
     allow_parkour_ascend: bool,
-) -> [Option<Position>; 22] {
+) -> [Option<Position>; 26] {
     let mut neighbors = [
         Some(Position {
             x: position.x + 1,
@@ -242,8 +244,22 @@ fn neighbors(
         None,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
     ];
     let mut index = 6;
+    if allow_step {
+        for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            neighbors[index] = Some(Position {
+                x: position.x + x,
+                y: position.y + 1,
+                z: position.z + z,
+            });
+            index += 1;
+        }
+    }
     if allow_diagonal_ascend {
         for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
             neighbors[index] = Some(Position {
@@ -370,7 +386,7 @@ mod tests {
     #[test]
     fn assume_step_allows_one_block_ascents_without_jump() {
         let start = Position { x: 0, y: 0, z: 0 };
-        let goal = Position { x: 0, y: 1, z: 0 };
+        let goal = Position { x: 1, y: 1, z: 0 };
         let mut grid = Grid::new();
         grid.set(start, Tile::Open);
         grid.set(goal, Tile::Open);
