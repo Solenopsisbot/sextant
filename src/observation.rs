@@ -7,8 +7,9 @@ use crate::settings::NavigationSettings;
 
 /// Samples the loaded client world into a conservative walking grid.
 ///
-/// A cell is walkable only when its block is known air and the block below it is known non-air. A missing block
-/// query stays blocked, so route planning never treats unloaded terrain as empty space.
+/// A cell is open when its block is known air and the block below it is known non-air. Air cells describe known
+/// traversable space without a floor so the planner can model a bounded fall. A missing block query stays blocked,
+/// so route planning never treats unloaded terrain as empty space.
 pub fn observe_walk_grid(
     host: &dyn Host,
     level: LevelRef,
@@ -22,10 +23,13 @@ pub fn observe_walk_grid(
         for y in center.y - vertical_radius..=center.y + vertical_radius {
             for z in center.z - horizontal_radius..=center.z + horizontal_radius {
                 let position = Position { x, y, z };
-                if is_traversable(host, level, position, settings)
-                    && is_known_solid(host, level, [x, y - 1, z])
-                {
-                    grid.set(position, Tile::Open);
+                if is_traversable(host, level, position, settings) {
+                    let tile = if is_known_solid(host, level, [x, y - 1, z]) {
+                        Tile::Open
+                    } else {
+                        Tile::Air
+                    };
+                    grid.set(position, tile);
                 }
             }
         }

@@ -22,6 +22,7 @@ impl Position {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     Open,
+    Air,
     Blocked,
 }
 
@@ -43,6 +44,34 @@ impl Grid {
 
     fn is_open(&self, position: Position) -> bool {
         self.tiles.get(&position).copied().unwrap_or(Tile::Blocked) == Tile::Open
+    }
+
+    fn is_air(&self, position: Position) -> bool {
+        self.tiles.get(&position).copied().unwrap_or(Tile::Blocked) == Tile::Air
+    }
+
+    fn fall_target(&self, position: Position, max_fall_height: u32) -> Option<Position> {
+        if max_fall_height < 2 {
+            return None;
+        }
+        let max_fall_height = max_fall_height.min(i32::MAX as u32) as i32;
+        for distance in 2..=max_fall_height {
+            let intermediate = Position {
+                y: position.y.saturating_sub(distance - 1),
+                ..position
+            };
+            if !self.is_air(intermediate) {
+                return None;
+            }
+            let landing = Position {
+                y: position.y.saturating_sub(distance),
+                ..position
+            };
+            if self.is_open(landing) {
+                return Some(landing);
+            }
+        }
+        None
     }
 }
 
@@ -131,6 +160,34 @@ impl Planner {
                 return Err(PlanError::SearchBudgetExceeded);
             }
 
+            let mut consider = |next: Position| {
+                if !grid.is_open(next) {
+                    return;
+                }
+                let horizontal_distance = position.x.abs_diff(next.x) + position.z.abs_diff(next.z);
+                if next.y > position.y
+                    && !self.allow_jump
+                    && !(self.assume_step && horizontal_distance <= 1)
+                {
+                    return;
+                }
+                if next.y < position.y && !self.allow_downward {
+                    return;
+                }
+                if position.y > next.y && position.y.abs_diff(next.y) > self.max_fall_height {
+                    return;
+                }
+                let next_cost = cost[&position] + 1;
+                if next_cost < cost.get(&next).copied().unwrap_or(u32::MAX) {
+                    cost.insert(next, next_cost);
+                    came_from.insert(next, position);
+                    frontier.push(Node {
+                        position: next,
+                        priority: next_cost + next.manhattan(goal),
+                    });
+                }
+            };
+
             for next in neighbors(
                 position,
                 self.assume_step,
@@ -142,30 +199,11 @@ impl Planner {
             .into_iter()
             .flatten()
             {
-                if !grid.is_open(next) {
-                    continue;
-                }
-                let horizontal_distance = position.x.abs_diff(next.x) + position.z.abs_diff(next.z);
-                if next.y > position.y
-                    && !self.allow_jump
-                    && !(self.assume_step && horizontal_distance <= 1)
-                {
-                    continue;
-                }
-                if next.y < position.y && !self.allow_downward {
-                    continue;
-                }
-                if position.y > next.y && position.y.abs_diff(next.y) > self.max_fall_height {
-                    continue;
-                }
-                let next_cost = cost[&position] + 1;
-                if next_cost < cost.get(&next).copied().unwrap_or(u32::MAX) {
-                    cost.insert(next, next_cost);
-                    came_from.insert(next, position);
-                    frontier.push(Node {
-                        position: next,
-                        priority: next_cost + next.manhattan(goal),
-                    });
+                consider(next);
+            }
+            if self.allow_downward {
+                if let Some(next) = grid.fall_target(position, self.max_fall_height) {
+                    consider(next);
                 }
             }
         }
@@ -360,9 +398,11 @@ mod tests {
     fn respects_jump_and_fall_settings() {
         let start = Position { x: 0, y: 1, z: 0 };
         let jump = Position { x: 1, y: 2, z: 0 };
-        let fall = Position { x: 2, y: -2, z: 0 };
+        let fall = Position { x: 0, y: -2, z: 0 };
         let mut grid = Grid::new();
         grid.set(start, Tile::Open);
+        grid.set(Position { x: 0, y: 0, z: 0 }, Tile::Air);
+        grid.set(Position { x: 0, y: -1, z: 0 }, Tile::Air);
         grid.set(jump, Tile::Open);
         grid.set(fall, Tile::Open);
         let mut settings = NavigationSettings::default();
@@ -375,6 +415,12 @@ mod tests {
         assert_eq!(
             Planner::from_settings(&settings).plan(&grid, start, fall),
             Err(PlanError::Unreachable)
+        );
+        settings.max_fall_height = 3;
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, fall)
+                .is_ok()
         );
         settings.allow_downward = false;
         assert_eq!(
