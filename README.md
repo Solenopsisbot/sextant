@@ -26,7 +26,7 @@ collision-aware goal stepping on both logical sides. Nearby goals use the observ
 position and also waits for `path`. `goal x z` and `goto x z` retain the current player height. `goto x y z` stores
 the goal and starts walking immediately. `invert` creates an escape target in the opposite direction from the current
 goal and starts walking toward it.
-Navigation honors the `allowSprint`, `allowJump`, `allowParkour`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
+Navigation honors the `allowSprint`, `allowJump`, `allowParkour`, `allowParkourAscend`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
 `allowLava`, `maxFallHeight`, `maxSearchNodes`, `followRadius`, `followOffsetDistance`, `followOffsetDirection`, and
 `followTargetMaxDistance`
 settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain

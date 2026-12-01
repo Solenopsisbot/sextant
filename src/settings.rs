@@ -19,6 +19,8 @@ pub struct NavigationSettings {
     pub allow_jump: bool,
     #[serde(rename = "allowParkour")]
     pub allow_parkour: bool,
+    #[serde(rename = "allowParkourAscend")]
+    pub allow_parkour_ascend: bool,
     #[serde(rename = "allowDownward")]
     pub allow_downward: bool,
     #[serde(rename = "allowDiagonalAscend")]
@@ -53,6 +55,7 @@ impl Default for NavigationSettings {
             allow_sprint: true,
             allow_jump: true,
             allow_parkour: false,
+            allow_parkour_ascend: true,
             allow_downward: true,
             allow_diagonal_ascend: false,
             allow_diagonal_descend: false,
@@ -103,6 +106,7 @@ impl NavigationSettings {
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
             "allowParkour" => Some(SettingValue::Bool(self.allow_parkour)),
+            "allowParkourAscend" => Some(SettingValue::Bool(self.allow_parkour_ascend)),
             "allowDownward" => Some(SettingValue::Bool(self.allow_downward)),
             "allowDiagonalAscend" => Some(SettingValue::Bool(self.allow_diagonal_ascend)),
             "allowDiagonalDescend" => Some(SettingValue::Bool(self.allow_diagonal_descend)),
@@ -132,6 +136,7 @@ impl NavigationSettings {
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
             ("allowParkour", SettingValue::Bool(value)) => self.allow_parkour = value,
+            ("allowParkourAscend", SettingValue::Bool(value)) => self.allow_parkour_ascend = value,
             ("allowDownward", SettingValue::Bool(value)) => self.allow_downward = value,
             ("allowDiagonalAscend", SettingValue::Bool(value)) => {
                 self.allow_diagonal_ascend = value
@@ -202,6 +207,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowSprint",
     "allowJump",
     "allowParkour",
+    "allowParkourAscend",
     "allowDownward",
     "allowDiagonalAscend",
     "allowDiagonalDescend",
@@ -238,6 +244,10 @@ mod tests {
         assert_eq!(
             settings.get("allowParkour"),
             Some(SettingValue::Bool(false))
+        );
+        assert_eq!(
+            settings.get("allowParkourAscend"),
+            Some(SettingValue::Bool(true))
         );
         assert_eq!(
             settings.get("followRadius"),
