@@ -21,9 +21,11 @@ pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
 pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,16 +37,21 @@ use mod_api::{
 };
 use serde::Deserialize;
 
+// The integrated server and client may run player hooks concurrently. Each tick
+// works on its thread's copy until it publishes the submitting player's state.
+thread_local! {
+    static ACTIVE_GOAL: Cell<Option<Position>> = const { Cell::new(None) };
+    static ACTIVE_PATHING: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE_PAUSED: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE_TASK: Rc<RefCell<Option<ActiveTask>>> = Rc::default();
+}
+
 static CONTROL_HUB: OnceLock<Arc<ControlHub>> = OnceLock::new();
 static CONTROL_SERVER: OnceLock<Option<server::ControlServer>> = OnceLock::new();
-static ACTIVE_GOAL: OnceLock<Mutex<Option<Position>>> = OnceLock::new();
-static ACTIVE_PATHING: OnceLock<Mutex<bool>> = OnceLock::new();
-static ACTIVE_PAUSED: OnceLock<Mutex<bool>> = OnceLock::new();
 static NAVIGATION_SETTINGS: OnceLock<Mutex<NavigationSettings>> = OnceLock::new();
 static CLIENT_NAVIGATION: OnceLock<Mutex<NavigationEngine>> = OnceLock::new();
 type ServerNavigations = HashMap<u128, NavigationEngine>;
 static SERVER_NAVIGATIONS: OnceLock<Mutex<ServerNavigations>> = OnceLock::new();
-static ACTIVE_TASK: OnceLock<Mutex<Option<ActiveTask>>> = OnceLock::new();
 static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
 static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
@@ -169,18 +176,6 @@ pub fn control_hub() -> Arc<ControlHub> {
         .clone()
 }
 
-fn active_goal() -> &'static Mutex<Option<Position>> {
-    ACTIVE_GOAL.get_or_init(|| Mutex::new(None))
-}
-
-fn active_pathing() -> &'static Mutex<bool> {
-    ACTIVE_PATHING.get_or_init(|| Mutex::new(false))
-}
-
-fn active_paused() -> &'static Mutex<bool> {
-    ACTIVE_PAUSED.get_or_init(|| Mutex::new(false))
-}
-
 /// Returns the live Baritone-compatible navigation settings used by future planner and action slices.
 pub fn navigation_settings() -> NavigationSettings {
     NAVIGATION_SETTINGS
@@ -267,8 +262,8 @@ fn server_navigation_state(player: u128) -> NavigationState {
     with_server_navigation(player, |navigation| navigation.state())
 }
 
-fn active_task() -> &'static Mutex<Option<ActiveTask>> {
-    ACTIVE_TASK.get_or_init(|| Mutex::new(None))
+fn active_task() -> Rc<RefCell<Option<ActiveTask>>> {
+    ACTIVE_TASK.with(Rc::clone)
 }
 
 fn server_player_states() -> &'static Mutex<HashMap<u128, ServerPlayerState>> {
@@ -782,56 +777,39 @@ fn load_client_player_state() {
     let state = client_player_state()
         .lock()
         .expect("Sextant client player state poisoned");
-    *active_goal().lock().expect("Sextant goal state poisoned") = state.goal;
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = state.pathing;
-    *active_task().lock().expect("Sextant task state poisoned") = state.task.clone();
-    *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned") = state.paused;
+    ACTIVE_GOAL.set(state.goal);
+    ACTIVE_PATHING.set(state.pathing);
+    active_task().replace(state.task.clone());
+    ACTIVE_PAUSED.set(state.paused);
 }
 
 fn save_client_player_state() {
     let mut state = client_player_state()
         .lock()
         .expect("Sextant client player state poisoned");
-    state.goal = *active_goal().lock().expect("Sextant goal state poisoned");
-    state.pathing = *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned");
-    state.task = active_task()
-        .lock()
-        .expect("Sextant task state poisoned")
-        .clone();
-    state.paused = *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned");
+    state.goal = ACTIVE_GOAL.get();
+    state.pathing = ACTIVE_PATHING.get();
+    state.task = active_task().borrow().clone();
+    state.paused = ACTIVE_PAUSED.get();
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
     if let Some(request) = take_pending_client_request() {
         match request.kind {
             RequestKind::Stop => {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
-                *active_pathing()
-                    .lock()
-                    .expect("Sextant pathing state poisoned") = false;
-                *active_task().lock().expect("Sextant task state poisoned") = None;
-                *active_paused()
-                    .lock()
-                    .expect("Sextant pause state poisoned") = false;
+                ACTIVE_GOAL.set(None);
+                ACTIVE_PATHING.set(false);
+                active_task().replace(None);
+                ACTIVE_PAUSED.set(false);
                 client_navigation()
                     .lock()
                     .expect("Sextant navigation state poisoned")
                     .stop();
             }
             RequestKind::Go { target } => {
-                *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
-                *active_pathing()
-                    .lock()
-                    .expect("Sextant pathing state poisoned") = true;
-                *active_task().lock().expect("Sextant task state poisoned") = None;
+                ACTIVE_GOAL.set(Some(target));
+                ACTIVE_PATHING.set(true);
+                active_task().replace(None);
                 client_navigation()
                     .lock()
                     .expect("Sextant navigation state poisoned")
@@ -967,18 +945,12 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     let Some(current) = event.player.entity().position(client) else {
         return;
     };
-    if *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned")
-    {
+    if ACTIVE_PAUSED.get() {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
     }
-    if !*active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned")
-    {
+    if !ACTIVE_PATHING.get() {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
@@ -986,7 +958,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     let level = event.player.level(client);
     let rotation = event.player.entity().rotation(client);
     resolve_find_task(client, level, current, rotation, false, None);
-    let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+    let Some(target) = ACTIVE_GOAL.get() else {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
@@ -1002,19 +974,19 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     if at_goal(current, target) {
         if let Some((position, wanted)) = active_client_break_target() {
             if !client_action_allowed(&navigation_settings(), false) {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 finish_block_task();
             } else if level.is_some_and(|level| {
                 client_target_is_gone(client, level, position, wanted.as_deref())
             }) {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 finish_block_task();
             } else {
                 let _ = client_block_action(client, event.player, position, false, None);
             }
         } else if let Some(placement) = active_build_target() {
             if !client_action_allowed(&navigation_settings(), true) {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 advance_build_task();
             } else {
                 let placed = level
@@ -1036,7 +1008,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     })
                     .unwrap_or(false);
                 if placed {
-                    *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                    ACTIVE_GOAL.set(None);
                     advance_build_task();
                 } else {
                     let _ = client_block_action(
@@ -1049,7 +1021,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 }
             }
         } else {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            ACTIVE_GOAL.set(None);
             finish_navigation_task();
         }
     }
@@ -1057,7 +1029,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
 }
 
 fn active_client_break_target() -> Option<(Position, Option<String>)> {
-    match &*active_task().lock().expect("Sextant task state poisoned") {
+    match &*active_task().borrow() {
         Some(ActiveTask::Mine {
             block,
             target: Some(target),
@@ -1225,21 +1197,15 @@ fn load_server_player_state(player_id: u128) {
         .expect("Sextant server player states poisoned")
         .remove(&player_id)
         .unwrap_or_default();
-    *active_goal().lock().expect("Sextant goal state poisoned") = state.goal;
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = state.pathing;
-    *active_task().lock().expect("Sextant task state poisoned") = state.task;
-    *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned") = state.paused;
+    ACTIVE_GOAL.set(state.goal);
+    ACTIVE_PATHING.set(state.pathing);
+    active_task().replace(state.task);
+    ACTIVE_PAUSED.set(state.paused);
 }
 
 fn sync_server_navigation(player_id: u128) {
-    let pathing = *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned");
-    let goal = (*active_goal().lock().expect("Sextant goal state poisoned")).map(Goal::Position);
+    let pathing = ACTIVE_PATHING.get();
+    let goal = (ACTIVE_GOAL.get()).map(Goal::Position);
     with_server_navigation(player_id, |navigation| {
         if !pathing {
             navigation.stop();
@@ -1255,17 +1221,10 @@ fn sync_server_navigation(player_id: u128) {
 
 fn save_server_player_state(player_id: u128) {
     let state = ServerPlayerState {
-        goal: *active_goal().lock().expect("Sextant goal state poisoned"),
-        pathing: *active_pathing()
-            .lock()
-            .expect("Sextant pathing state poisoned"),
-        task: active_task()
-            .lock()
-            .expect("Sextant task state poisoned")
-            .clone(),
-        paused: *active_paused()
-            .lock()
-            .expect("Sextant pause state poisoned"),
+        goal: ACTIVE_GOAL.get(),
+        pathing: ACTIVE_PATHING.get(),
+        task: active_task().borrow().clone(),
+        paused: ACTIVE_PAUSED.get(),
     };
     let mut states = server_player_states()
         .lock()
@@ -1286,22 +1245,16 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
             RequestKind::Stop => {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
-                *active_pathing()
-                    .lock()
-                    .expect("Sextant pathing state poisoned") = false;
-                *active_task().lock().expect("Sextant task state poisoned") = None;
-                *active_paused()
-                    .lock()
-                    .expect("Sextant pause state poisoned") = false;
+                ACTIVE_GOAL.set(None);
+                ACTIVE_PATHING.set(false);
+                active_task().replace(None);
+                ACTIVE_PAUSED.set(false);
                 stop_server_navigation(player_id);
             }
             RequestKind::Go { target } => {
-                *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
-                *active_pathing()
-                    .lock()
-                    .expect("Sextant pathing state poisoned") = true;
-                *active_task().lock().expect("Sextant task state poisoned") = None;
+                ACTIVE_GOAL.set(Some(target));
+                ACTIVE_PATHING.set(true);
+                active_task().replace(None);
                 with_server_navigation(player_id, |navigation| {
                     navigation.set_goal(Goal::Position(target));
                 });
@@ -1457,19 +1410,13 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     let Some(current) = entity.position(server) else {
         return;
     };
-    if *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned")
-    {
+    if ACTIVE_PAUSED.get() {
         let _ = entity.set_sprinting(server, false);
         set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
-    if !*active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned")
-    {
+    if !ACTIVE_PATHING.get() {
         let _ = entity.set_sprinting(server, false);
         set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
@@ -1478,7 +1425,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     let level = event.player.level(server);
     let rotation = event.player.entity().rotation(server);
     resolve_find_task(server, level, current, rotation, true, Some(player_id));
-    let Some(target) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+    let Some(target) = ACTIVE_GOAL.get() else {
         set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
@@ -1516,7 +1463,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
                 replant_crop(server, level, event.player, *position, crop);
             }
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
+            ACTIVE_GOAL.set(None);
             if mine.is_some() {
                 finish_block_task();
             } else if build.is_some() {
@@ -1540,14 +1487,9 @@ fn resolve_find_task(
     server_side: bool,
     scope: Option<u128>,
 ) {
-    if active_goal()
-        .lock()
-        .expect("Sextant goal state poisoned")
-        .is_some()
-    {
+    if ACTIVE_GOAL.get().is_some() {
         let follow_target = active_task()
-            .lock()
-            .expect("Sextant task state poisoned")
+            .borrow()
             .as_ref()
             .and_then(|task| follow_target_position(host, task));
         if let Some(target) = follow_target {
@@ -1556,10 +1498,10 @@ fn resolve_find_task(
                 target,
                 navigation_settings().follow_target_max_distance,
             ) {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 stop_navigation_for_scope(scope);
             } else if within_follow_radius(current, target, navigation_settings().follow_radius) {
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 stop_navigation_for_scope(scope);
             } else {
                 let target = Position {
@@ -1567,12 +1509,9 @@ fn resolve_find_task(
                     y: target[1].floor() as i32,
                     z: target[2].floor() as i32,
                 };
-                let goal_changed = active_goal()
-                    .lock()
-                    .expect("Sextant goal state poisoned")
-                    .is_none_or(|goal| goal != target);
+                let goal_changed = ACTIVE_GOAL.get().is_none_or(|goal| goal != target);
                 if goal_changed {
-                    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
+                    ACTIVE_GOAL.set(Some(target));
                     if server_side {
                         if let Some(player) = scope {
                             with_server_navigation(player, |navigation| {
@@ -1598,7 +1537,8 @@ fn resolve_find_task(
         y: current[1].floor() as i32,
         z: current[2].floor() as i32,
     };
-    let mut task_state = active_task().lock().expect("Sextant task state poisoned");
+    let task_slot = active_task();
+    let mut task_state = task_slot.borrow_mut();
     let Some(task) = task_state.as_mut() else {
         return;
     };
@@ -1988,17 +1928,15 @@ fn resolve_find_task(
     };
     if stop_follow {
         drop(task_state);
-        *active_task().lock().expect("Sextant task state poisoned") = None;
-        *active_pathing()
-            .lock()
-            .expect("Sextant pathing state poisoned") = false;
+        active_task().replace(None);
+        ACTIVE_PATHING.set(false);
         stop_navigation_for_scope(scope);
         return;
     }
     if hold_follow {
         return;
     }
-    *active_goal().lock().expect("Sextant goal state poisoned") = Some(goal);
+    ACTIVE_GOAL.set(Some(goal));
     if server_side {
         if let Some(player) = scope {
             with_server_navigation(player, |navigation| {
@@ -2014,7 +1952,8 @@ fn resolve_find_task(
 }
 
 fn finish_block_task() {
-    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    let task_slot = active_task();
+    let mut task = task_slot.borrow_mut();
     match task.as_mut() {
         Some(ActiveTask::Mine {
             target,
@@ -2086,7 +2025,8 @@ fn finish_block_task() {
 }
 
 fn finish_navigation_task() {
-    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    let task_slot = active_task();
+    let mut task = task_slot.borrow_mut();
     match task.as_mut() {
         Some(
             ActiveTask::Find { .. }
@@ -2108,7 +2048,7 @@ fn finish_navigation_task() {
 }
 
 fn active_mine_target() -> Option<Position> {
-    match *active_task().lock().expect("Sextant task state poisoned") {
+    match *active_task().borrow() {
         Some(ActiveTask::Mine {
             target: Some(target),
             ..
@@ -2134,7 +2074,7 @@ fn active_mine_target() -> Option<Position> {
 }
 
 fn active_farm_target() -> Option<(Position, String)> {
-    match &*active_task().lock().expect("Sextant task state poisoned") {
+    match &*active_task().borrow() {
         Some(ActiveTask::Farm {
             crop,
             target_crop,
@@ -2197,7 +2137,7 @@ fn find_seed_slot(
 }
 
 fn active_build_target() -> Option<BuildPlacement> {
-    match &*active_task().lock().expect("Sextant task state poisoned") {
+    match &*active_task().borrow() {
         Some(ActiveTask::Build { placements, index }) => placements.get(*index).cloned(),
         _ => None,
     }
@@ -2235,8 +2175,8 @@ fn place_build_block(
         None
     } else {
         let Some(material) = find_seed_slot(server, player, block_name) else {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            *active_task().lock().expect("Sextant task state poisoned") = None;
+            ACTIVE_GOAL.set(None);
+            active_task().replace(None);
             return true;
         };
         Some(material)
@@ -2283,7 +2223,8 @@ fn place_build_block(
 }
 
 fn advance_build_task() {
-    let mut task = active_task().lock().expect("Sextant task state poisoned");
+    let task_slot = active_task();
+    let mut task = task_slot.borrow_mut();
     let Some(ActiveTask::Build { placements, index }) = task.as_mut() else {
         return;
     };
@@ -2406,7 +2347,8 @@ fn planned_step(
             navigation::direct_step(current, next),
             jump_required(current_block, next, &navigation_settings()),
         ),
-        NavigationStep::Arrived | NavigationStep::Hold => ([0.0; 3], false),
+        NavigationStep::Arrived => (navigation::direct_step(current, target), false),
+        NavigationStep::Hold => ([0.0; 3], false),
     }
 }
 
@@ -2440,31 +2382,17 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
         Some(player) => navigation_remaining_state(server_navigation_state(player)),
         None => navigation_remaining(client_navigation()),
     };
-    if active_goal()
-        .lock()
-        .expect("Sextant goal state poisoned")
-        .is_none()
-        && active_task()
-            .lock()
-            .expect("Sextant task state poisoned")
-            .is_none()
-    {
-        *active_pathing()
-            .lock()
-            .expect("Sextant pathing state poisoned") = false;
+    if ACTIVE_GOAL.get().is_none() && active_task().borrow().is_none() {
+        ACTIVE_PATHING.set(false);
     }
     let state = AgentState {
         position,
         active: moved != [0.0; 3],
-        goal: *active_goal().lock().expect("Sextant goal state poisoned"),
-        pathing: *active_pathing()
-            .lock()
-            .expect("Sextant pathing state poisoned"),
+        goal: ACTIVE_GOAL.get(),
+        pathing: ACTIVE_PATHING.get(),
         remaining,
         task: active_task_name(),
-        paused: *active_paused()
-            .lock()
-            .expect("Sextant pause state poisoned"),
+        paused: ACTIVE_PAUSED.get(),
     };
     match player {
         Some(player) => control_hub().update_state_for_player(player, state),
@@ -2516,9 +2444,7 @@ fn process_text(player: Option<u128>) -> Text {
 }
 
 fn paused_text() -> Text {
-    let paused = *active_paused()
-        .lock()
-        .expect("Sextant pause state poisoned");
+    let paused = ACTIVE_PAUSED.get();
     Text::translate(
         "sextant.paused",
         vec![Text::literal(if paused { "true" } else { "false" })],
@@ -2526,7 +2452,8 @@ fn paused_text() -> Text {
 }
 
 fn active_task_name() -> Option<String> {
-    let task = active_task().lock().expect("Sextant task state poisoned");
+    let task_slot = active_task();
+    let task = task_slot.borrow();
     Some(
         match task.as_ref()? {
             ActiveTask::Find { .. } => "find",
@@ -3071,13 +2998,10 @@ fn status_text(position: Option<[f64; 3]>) -> Text {
             )
         },
     );
-    let goal = active_goal()
-        .lock()
-        .expect("Sextant goal state poisoned")
-        .map_or_else(
-            || "none".to_owned(),
-            |goal| format!("{} {} {}", goal.x, goal.y, goal.z),
-        );
+    let goal = ACTIVE_GOAL.get().map_or_else(
+        || "none".to_owned(),
+        |goal| format!("{} {} {}", goal.x, goal.y, goal.z),
+    );
     let task = active_task_name().unwrap_or_else(|| "none".to_owned());
     Text::translate(
         "sextant.status",
@@ -3191,22 +3115,16 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
     match name {
         "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            *active_pathing()
-                .lock()
-                .expect("Sextant pathing state poisoned") = false;
-            *active_task().lock().expect("Sextant task state poisoned") = None;
-            *active_paused()
-                .lock()
-                .expect("Sextant pause state poisoned") = false;
+            ACTIVE_GOAL.set(None);
+            ACTIVE_PATHING.set(false);
+            active_task().replace(None);
+            ACTIVE_PAUSED.set(false);
             stop_navigation_for_scope(scope);
         }
         "goal" if args.len() == 1 && matches!(args[0].as_str(), "clear" | "reset") => {
-            *active_goal().lock().expect("Sextant goal state poisoned") = None;
-            *active_pathing()
-                .lock()
-                .expect("Sextant pathing state poisoned") = false;
-            *active_task().lock().expect("Sextant task state poisoned") = None;
+            ACTIVE_GOAL.set(None);
+            ACTIVE_PATHING.set(false);
+            active_task().replace(None);
             stop_navigation_for_scope(scope);
         }
         "find" if args.len() == 1 => {
@@ -3310,19 +3228,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             );
         }
         "blacklist" if args.is_empty() => {
-            let block = active_task()
-                .lock()
-                .expect("Sextant task state poisoned")
-                .as_ref()
-                .and_then(|task| match task {
-                    ActiveTask::Find { block, .. } | ActiveTask::Mine { block, .. } => {
-                        Some(block.clone())
-                    }
-                    _ => None,
-                });
+            let block = active_task().borrow().as_ref().and_then(|task| match task {
+                ActiveTask::Find { block, .. } | ActiveTask::Mine { block, .. } => {
+                    Some(block.clone())
+                }
+                _ => None,
+            });
             if let Some(block) = block {
                 apply_blacklist_command(&[block], scope);
-                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                ACTIVE_GOAL.set(None);
                 stop_navigation_for_scope(scope);
             }
         }
@@ -3562,14 +3476,10 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             apply_waypoint_command_args(&args[0], &args[1..], scope)
         }
         "pause" | "p" | "paws" if args.is_empty() => {
-            *active_paused()
-                .lock()
-                .expect("Sextant pause state poisoned") = true;
+            ACTIVE_PAUSED.set(true);
         }
         "resume" | "r" | "unpause" | "unpaws" if args.is_empty() => {
-            *active_paused()
-                .lock()
-                .expect("Sextant pause state poisoned") = false;
+            ACTIVE_PAUSED.set(false);
         }
         "set" if args.len() == 1 && args[0] == "reset" => reset_all_settings(),
         "default" if args.is_empty() => reset_all_settings(),
@@ -4301,11 +4211,9 @@ fn refresh_navigation_settings() {
 }
 
 fn begin_task_for_scope(task: ActiveTask, scope: Option<u128>) {
-    *active_goal().lock().expect("Sextant goal state poisoned") = None;
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = true;
-    *active_task().lock().expect("Sextant task state poisoned") = Some(task);
+    ACTIVE_GOAL.set(None);
+    ACTIVE_PATHING.set(true);
+    active_task().replace(Some(task));
     stop_navigation_for_scope(scope);
 }
 
@@ -4314,11 +4222,9 @@ fn begin_goal(target: Position) {
 }
 
 fn begin_goal_for_scope(target: Position, scope: Option<u128>) {
-    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = true;
-    *active_task().lock().expect("Sextant task state poisoned") = None;
+    ACTIVE_GOAL.set(Some(target));
+    ACTIVE_PATHING.set(true);
+    active_task().replace(None);
     match scope {
         Some(player) => with_server_navigation(player, |navigation| {
             navigation.set_goal(Goal::Position(target));
@@ -4335,19 +4241,15 @@ fn set_goal_only(target: Position) {
 }
 
 fn set_goal_only_for_scope(target: Position, scope: Option<u128>) {
-    *active_goal().lock().expect("Sextant goal state poisoned") = Some(target);
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = false;
-    *active_task().lock().expect("Sextant task state poisoned") = None;
+    ACTIVE_GOAL.set(Some(target));
+    ACTIVE_PATHING.set(false);
+    active_task().replace(None);
     stop_navigation_for_scope(scope);
 }
 
 fn start_path(scope: Option<u128>) {
-    *active_pathing()
-        .lock()
-        .expect("Sextant pathing state poisoned") = true;
-    let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+    ACTIVE_PATHING.set(true);
+    let Some(goal) = ACTIVE_GOAL.get() else {
         return;
     };
     match scope {
@@ -4365,7 +4267,7 @@ fn invert_goal(scope: Option<u128>) {
     let Some(current) = remembered_position(scope) else {
         return;
     };
-    let Some(goal) = *active_goal().lock().expect("Sextant goal state poisoned") else {
+    let Some(goal) = ACTIVE_GOAL.get() else {
         return;
     };
     let x_direction = (current.x - goal.x).signum();
@@ -5626,40 +5528,57 @@ mod tests {
     }
 
     #[test]
+    fn server_tick_does_not_replace_in_flight_client_goal() {
+        let target = Position { x: 2, y: 64, z: 0 };
+        ACTIVE_GOAL.set(Some(target));
+        ACTIVE_PATHING.set(true);
+        active_task().replace(Some(ActiveTask::Surface {
+            target: Some(target),
+        }));
+        std::thread::spawn(|| {
+            load_server_player_state(0x52CE);
+            assert!(ACTIVE_GOAL.get().is_none());
+            assert!(active_task().borrow().is_none());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(ACTIVE_GOAL.get(), Some(target));
+        assert!(ACTIVE_PATHING.get());
+        assert!(matches!(
+            *active_task().borrow(),
+            Some(ActiveTask::Surface { .. })
+        ));
+    }
+
+    #[test]
     fn keeps_server_tasks_isolated_by_player() {
         let first = 0xA11CE_u128;
         let second = 0xB0B_u128;
-        *active_goal().lock().unwrap() = Some(Position { x: 1, y: 2, z: 3 });
-        *active_task().lock().unwrap() = Some(ActiveTask::Axis { step: [1, 0, 0] });
-        *active_paused().lock().unwrap() = false;
+        ACTIVE_GOAL.set(Some(Position { x: 1, y: 2, z: 3 }));
+        active_task().replace(Some(ActiveTask::Axis { step: [1, 0, 0] }));
+        ACTIVE_PAUSED.set(false);
         save_server_player_state(first);
 
-        *active_goal().lock().unwrap() = Some(Position { x: 7, y: 8, z: 9 });
-        *active_task().lock().unwrap() = Some(ActiveTask::Surface { target: None });
-        *active_paused().lock().unwrap() = true;
+        ACTIVE_GOAL.set(Some(Position { x: 7, y: 8, z: 9 }));
+        active_task().replace(Some(ActiveTask::Surface { target: None }));
+        ACTIVE_PAUSED.set(true);
         save_server_player_state(second);
 
         load_server_player_state(first);
-        assert_eq!(
-            *active_goal().lock().unwrap(),
-            Some(Position { x: 1, y: 2, z: 3 })
-        );
+        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 1, y: 2, z: 3 }));
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Axis { step: [1, 0, 0] })
         ));
-        assert!(!*active_paused().lock().unwrap());
+        assert!(!ACTIVE_PAUSED.get());
 
         load_server_player_state(second);
-        assert_eq!(
-            *active_goal().lock().unwrap(),
-            Some(Position { x: 7, y: 8, z: 9 })
-        );
+        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 7, y: 8, z: 9 }));
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Surface { target: None })
         ));
-        assert!(*active_paused().lock().unwrap());
+        assert!(ACTIVE_PAUSED.get());
     }
 
     #[test]
@@ -5738,15 +5657,15 @@ mod tests {
 
     #[test]
     fn repeating_block_tasks_advance_to_a_new_target() {
-        *active_task().lock().unwrap() = Some(ActiveTask::Mine {
+        active_task().replace(Some(ActiveTask::Mine {
             block: "minecraft:stone".to_owned(),
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: None,
-        });
+        }));
         finish_block_task();
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Mine {
                 target: None,
                 last_scan: None,
@@ -5754,15 +5673,15 @@ mod tests {
             })
         ));
 
-        *active_task().lock().unwrap() = Some(ActiveTask::Mine {
+        active_task().replace(Some(ActiveTask::Mine {
             block: "minecraft:stone".to_owned(),
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: Some(2),
-        });
+        }));
         finish_block_task();
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Mine {
                 target: None,
                 remaining: Some(1),
@@ -5770,19 +5689,19 @@ mod tests {
             })
         ));
         finish_block_task();
-        assert!(active_task().lock().unwrap().is_none());
+        assert!(active_task().borrow().is_none());
 
-        *active_task().lock().unwrap() = Some(ActiveTask::Farm {
+        active_task().replace(Some(ActiveTask::Farm {
             crop: "wheat".to_owned(),
             target_crop: None,
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: Some(2),
             range: FIND_RADIUS,
-        });
+        }));
         finish_block_task();
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Farm {
                 target: None,
                 remaining: Some(1),
@@ -5790,16 +5709,16 @@ mod tests {
             })
         ));
         finish_block_task();
-        assert!(active_task().lock().unwrap().is_none());
+        assert!(active_task().borrow().is_none());
 
-        *active_task().lock().unwrap() = Some(ActiveTask::ClearArea {
+        active_task().replace(Some(ActiveTask::ClearArea {
             radius: 4,
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
-        });
+        }));
         finish_block_task();
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::ClearArea {
                 target: None,
                 last_scan: None,
@@ -5807,7 +5726,7 @@ mod tests {
             })
         ));
 
-        *active_task().lock().unwrap() = Some(ActiveTask::Tunnel {
+        active_task().replace(Some(ActiveTask::Tunnel {
             height: 2,
             width: 1,
             length: None,
@@ -5815,41 +5734,41 @@ mod tests {
             direction: None,
             index: 0,
             target: Some(Position { x: 4, y: 5, z: 6 }),
-        });
+        }));
         finish_navigation_task();
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Tunnel { target: None, .. })
         ));
-        *active_task().lock().unwrap() = None;
+        active_task().replace(None);
     }
 
     #[test]
     fn goal_waits_for_path_until_path_command_is_received() {
         client_navigation().lock().unwrap().stop();
         server_navigations().lock().unwrap().clear();
-        *active_task().lock().unwrap() = None;
-        *active_paused().lock().unwrap() = false;
+        active_task().replace(None);
+        ACTIVE_PAUSED.set(false);
         apply_command(
             "goal",
             &["10".to_owned(), "64".to_owned(), "-4".to_owned()],
             None,
         );
         assert_eq!(
-            *active_goal().lock().unwrap(),
+            ACTIVE_GOAL.get(),
             Some(Position {
                 x: 10,
                 y: 64,
                 z: -4
             })
         );
-        assert!(!*active_pathing().lock().unwrap());
+        assert!(!ACTIVE_PATHING.get());
         apply_command("path", &[], None);
-        assert!(*active_pathing().lock().unwrap());
+        assert!(ACTIVE_PATHING.get());
         client_navigation().lock().unwrap().stop();
         server_navigations().lock().unwrap().clear();
-        *active_goal().lock().unwrap() = None;
-        *active_pathing().lock().unwrap() = false;
+        ACTIVE_GOAL.set(None);
+        ACTIVE_PATHING.set(false);
     }
 
     #[test]
@@ -5863,11 +5782,8 @@ mod tests {
             },
         );
         apply_command("goto", &["120".to_owned()], scope);
-        assert_eq!(
-            *active_goal().lock().unwrap(),
-            Some(Position { x: 4, y: 120, z: 9 })
-        );
-        assert!(active_task().lock().unwrap().is_none());
+        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 4, y: 120, z: 9 }));
+        assert!(active_task().borrow().is_none());
 
         save_waypoint(
             scope,
@@ -5880,7 +5796,7 @@ mod tests {
         );
         apply_command("goto", &["home".to_owned()], scope);
         assert_eq!(
-            *active_goal().lock().unwrap(),
+            ACTIVE_GOAL.get(),
             Some(Position {
                 x: 20,
                 y: 65,
@@ -5890,14 +5806,14 @@ mod tests {
 
         apply_command("goto", &["diamond_ore".to_owned()], scope);
         assert!(matches!(
-            *active_task().lock().unwrap(),
+            *active_task().borrow(),
             Some(ActiveTask::Find { ref block, .. }) if block == "diamond_ore"
         ));
 
         waypoints().lock().unwrap().remove(&scope);
-        *active_goal().lock().unwrap() = None;
-        *active_task().lock().unwrap() = None;
-        *active_pathing().lock().unwrap() = false;
+        ACTIVE_GOAL.set(None);
+        active_task().replace(None);
+        ACTIVE_PATHING.set(false);
     }
 
     #[test]

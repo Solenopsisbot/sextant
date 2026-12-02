@@ -149,5 +149,13 @@ Common Baritone aliases are accepted, including `p`/`paws`, `r`/`unpause`/`unpaw
 
 ## Build
 
-Run `cargo test` for the standalone core. Native packaging requires the Sunrise launcher and the exact build
-pin in `sunrise-mod.toml`.
+Use the `cargo-sunrise-mod` executable from the SDK release matching `[native].sunrise` in `sunrise-mod.toml`.
+Choose the tool archive for your host from that release. From the Sextant checkout, run
+
+```sh
+cargo-sunrise-mod build
+cargo test --locked
+```
+
+The build fetches the pinned SDK, compiles the native library, and writes the local package to
+`target/sunrise-mod/sextant.smod`. Release signing is a separate step.
