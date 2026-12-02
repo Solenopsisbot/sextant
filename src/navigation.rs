@@ -17,6 +17,7 @@ pub enum NavigationState {
 pub enum NavigationStep {
     Hold,
     MoveTo(Position),
+    Break(Position),
     Arrived,
 }
 
@@ -65,6 +66,7 @@ impl NavigationEngine {
     }
 
     pub fn set_goal(&mut self, goal: Goal) {
+        self.planner.clear_refusals();
         self.goal = Some(goal);
         self.replan();
     }
@@ -89,6 +91,11 @@ impl NavigationEngine {
         self.cursor = 0;
         self.highway_line = None;
         self.search_retry = None;
+    }
+
+    pub(crate) fn refuse_break(&mut self, target: Position) {
+        self.planner.refuse(target);
+        self.replan();
     }
 
     pub fn state(&self) -> NavigationState {
@@ -157,7 +164,7 @@ impl NavigationEngine {
                     if matches!(
                         goal,
                         Goal::Away { .. } | Goal::Toward(Coordinates::Axis { .. })
-                    ) =>
+                    ) || self.planner.has_refusals() =>
                 {
                     // Retry after one second of player ticks at a dead end. Moving
                     // or explicitly replanning makes newly reachable terrain usable immediately.
@@ -198,12 +205,23 @@ impl NavigationEngine {
             }
         }
         let next = route.positions.get(self.cursor + 1).copied();
-        match next {
-            Some(next)
-                if tile(next) == Tile::Open
-                    && level_diagonal_clear(route.positions[self.cursor], next, tile) =>
+        match next.map(|pos| (pos, tile(pos))) {
+            Some((next, Tile::Open))
+                if level_diagonal_clear(route.positions[self.cursor], next, tile) =>
             {
                 (self.state(), NavigationStep::MoveTo(next))
+            }
+            Some((next, Tile::Excavate { head_first, cost }))
+                if route
+                    .excavation_costs
+                    .get(&next)
+                    .is_some_and(|planned| cost <= *planned) =>
+            {
+                let target = Position {
+                    y: next.y.saturating_add(i32::from(head_first)),
+                    ..next
+                };
+                (self.state(), NavigationStep::Break(target))
             }
             _ => {
                 self.route = None;
@@ -231,6 +249,71 @@ mod tests {
     }
 
     #[test]
+    fn excavates_only_the_planned_passage_and_waits_for_clearance() {
+        let (mut grid, start, goal) = line();
+        let feet = Position { x: 1, ..start };
+        let head = Position { y: 1, ..feet };
+        grid.set(
+            feet,
+            Tile::Excavate {
+                head_first: true,
+                cost: 8000,
+            },
+        );
+        let mut settings = NavigationSettings {
+            allow_break: false,
+            ..Default::default()
+        };
+        let mut engine = NavigationEngine::new(&settings);
+        engine.set_goal(goal.into());
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+
+        settings.allow_break = true;
+        engine.update_settings(&settings);
+        engine.set_goal(goal.into());
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Break(head));
+        grid.set(
+            feet,
+            Tile::Excavate {
+                head_first: false,
+                cost: 4000,
+            },
+        );
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Break(feet));
+        engine.refuse_break(feet);
+        for _ in 0..24 {
+            assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+            assert_eq!(engine.goal(), Some(goal.into()));
+        }
+        grid.set(feet, Tile::Open);
+        assert!((0..=20).any(|_| engine.tick(&grid, start).1 == NavigationStep::MoveTo(feet)));
+    }
+
+    #[test]
+    fn prefers_open_detour_and_replans_before_breaking_a_new_obstruction() {
+        let (mut grid, start, goal) = line();
+        let middle = Position { x: 1, ..start };
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(goal.into());
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(middle));
+        for x in 0..=2 {
+            grid.set(Position { x, z: 1, ..start }, Tile::Open);
+        }
+        grid.set(
+            middle,
+            Tile::Excavate {
+                head_first: false,
+                cost: 12000,
+            },
+        );
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+        assert_eq!(
+            engine.tick(&grid, start).1,
+            NavigationStep::MoveTo(Position { z: 1, ..start })
+        );
+    }
+
+    #[test]
     fn axis_follows_an_accessible_diagonal_across_successive_windows() {
         // The z-axis is initially only four blocks away but has no floor.
         // Going east first increases distance to the nearest line. Turning back
@@ -247,6 +330,7 @@ mod tests {
                 match engine.tick_window(&window, pos, Some(8)).1 {
                     NavigationStep::MoveTo(next) => pos = next,
                     NavigationStep::Hold => continue,
+                    NavigationStep::Break(_) => panic!("empty highway needs no excavation"),
                     NavigationStep::Arrived => break,
                 }
             }

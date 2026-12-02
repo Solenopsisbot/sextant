@@ -22,6 +22,7 @@ The implementation is clean-room. It uses public behavior and documentation rath
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Distant goals use successive A* routes through loaded terrain. The planner checks headroom and support. Level diagonals can cross corner-touching platforms when both side columns are clear. Sextant rechecks the landing and corner clearance as it walks.
+With `allowBreak` enabled, a route can clear head and feet obstructions on supported, level cardinal steps. The planner weighs block hardness against the cost of walking around. Disabling `allowBreak` restricts routes to existing openings.
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
 position and also waits for `path`. Use `goal x z` or `goto x z` to reach a column at any walkable height.
 Use `goal y` or `goto y` to reach a walkable block at a height in any column. `goto x y z` stores

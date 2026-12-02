@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -152,6 +152,12 @@ impl std::fmt::Display for Goal {
 pub enum Tile {
     Open,
     Air,
+    /// Supported after excavation. Remove head obstructions first so the player
+    /// has a clear line of sight when aiming down at the feet block.
+    Excavate {
+        head_first: bool,
+        cost: u32,
+    },
     Blocked,
 }
 
@@ -164,8 +170,8 @@ pub(crate) fn level_diagonal_clear(
     from.y != to.y
         || from.x == to.x
         || from.z == to.z
-        || (tile(Position { x: to.x, ..from }) != Tile::Blocked
-            && tile(Position { z: to.z, ..from }) != Tile::Blocked)
+        || (matches!(tile(Position { x: to.x, ..from }), Tile::Air | Tile::Open)
+            && matches!(tile(Position { z: to.z, ..from }), Tile::Air | Tile::Open))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,6 +226,7 @@ impl Default for Grid {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub positions: Vec<Position>,
+    pub(crate) excavation_costs: HashMap<Position, u32>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -303,6 +310,8 @@ impl HighwayFrontier {
 }
 
 pub struct Planner {
+    allow_break: bool,
+    refused: HashSet<Position>,
     max_nodes: usize,
     allow_jump: bool,
     assume_step: bool,
@@ -317,6 +326,8 @@ pub struct Planner {
 impl Planner {
     pub fn new(max_nodes: usize) -> Self {
         Self {
+            allow_break: true,
+            refused: HashSet::new(),
             max_nodes,
             allow_jump: true,
             assume_step: false,
@@ -331,6 +342,8 @@ impl Planner {
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
         Self {
+            allow_break: settings.allow_break,
+            refused: HashSet::new(),
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
             assume_step: settings.assume_step,
@@ -340,6 +353,36 @@ impl Planner {
             allow_diagonal_ascend: settings.allow_diagonal_ascend,
             allow_diagonal_descend: settings.allow_diagonal_descend,
             max_fall_height: settings.max_fall_height,
+        }
+    }
+
+    pub(crate) fn refuse(&mut self, block: Position) {
+        self.refused.insert(block);
+    }
+
+    pub(crate) fn has_refusals(&self) -> bool {
+        !self.refused.is_empty()
+    }
+
+    pub(crate) fn clear_refusals(&mut self) {
+        self.refused.clear();
+    }
+
+    fn entry_cost(&self, tile: Tile, from: Position, to: Position) -> Option<i64> {
+        match tile {
+            Tile::Open => Some(0),
+            Tile::Excavate { head_first, cost }
+                if self.allow_break
+                    && from.y == to.y
+                    && matches!(
+                        (from.x.abs_diff(to.x), from.z.abs_diff(to.z)),
+                        (1, 0) | (0, 1)
+                    ) =>
+            {
+                let block = to.offset(0, i32::from(head_first), 0)?;
+                (!self.refused.contains(&block)).then_some(i64::from(cost))
+            }
+            _ => None,
         }
     }
 
@@ -371,7 +414,7 @@ impl Planner {
         };
         if !grid.is_open(start)
             || (!partial
-                && matches!(goal, Goal::Toward(Coordinates::Position(target)) if !grid.is_open(target)))
+                && matches!(goal, Goal::Toward(Coordinates::Position(target)) if !grid.is_open(target) && !(self.allow_break && matches!(grid.tile(target), Tile::Excavate { .. }))))
         {
             return Err(PlanError::BlockedEndpoint);
         }
@@ -388,9 +431,7 @@ impl Planner {
         let mut error = PlanError::Unreachable;
         while let Some(Node { position, .. }) = frontier.pop() {
             if goal.contains(position) {
-                return Ok(Route {
-                    positions: reconstruct(&came_from, start, position),
-                });
+                return Ok(reconstruct(grid, &came_from, start, position));
             }
             if let Some(highways) = highways.as_mut() {
                 highways.visit(start, position, cost[&position]);
@@ -403,10 +444,11 @@ impl Planner {
             }
 
             let mut consider = |next: Position| {
-                if !grid.is_open(next) {
+                let Some(excavation) = self.entry_cost(grid.tile(next), position, next) else {
                     return;
-                }
-                let next_cost = cost[&position] + movement_cost(position.differences(next));
+                };
+                let next_cost =
+                    cost[&position] + movement_cost(position.differences(next)) + excavation;
                 if next_cost < cost.get(&next).copied().unwrap_or(i64::MAX) {
                     cost.insert(next, next_cost);
                     came_from.insert(next, position);
@@ -423,14 +465,10 @@ impl Planner {
         if let Some(highways) = highways {
             let (_, _, _, end, line) = highways.best.ok_or(error)?;
             *highway_line = Some(line);
-            return Ok(Route {
-                positions: reconstruct(&came_from, start, end),
-            });
+            return Ok(reconstruct(grid, &came_from, start, end));
         }
         if partial && best.2 != start {
-            Ok(Route {
-                positions: reconstruct(&came_from, start, best.2),
-            })
+            Ok(reconstruct(grid, &came_from, start, best.2))
         } else {
             Err(error)
         }
@@ -527,10 +565,11 @@ impl PartialOrd for Node {
 }
 
 fn reconstruct(
+    grid: &Grid,
     came_from: &HashMap<Position, Position>,
     start: Position,
     goal: Position,
-) -> Vec<Position> {
+) -> Route {
     let mut path = vec![goal];
     let mut current = goal;
     while current != start {
@@ -538,7 +577,17 @@ fn reconstruct(
         path.push(current);
     }
     path.reverse();
-    path
+    let excavation_costs = path
+        .iter()
+        .filter_map(|p| match grid.tile(*p) {
+            Tile::Excavate { cost, .. } => Some((*p, cost)),
+            _ => None,
+        })
+        .collect();
+    Route {
+        positions: path,
+        excavation_costs,
+    }
 }
 
 #[cfg(test)]

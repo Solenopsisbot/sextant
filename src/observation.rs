@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use mod_api::HostBlockStates;
 use mod_api::{Host, LevelRef};
 
 use crate::planner::{Grid, Position, Tile};
@@ -312,16 +313,54 @@ pub(crate) fn walk_tile(
         y: position.y.saturating_add(1),
         ..position
     };
-    if !is_traversable(host, level, position, settings)
-        || !is_traversable(host, level, head, settings)
-    {
-        return Tile::Blocked;
+    let feet_clear = is_traversable(host, level, position, settings);
+    let head_clear = is_traversable(host, level, head, settings);
+    if !feet_clear || !head_clear {
+        if !settings.allow_break {
+            return Tile::Blocked;
+        }
+        let Some(below) = position.y.checked_sub(1) else {
+            return Tile::Blocked;
+        };
+        if level.block_floor_height(host, [position.x, below, position.z]) != Some(1.0) {
+            return Tile::Blocked;
+        }
+        let mut cost = 0u32;
+        for (pos, clear) in [(position, feet_clear), (head, head_clear)] {
+            if !clear {
+                let Some(penalty) = break_cost(host, level, pos) else {
+                    return Tile::Blocked;
+                };
+                cost = cost.saturating_add(penalty);
+            }
+        }
+        return Tile::Excavate {
+            head_first: !head_clear,
+            cost,
+        };
     }
     match level.block_floor_height(host, [position.x, position.y, position.z]) {
         Some(0.0) => Tile::Open,
         Some(f64::NEG_INFINITY) => Tile::Air,
         _ => Tile::Blocked,
     }
+}
+
+// Use native hardness to rank routes before the player's held tool is known.
+fn break_cost(host: &dyn Host, level: LevelRef, pos: Position) -> Option<u32> {
+    let at = [pos.x, pos.y, pos.z];
+    let fluid = level.fluid_state(host, at)?;
+    if fluid.fluid.id(host)? != "minecraft:empty" {
+        return None;
+    }
+    let state = level.block_state(host, at)?;
+    let hardness = host.block_states().destroy_speed(state)?;
+    if !hardness.is_finite() || hardness < 0.0 {
+        return None;
+    }
+    // One block of walking costs 1000. A positive base cost favors open ground;
+    // harder blocks make a longer walking detour worthwhile.
+    Some(1000u32.saturating_add((hardness * 6_000.0).ceil() as u32))
 }
 
 fn is_air_id(id: &str) -> bool {

@@ -40,6 +40,7 @@ use serde::Deserialize;
 // The integrated server and client may run player hooks concurrently. Each tick
 // works on its thread's copy until it publishes the submitting player's state.
 thread_local! {
+    static CLIENT_DIG_TARGET: Cell<Option<Position>> = const { Cell::new(None) };
     static CLIENT_NAVIGATION_JUMP: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_GOAL: Cell<Option<Goal>> = const { Cell::new(None) };
     static ACTIVE_PATHING: Cell<bool> = const { Cell::new(false) };
@@ -149,8 +150,17 @@ struct ExploreFilterPoint {
     z: i32,
 }
 
+#[derive(Clone, Copy)]
+struct DigProgress {
+    target: Position,
+    level: LevelRef,
+    state: mod_api::BlockState,
+    progress: f32,
+}
+
 #[derive(Default)]
 struct ServerPlayerState {
+    excavation: Option<DigProgress>,
     goal: Option<Goal>,
     pathing: bool,
     task: Option<ActiveTask>,
@@ -636,6 +646,7 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    let previous_dig = CLIENT_DIG_TARGET.take();
     CLIENT_NAVIGATION_JUMP.set(false);
     release_client_actions(client);
     if let Some(request) = take_pending_client_request() {
@@ -786,7 +797,29 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     };
-    let (delta, jump, arrived) = client_step(client, level, current, target);
+    let (delta, jump, arrived) = match client_step(client, level, current, target) {
+        PlayerStep::Motion {
+            delta,
+            jump,
+            arrived,
+        } => (delta, jump, arrived),
+        PlayerStep::Break(block) => {
+            set_client_sprint(client, false);
+            if aim_at_block(client, event.player, block)
+                && matches!(client.crosshair_target(), Some(mod_api::CrosshairTarget::Block { pos, .. })
+                    if [pos.x, pos.y, pos.z] == [block.x, block.y, block.z])
+                && let Ok(attack) = client.vanilla_key_mapping("key.attack")
+            {
+                if previous_dig != Some(block) {
+                    let _ = attack.click(client);
+                }
+                let _ = attack.set_down(client, true);
+                CLIENT_DIG_TARGET.set(Some(block));
+            }
+            update_agent_state(current, [0.0; 3], None);
+            return;
+        }
+    };
     CLIENT_NAVIGATION_JUMP.set(jump);
     set_client_sprint(client, should_sprint(&navigation_settings(), delta));
     // Entity.move updates the ground flag. Let vanilla consume the jump input
@@ -963,6 +996,18 @@ fn client_block_action(
             .unwrap_or(item);
         select_client_item(client, player, item);
     }
+    if !aim_at_block(client, player, target) {
+        return false;
+    }
+    set_client_key(
+        client,
+        if use_item { "key.use" } else { "key.attack" },
+        true,
+    );
+    true
+}
+
+fn aim_at_block(client: &mut dyn ClientHost, player: mod_api::PlayerRef, target: Position) -> bool {
     let Some(current) = player.entity().position(client) else {
         return false;
     };
@@ -975,15 +1020,7 @@ fn client_block_action(
     }
     let yaw = (-dx).atan2(dz).to_degrees() as f32;
     let pitch = (-dy).atan2(horizontal).to_degrees() as f32;
-    if client.set_local_rotation(yaw, pitch).is_err() {
-        return false;
-    }
-    set_client_key(
-        client,
-        if use_item { "key.use" } else { "key.attack" },
-        true,
-    );
-    true
+    client.set_local_rotation(yaw, pitch).is_ok()
 }
 
 fn select_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, wanted: &str) {
@@ -1014,13 +1051,13 @@ fn apply_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, ar
 
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
-    load_server_player_state(player_id);
+    let mut excavation = load_server_player_state(player_id);
     sync_server_navigation(player_id);
-    tick_server_player_inner(server, event);
-    save_server_player_state(player_id);
+    tick_server_player_inner(server, event, &mut excavation);
+    save_server_player_state(player_id, excavation);
 }
 
-fn load_server_player_state(player_id: u128) {
+fn load_server_player_state(player_id: u128) -> Option<DigProgress> {
     let state = server_player_states()
         .lock()
         .expect("Sextant server player states poisoned")
@@ -1030,6 +1067,7 @@ fn load_server_player_state(player_id: u128) {
     ACTIVE_PATHING.set(state.pathing);
     active_task().replace(state.task);
     ACTIVE_PAUSED.set(state.paused);
+    state.excavation
 }
 
 fn sync_server_navigation(player_id: u128) {
@@ -1048,8 +1086,9 @@ fn sync_server_navigation(player_id: u128) {
     });
 }
 
-fn save_server_player_state(player_id: u128) {
+fn save_server_player_state(player_id: u128, excavation: Option<DigProgress>) {
     let state = ServerPlayerState {
+        excavation,
         goal: ACTIVE_GOAL.get(),
         pathing: ACTIVE_PATHING.get(),
         task: active_task().borrow().clone(),
@@ -1069,7 +1108,12 @@ fn save_server_player_state(player_id: u128) {
     }
 }
 
-fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
+fn tick_server_player_inner(
+    server: &mut dyn ServerHost,
+    event: &mut mod_api::PlayerTickPreEvent,
+    excavation: &mut Option<DigProgress>,
+) {
+    let previous_dig = excavation.take();
     let player_id = event.player.uuid();
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
@@ -1247,7 +1291,22 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
-    let (delta, jump, arrived) = server_step(server, level, current, target, player_id);
+    let (delta, jump, arrived) = match server_step(server, level, current, target, player_id) {
+        PlayerStep::Motion {
+            delta,
+            jump,
+            arrived,
+        } => (delta, jump, arrived),
+        PlayerStep::Break(block) => {
+            set_server_jumping(server, entity, false);
+            let _ = entity.set_sprinting(server, false);
+            if let Some(level) = level {
+                *excavation = excavate_block(server, event.player, level, block, previous_dig);
+            }
+            update_agent_state(current, [0.0; 3], Some(player_id));
+            return;
+        }
+    };
     set_server_jumping(server, entity, jump);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = if jump && entity.on_ground(server) == Some(true) {
@@ -1862,12 +1921,56 @@ fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> boo
     dx.is_finite() && dz.is_finite() && dx.mul_add(dx, dz * dz) <= f64::from(radius).powi(2)
 }
 
+fn excavate_block(
+    server: &mut dyn ServerHost,
+    player: mod_api::PlayerRef,
+    level: LevelRef,
+    target: Position,
+    previous: Option<DigProgress>,
+) -> Option<DigProgress> {
+    let pos = [target.x, target.y, target.z];
+    let state = level.block_state(server, pos)?;
+    let rate = if player.is_creative(server) == Some(true) {
+        1.0
+    } else {
+        player.destroy_progress(server, level, pos, state)?
+    };
+    if rate.is_finite() && rate > 0.0 {
+        let progress = rate
+            + previous
+                .filter(|dig| dig.target == target && dig.level == level && dig.state == state)
+                .map_or(0.0, |dig| dig.progress);
+        if progress < 1.0 {
+            return Some(DigProgress {
+                target,
+                level,
+                state,
+                progress,
+            });
+        }
+        if player.destroy_block(server, pos, false) {
+            return None;
+        }
+    }
+    with_server_navigation(player.uuid(), |engine| engine.refuse_break(target));
+    None
+}
+
+enum PlayerStep {
+    Motion {
+        delta: [f64; 3],
+        jump: bool,
+        arrived: bool,
+    },
+    Break(Position),
+}
+
 fn client_step(
     host: &dyn ClientHost,
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Goal,
-) -> ([f64; 3], bool, bool) {
+) -> PlayerStep {
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
@@ -1880,7 +1983,7 @@ fn server_step(
     current: [f64; 3],
     target: Goal,
     player: u128,
-) -> ([f64; 3], bool, bool) {
+) -> PlayerStep {
     with_server_navigation(player, |engine| {
         planned_step(host, level, current, target, engine)
     })
@@ -1892,7 +1995,7 @@ fn planned_step(
     current: [f64; 3],
     target: Goal,
     engine: &mut NavigationEngine,
-) -> ([f64; 3], bool, bool) {
+) -> PlayerStep {
     let current_block = Position {
         x: current[0].floor() as i32,
         y: current[1].floor() as i32,
@@ -1902,7 +2005,11 @@ fn planned_step(
         engine.set_goal(target);
     }
     let Some(level) = level else {
-        return ([0.0; 3], false, false);
+        return PlayerStep::Motion {
+            delta: [0.0; 3],
+            jump: false,
+            arrived: false,
+        };
     };
     let radius = LOCAL_PLAN_RADIUS as u32;
     let window_radius = target
@@ -1925,19 +2032,32 @@ fn planned_step(
         |next| observation::walk_tile(host, level, next, &settings),
     );
     match step {
-        NavigationStep::MoveTo(next) => (
-            navigation::direct_step(current, next),
-            jump_required(current_block, next, &settings),
-            false,
-        ),
+        NavigationStep::Break(block) => PlayerStep::Break(block),
+        NavigationStep::MoveTo(next) => PlayerStep::Motion {
+            delta: navigation::direct_step(current, next),
+            jump: jump_required(current_block, next, &settings),
+            arrived: false,
+        },
         NavigationStep::Arrived => {
             if let Goal::Toward(Coordinates::Height { y }) = target {
-                return ([0.0; 3], false, (current[1] - f64::from(y)).abs() <= 0.05);
+                return PlayerStep::Motion {
+                    delta: [0.0; 3],
+                    jump: false,
+                    arrived: (current[1] - f64::from(y)).abs() <= 0.05,
+                };
             }
             let delta = navigation::direct_step(current, current_block);
-            (delta, false, delta == [0.0; 3])
+            PlayerStep::Motion {
+                delta,
+                jump: false,
+                arrived: delta == [0.0; 3],
+            }
         }
-        NavigationStep::Hold => ([0.0; 3], false, false),
+        NavigationStep::Hold => PlayerStep::Motion {
+            delta: [0.0; 3],
+            jump: false,
+            arrived: false,
+        },
     }
 }
 
@@ -4919,12 +5039,12 @@ mod tests {
         ACTIVE_GOAL.set(Some(Position { x: 1, y: 2, z: 3 }.into()));
         active_task().replace(Some(ActiveTask::Axis { step: [1, 0, 0] }));
         ACTIVE_PAUSED.set(false);
-        save_server_player_state(first);
+        save_server_player_state(first, None);
 
         ACTIVE_GOAL.set(Some(Position { x: 7, y: 8, z: 9 }.into()));
         active_task().replace(Some(ActiveTask::Surface { target: None }));
         ACTIVE_PAUSED.set(true);
-        save_server_player_state(second);
+        save_server_player_state(second, None);
 
         load_server_player_state(first);
         assert_eq!(
