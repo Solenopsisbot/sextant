@@ -21,7 +21,7 @@ The implementation is clean-room. It uses public behavior and documentation rath
 
 The current v2 slice contains the configuration contract, a standalone deterministic grid planner, conservative
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
-collision-aware goal stepping on both logical sides. Nearby goals use the observed grid and A* route engine.
+collision-aware goal stepping on both logical sides. Distant goals use successive A* routes through loaded terrain. The planner checks headroom and support, then rechecks the next tile as the player walks.
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
 position and also waits for `path`. `goal x z` and `goto x z` retain the current player height. `goto x y z` stores
 the goal and starts walking immediately. `invert` creates an escape target in the opposite direction from the current

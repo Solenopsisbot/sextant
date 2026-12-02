@@ -23,12 +23,8 @@ pub fn observe_walk_grid(
         for y in center.y - vertical_radius..=center.y + vertical_radius {
             for z in center.z - horizontal_radius..=center.z + horizontal_radius {
                 let position = Position { x, y, z };
-                if is_traversable(host, level, position, settings) {
-                    let tile = if is_known_solid(host, level, [x, y - 1, z]) {
-                        Tile::Open
-                    } else {
-                        Tile::Air
-                    };
+                let tile = walk_tile(host, level, position, settings);
+                if tile != Tile::Blocked {
                     grid.set(position, tile);
                 }
             }
@@ -269,6 +265,7 @@ pub fn crop_name_for_block(block: &str) -> Option<&'static str> {
 pub fn surface_position(host: &dyn Host, level: LevelRef, center: Position) -> Option<Position> {
     let (min_y, height) = level.height(host)?;
     let top = min_y.saturating_add(height).saturating_sub(1);
+    let settings = NavigationSettings::default();
     (min_y..=top)
         .rev()
         .map(|y| Position {
@@ -276,7 +273,7 @@ pub fn surface_position(host: &dyn Host, level: LevelRef, center: Position) -> O
             y,
             z: center.z,
         })
-        .find(|position| walkable(host, level, *position))
+        .find(|position| walk_tile(host, level, *position, &settings) == Tile::Open)
 }
 
 fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
@@ -305,16 +302,26 @@ fn is_traversable(
         || (id == "minecraft:lava" && settings.allow_lava)
 }
 
-fn is_known_solid(host: &dyn Host, level: LevelRef, position: [i32; 3]) -> bool {
-    level
-        .block(host, position)
-        .and_then(|block| block.id(host))
-        .is_some_and(|id| !is_air_id(id))
-}
-
-fn walkable(host: &dyn Host, level: LevelRef, position: Position) -> bool {
-    is_air(host, level, position)
-        && is_known_solid(host, level, [position.x, position.y - 1, position.z])
+pub(crate) fn walk_tile(
+    host: &dyn Host,
+    level: LevelRef,
+    position: Position,
+    settings: &NavigationSettings,
+) -> Tile {
+    let head = Position {
+        y: position.y.saturating_add(1),
+        ..position
+    };
+    if !is_traversable(host, level, position, settings)
+        || !is_traversable(host, level, head, settings)
+    {
+        return Tile::Blocked;
+    }
+    match level.block_floor_height(host, [position.x, position.y, position.z]) {
+        Some(0.0) => Tile::Open,
+        Some(f64::NEG_INFINITY) => Tile::Air,
+        _ => Tile::Blocked,
+    }
 }
 
 fn is_air_id(id: &str) -> bool {

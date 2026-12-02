@@ -2203,18 +2203,26 @@ fn planned_step(
     let distant = target.x.abs_diff(current_block.x) > radius
         || target.y.abs_diff(current_block.y) > radius
         || target.z.abs_diff(current_block.z) > radius;
-    let grid = observation::observe_walk_grid(
-        host,
-        level,
+    let settings = navigation_settings();
+    let (_, step) = engine.advance(
         current_block,
-        LOCAL_PLAN_RADIUS,
-        LOCAL_PLAN_RADIUS,
-        &navigation_settings(),
+        |planner, goal| {
+            let grid = observation::observe_walk_grid(
+                host,
+                level,
+                current_block,
+                LOCAL_PLAN_RADIUS,
+                LOCAL_PLAN_RADIUS,
+                &settings,
+            );
+            planner.search(&grid, current_block, goal, distant)
+        },
+        |next| observation::walk_tile(host, level, next, &settings) == Tile::Open,
     );
-    match engine.tick_window(&grid, current_block, distant).1 {
+    match step {
         NavigationStep::MoveTo(next) => (
             navigation::direct_step(current, next),
-            jump_required(current_block, next, &navigation_settings()),
+            jump_required(current_block, next, &settings),
         ),
         NavigationStep::Arrived => (navigation::direct_step(current, target), false),
         NavigationStep::Hold => ([0.0; 3], false),

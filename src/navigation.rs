@@ -112,6 +112,21 @@ impl NavigationEngine {
         current: Position,
         partial: bool,
     ) -> (NavigationState, NavigationStep) {
+        self.advance(
+            current,
+            |planner, goal| planner.search(grid, current, goal, partial),
+            |next| grid.is_open(next),
+        )
+    }
+
+    // Building a world snapshot is the expensive part of planning. A cached
+    // route needs only a fresh check of the next tile.
+    pub(crate) fn advance(
+        &mut self,
+        current: Position,
+        plan: impl FnOnce(&Planner, Position) -> Result<Route, PlanError>,
+        is_open: impl FnOnce(Position) -> bool,
+    ) -> (NavigationState, NavigationStep) {
         let Some(Goal::Position(goal)) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
@@ -122,7 +137,7 @@ impl NavigationEngine {
         }
 
         if self.route.is_none() {
-            match self.planner.search(grid, current, goal, partial) {
+            match plan(&self.planner, goal) {
                 Ok(route) => {
                     self.cursor = 0;
                     self.route = Some(route);
@@ -149,7 +164,7 @@ impl NavigationEngine {
         self.cursor = current_index;
         let next = route.positions.get(current_index + 1).copied();
         match next {
-            Some(next) if grid.is_open(next) => (self.state(), NavigationStep::MoveTo(next)),
+            Some(next) if is_open(next) => (self.state(), NavigationStep::MoveTo(next)),
             _ => {
                 self.route = None;
                 (
@@ -207,6 +222,25 @@ mod tests {
             pos = next;
         }
         assert_eq!(engine.tick(&grid, pos).1, NavigationStep::Arrived);
+    }
+
+    #[test]
+    fn a_new_obstruction_invalidates_the_cached_step() {
+        let (mut grid, start, goal) = line();
+        let next = Position { x: 1, ..start };
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(next));
+
+        grid.set(next, Tile::Blocked);
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+        for x in 0..=2 {
+            grid.set(Position { x, z: 1, ..start }, Tile::Open);
+        }
+        assert_eq!(
+            engine.tick(&grid, start).1,
+            NavigationStep::MoveTo(Position { z: 1, ..start })
+        );
     }
 
     #[test]
