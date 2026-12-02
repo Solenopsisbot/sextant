@@ -86,6 +86,8 @@ vanilla attack and use mappings so the connected server receives ordinary player
 `click [slot] [left|right|quick|swap|throw|clone]` submits menu interactions through Sunrise’s normal client
 container protocol, including hotbar swaps and creative cloning where vanilla permits them. A bare `click` uses
 the committed crosshair block or entity as a navigation target.
+`leftclick` and `rightclick` hold the corresponding vanilla client action against the current crosshair target for
+the next tick.
 `item <item>` selects a matching item from the local hotbar for subsequent actions.
 `inventory` triggers the normal client inventory key mapping, preserving the vanilla screen-opening path.
 `portal <x> <y> <z>` navigates to portal coordinates, `mount <entity-id>` uses the server ride path, bare

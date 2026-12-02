@@ -400,6 +400,10 @@ impl Hooks for SextantMod {
                     apply_client_crosshair_click(host);
                     return Flow::Cancel;
                 }
+                if matches!(name.as_str(), "leftclick" | "rightclick") && args.is_empty() {
+                    apply_client_crosshair_action(host, name == "rightclick");
+                    return Flow::Cancel;
+                }
                 if name == "item" && args.len() == 1 {
                     if let Some(player) = host.local_player() {
                         apply_client_item(host, player, args);
@@ -477,6 +481,10 @@ impl Hooks for SextantMod {
             }
             if name == "click" && args.is_empty() {
                 apply_client_crosshair_click(host);
+                return Flow::Cancel;
+            }
+            if matches!(name.as_str(), "leftclick" | "rightclick") && args.is_empty() {
+                apply_client_crosshair_action(host, name == "rightclick");
                 return Flow::Cancel;
             }
             if name == "item" && args.len() == 1 {
@@ -836,6 +844,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "click" && args.is_empty() => {
                 apply_client_crosshair_click(client);
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "leftclick" | "rightclick") && args.is_empty() =>
+            {
+                apply_client_crosshair_action(client, name == "rightclick");
             }
             RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
                 if let Some(position) = event.player.entity().position(client) {
@@ -2603,6 +2616,42 @@ fn apply_client_crosshair_click(client: &mut dyn ClientHost) {
         _ => return,
     };
     begin_goal(target);
+}
+
+fn apply_client_crosshair_action(client: &mut dyn ClientHost, use_item: bool) {
+    let Some(player) = client.local_player() else {
+        return;
+    };
+    let Some(target) = client.crosshair_target() else {
+        return;
+    };
+    match target {
+        mod_api::CrosshairTarget::Block { pos, .. } => {
+            let _ = client_block_action(
+                client,
+                player,
+                Position {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                use_item,
+                None,
+            );
+        }
+        mod_api::CrosshairTarget::Entity { .. } => {
+            set_client_key(
+                client,
+                if use_item { "key.use" } else { "key.attack" },
+                true,
+            );
+        }
+        _ => set_client_key(
+            client,
+            if use_item { "key.use" } else { "key.attack" },
+            true,
+        ),
+    }
 }
 
 fn click_client_key(client: &mut dyn ClientHost, name: &str) {
@@ -5031,6 +5080,19 @@ mod tests {
                 args: vec!["5".to_owned(), "quick".to_owned()],
             }
         );
+        for command in ["sextant leftclick", "sextant rightclick", "#rightclick"] {
+            let request = if command.starts_with('#') {
+                parse_baritone_chat(command)
+            } else {
+                parse_client_command(command)
+            }
+            .unwrap();
+            assert!(matches!(
+                request.kind,
+                RequestKind::Command { ref name, ref args }
+                    if (name == "leftclick" || name == "rightclick") && args.is_empty()
+            ));
+        }
         assert_eq!(
             parse_client_command("sextant item minecraft:diamond_pickaxe")
                 .unwrap()
