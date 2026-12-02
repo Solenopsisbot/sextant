@@ -599,6 +599,9 @@ fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) 
         "help" if args.len() <= 1 => apply_client_help(host, args),
         "version" if args.is_empty() => apply_client_version(host),
         "get" if args.len() == 1 => apply_client_setting_get(host, &args[0]),
+        "set" if args.len() == 1 && settings::canonical_name(&args[0]).is_some() => {
+            apply_client_setting_get(host, &args[0])
+        }
         "modified" if args.is_empty() => apply_client_modified(host),
         "set" if args == ["modified"] => apply_client_modified(host),
         "set" if args == ["list"] => apply_client_settings_list(host),
@@ -805,17 +808,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         } => (delta, jump, arrived),
         PlayerStep::Break(block) => {
             set_client_sprint(client, false);
-            if aim_at_block(client, event.player, block)
-                && matches!(client.crosshair_target(), Some(mod_api::CrosshairTarget::Block { pos, .. })
-                    if [pos.x, pos.y, pos.z] == [block.x, block.y, block.z])
-                && let Ok(attack) = client.vanilla_key_mapping("key.attack")
-            {
-                if previous_dig != Some(block) {
-                    let _ = attack.click(client);
-                }
-                let _ = attack.set_down(client, true);
-                CLIENT_DIG_TARGET.set(Some(block));
-            }
+            dig_client_block(client, event.player, block, previous_dig);
             update_agent_state(current, [0.0; 3], None);
             return;
         }
@@ -835,19 +828,26 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     };
     if arrived {
         if let Some((position, wanted)) = active_client_break_target() {
-            if !client_action_allowed(&navigation_settings(), false) {
-                ACTIVE_GOAL.set(None);
-                finish_block_task();
-            } else if level.is_some_and(|level| {
+            if level.is_some_and(|level| {
                 client_target_is_gone(client, level, position, wanted.as_deref())
             }) {
                 ACTIVE_GOAL.set(None);
                 finish_block_task();
+            } else if level
+                .and_then(|level| block_id_at(client, level, position))
+                .is_some_and(|id| !navigation_settings().can_break(id))
+            {
+                skip_denied_target();
             } else {
-                let _ = client_block_action(client, event.player, position, false, None);
+                dig_client_block(client, event.player, position, previous_dig);
             }
         } else if let Some(placement) = active_build_target() {
-            if !client_action_allowed(&navigation_settings(), true) {
+            let settings = navigation_settings();
+            if !settings.allow_place
+                || level
+                    .and_then(|level| block_id_at(client, level, placement.position))
+                    .is_some_and(|id| !observation::is_air_id(id) && !settings.can_break(id))
+            {
                 ACTIVE_GOAL.set(None);
                 advance_build_task();
             } else {
@@ -873,11 +873,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     ACTIVE_GOAL.set(None);
                     advance_build_task();
                 } else {
-                    let _ = client_block_action(
+                    let _ = client_use_block(
                         client,
                         event.player,
                         placement.position,
-                        true,
                         Some(&placement.block),
                     );
                 }
@@ -946,11 +945,30 @@ fn client_target_is_gone(
     }
 }
 
-fn client_action_allowed(settings: &NavigationSettings, placing: bool) -> bool {
-    if placing {
-        settings.allow_place
-    } else {
-        settings.allow_break
+fn block_id_at(host: &dyn mod_api::Host, level: LevelRef, pos: Position) -> Option<&str> {
+    level.block(host, [pos.x, pos.y, pos.z])?.id(host)
+}
+
+fn dig_client_block(
+    client: &mut dyn ClientHost,
+    player: mod_api::PlayerRef,
+    block: Position,
+    previous: Option<Position>,
+) {
+    if aim_at_block(client, player, block)
+        && matches!(client.crosshair_target(), Some(mod_api::CrosshairTarget::Block { pos, .. })
+            if [pos.x, pos.y, pos.z] == [block.x, block.y, block.z])
+        && player
+            .level(client)
+            .and_then(|level| block_id_at(client, level, block))
+            .is_some_and(|id| navigation_settings().can_break(id))
+        && let Ok(attack) = client.vanilla_key_mapping("key.attack")
+    {
+        if previous != Some(block) {
+            let _ = attack.click(client);
+        }
+        let _ = attack.set_down(client, true);
+        CLIENT_DIG_TARGET.set(Some(block));
     }
 }
 
@@ -981,11 +999,10 @@ fn set_client_sprint(client: &mut dyn ClientHost, active: bool) {
     }
 }
 
-fn client_block_action(
+fn client_use_block(
     client: &mut dyn ClientHost,
     player: mod_api::PlayerRef,
     target: Position,
-    use_item: bool,
     item: Option<&str>,
 ) -> bool {
     if let Some(item) = item {
@@ -999,11 +1016,7 @@ fn client_block_action(
     if !aim_at_block(client, player, target) {
         return false;
     }
-    set_client_key(
-        client,
-        if use_item { "key.use" } else { "key.attack" },
-        true,
-    );
+    set_client_key(client, "key.use", true);
     true
 }
 
@@ -1165,7 +1178,11 @@ fn tick_server_player_inner(
             RequestKind::Command { name, args } if name == "version" && args.is_empty() => {
                 apply_server_version(server, event.player);
             }
-            RequestKind::Command { name, args } if name == "get" && args.len() == 1 => {
+            RequestKind::Command { name, args }
+                if args.len() == 1
+                    && (name == "get"
+                        || (name == "set" && settings::canonical_name(&args[0]).is_some())) =>
+            {
                 apply_server_setting_get(server, event.player, &args[0]);
             }
             RequestKind::Command { name, args } if name == "modified" && args.is_empty() => {
@@ -1327,8 +1344,12 @@ fn tick_server_player_inner(
         let farm = active_farm_target();
         let build = active_build_target();
         let complete = if let Some(block) = mine {
-            if !navigation_settings().allow_break {
-                true
+            if !level
+                .and_then(|level| block_id_at(server, level, block))
+                .is_some_and(|id| navigation_settings().can_break(id))
+            {
+                skip_denied_target();
+                false
             } else {
                 event
                     .player
@@ -1416,7 +1437,8 @@ fn resolve_find_task(
     let Some(task) = task_state.as_mut() else {
         return;
     };
-    let legit_mine = matches!(task, ActiveTask::Mine { .. }) && navigation_settings().legit_mine;
+    let settings = navigation_settings();
+    let mining = matches!(task, ActiveTask::Mine { .. });
     let goal = match task {
         ActiveTask::Find {
             block,
@@ -1434,12 +1456,20 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                let blacklist = blacklists()
+                let mut blacklist = blacklists()
                     .lock()
                     .expect("Sextant blacklist state poisoned")
                     .get(&scope)
                     .cloned()
                     .unwrap_or_default();
+                if mining {
+                    blacklist.extend(
+                        block
+                            .split('\0')
+                            .filter(|id| !settings.can_break(id))
+                            .map(|id| observation::block_key(id).to_owned()),
+                    );
+                }
                 *target = observation::find_block(
                     host,
                     level,
@@ -1447,7 +1477,7 @@ fn resolve_find_task(
                     FIND_RADIUS,
                     block,
                     &blacklist,
-                    legit_mine,
+                    mining && settings.legit_mine,
                 );
             }
             let Some(found) = *target else {
@@ -1472,7 +1502,14 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_mature_crop(host, level, current_block, *range, crop);
+                *target = observation::find_mature_crop_matching(
+                    host,
+                    level,
+                    current_block,
+                    *range,
+                    crop,
+                    |id| settings.can_break(id),
+                );
                 if crop == "*" {
                     if let Some(found) = *target {
                         if let Some(block) = level
@@ -1504,7 +1541,10 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_non_air(host, level, current_block, *radius);
+                *target =
+                    observation::find_non_air_matching(host, level, current_block, *radius, |id| {
+                        settings.can_break(id)
+                    });
             }
             let Some(found) = *target else {
                 return;
@@ -1526,7 +1566,9 @@ fn resolve_find_task(
             }
             *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_non_air_box(host, level, *min, *max);
+                *target = observation::find_non_air_box_matching(host, level, *min, *max, |id| {
+                    settings.can_break(id)
+                });
             }
             let Some(found) = *target else {
                 return;
@@ -1628,6 +1670,37 @@ fn resolve_find_task(
         }
     };
     ACTIVE_GOAL.set(Some(goal.into()));
+}
+
+// Discard a stale scan without crediting a denied block toward a requested count.
+fn skip_denied_target() {
+    ACTIVE_GOAL.set(None);
+    let slot = active_task();
+    let mut task = slot.borrow_mut();
+    match task.as_mut() {
+        Some(
+            ActiveTask::Mine {
+                target, last_scan, ..
+            }
+            | ActiveTask::Farm {
+                target, last_scan, ..
+            }
+            | ActiveTask::ClearArea {
+                target, last_scan, ..
+            }
+            | ActiveTask::ClearSelection {
+                target, last_scan, ..
+            },
+        ) => {
+            *target = None;
+            *last_scan = None;
+        }
+        Some(ActiveTask::Tunnel { .. }) => {
+            drop(task);
+            finish_block_task();
+        }
+        _ => {}
+    }
 }
 
 fn finish_block_task() {
@@ -1838,6 +1911,12 @@ fn place_build_block(
     {
         return true;
     }
+    let Some(existing) = block_id_at(server, level, placement.position) else {
+        return false;
+    };
+    if !observation::is_air_id(existing) && !navigation_settings().can_break(existing) {
+        return true;
+    }
     let block_name = placement
         .block
         .split_once('[')
@@ -1930,6 +2009,9 @@ fn excavate_block(
 ) -> Option<DigProgress> {
     let pos = [target.x, target.y, target.z];
     let state = level.block_state(server, pos)?;
+    if !navigation_settings().can_break(block_id_at(server, level, target)?) {
+        return None;
+    }
     let rate = if player.is_creative(server) == Some(true) {
         1.0
     } else {
@@ -2301,17 +2383,16 @@ fn apply_client_crosshair_action(client: &mut dyn ClientHost, use_item: bool) {
     };
     match target {
         mod_api::CrosshairTarget::Block { pos, .. } => {
-            let _ = client_block_action(
-                client,
-                player,
-                Position {
-                    x: pos.x,
-                    y: pos.y,
-                    z: pos.z,
-                },
-                use_item,
-                None,
-            );
+            let block = Position {
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+            };
+            if use_item {
+                let _ = client_use_block(client, player, block, None);
+            } else {
+                dig_client_block(client, player, block, None);
+            }
         }
         mod_api::CrosshairTarget::Entity { .. } => {
             set_client_key(
@@ -2362,10 +2443,7 @@ fn apply_client_settings_list(client: &mut dyn ClientHost) {
     let settings = navigation_settings();
     for name in NavigationSettings::names() {
         if let Some(value) = settings.get(name) {
-            let value = match value {
-                SettingValue::Bool(value) => value.to_string(),
-                SettingValue::Number(value) => value.to_string(),
-            };
+            let value = value.to_string();
             let _ = client.chat_line(Text::translate(
                 "sextant.setting.value",
                 vec![Text::literal(*name), Text::literal(&value)],
@@ -2479,10 +2557,7 @@ fn apply_server_settings_list(server: &mut dyn ServerHost, player: mod_api::Play
     let settings = navigation_settings();
     for name in NavigationSettings::names() {
         if let Some(value) = settings.get(name) {
-            let value = match value {
-                SettingValue::Bool(value) => value.to_string(),
-                SettingValue::Number(value) => value.to_string(),
-            };
+            let value = value.to_string();
             let _ = player.tell(
                 server,
                 Text::translate(
@@ -2613,10 +2688,7 @@ fn apply_server_look(server: &mut dyn ServerHost, player: mod_api::PlayerRef, ar
 
 fn setting_value_text(name: &str) -> Option<Text> {
     let value = navigation_settings().get(name)?;
-    let value = match value {
-        SettingValue::Bool(value) => value.to_string(),
-        SettingValue::Number(value) => value.to_string(),
-    };
+    let value = value.to_string();
     Some(Text::translate(
         "sextant.setting.value",
         vec![Text::literal(name), Text::literal(&value)],
@@ -3076,7 +3148,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             persist_waypoints(&snapshot);
         }
         "set" if args.len() == 2 => {
-            if let Some(value) = parse_setting_value(&args[1]) {
+            if let Some(value) = NavigationSettings::parse_value(&args[0], &args[1]) {
                 assign_setting(&args[0], value);
             }
         }
@@ -3088,7 +3160,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
         name if args.len() == 1 => {
             if args[0].eq_ignore_ascii_case("reset") {
                 reset_setting(name);
-            } else if let Some(value) = parse_setting_value(&args[0]) {
+            } else if let Some(value) = NavigationSettings::parse_value(name, &args[0]) {
                 assign_setting(name, value);
             }
         }
@@ -3980,14 +4052,6 @@ fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
     [x, 0, z]
 }
 
-fn parse_setting_value(value: &str) -> Option<SettingValue> {
-    match value {
-        v if v.eq_ignore_ascii_case("true") => Some(SettingValue::Bool(true)),
-        v if v.eq_ignore_ascii_case("false") => Some(SettingValue::Bool(false)),
-        value => value.parse().ok().map(SettingValue::Number),
-    }
-}
-
 fn mine_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
     let first_count = args.first().and_then(|value| value.parse::<u32>().ok());
     let last_count = args.last().and_then(|value| value.parse::<u32>().ok());
@@ -4670,13 +4734,19 @@ mod tests {
 
     #[test]
     fn parses_setting_values_without_accepting_ambiguous_text() {
-        assert_eq!(parse_setting_value("true"), Some(SettingValue::Bool(true)));
         assert_eq!(
-            parse_setting_value("false"),
+            NavigationSettings::parse_value("allowBreak", "true"),
+            Some(SettingValue::Bool(true))
+        );
+        assert_eq!(
+            NavigationSettings::parse_value("allowBreak", "false"),
             Some(SettingValue::Bool(false))
         );
-        assert_eq!(parse_setting_value("32"), Some(SettingValue::Number(32.0)));
-        assert_eq!(parse_setting_value("yes"), None);
+        assert_eq!(
+            NavigationSettings::parse_value("maxFallHeight", "32"),
+            Some(SettingValue::Number(32.0))
+        );
+        assert_eq!(NavigationSettings::parse_value("allowBreak", "yes"), None);
     }
 
     #[test]
@@ -4852,14 +4922,25 @@ mod tests {
     }
 
     #[test]
-    fn client_actions_follow_break_and_place_settings() {
-        let mut settings = NavigationSettings::default();
-        assert!(client_action_allowed(&settings, false));
-        assert!(client_action_allowed(&settings, true));
-        settings.allow_break = false;
-        settings.allow_place = false;
-        assert!(!client_action_allowed(&settings, false));
-        assert!(!client_action_allowed(&settings, true));
+    fn denied_mining_target_is_rescanned_without_consuming_a_requested_block() {
+        let task = ActiveTask::Mine {
+            block: "dirt".into(),
+            remaining: Some(1),
+            target: Some(Position { x: 1, y: 2, z: 3 }),
+            last_scan: Some(Instant::now()),
+        };
+        active_task().replace(Some(task));
+        skip_denied_target();
+        assert!(matches!(
+            &*active_task().borrow(),
+            Some(ActiveTask::Mine {
+                remaining: Some(1),
+                target: None,
+                last_scan: None,
+                ..
+            })
+        ));
+        active_task().replace(None);
     }
 
     #[test]

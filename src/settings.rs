@@ -1,5 +1,49 @@
 use serde::{Deserialize, Serialize};
 
+/// Sorted resource locations. Settings snapshots share the list between player ticks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Vec<String>")]
+pub struct BlockList(std::sync::Arc<[String]>);
+
+impl Serialize for BlockList {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
+impl TryFrom<Vec<String>> for BlockList {
+    type Error = &'static str;
+
+    fn try_from(mut entries: Vec<String>) -> Result<Self, Self::Error> {
+        for id in &mut entries {
+            let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id.as_str()));
+            let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
+            if namespace.is_empty()
+                || path.is_empty()
+                || !namespace.bytes().all(valid)
+                || !path.bytes().all(|b| valid(b) || b == b'/')
+            {
+                return Err("invalid block resource location");
+            }
+            if namespace == "minecraft" && id.contains(':') {
+                *id = path.to_owned();
+            }
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        Ok(Self(entries.into()))
+    }
+}
+
+impl BlockList {
+    fn contains(&self, id: &str) -> bool {
+        let key = id.strip_prefix("minecraft:").unwrap_or(id);
+        self.0
+            .binary_search_by(|entry| entry.as_str().cmp(key))
+            .is_ok()
+    }
+}
+
 /// Navigation settings use Baritone-compatible names so existing profiles can be translated without a
 /// second vocabulary. The values are consumed by the clean-room planner and action executor.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -11,6 +55,14 @@ pub struct NavigationSettings {
     pub prefix_control: bool,
     #[serde(rename = "allowBreak")]
     pub allow_break: bool,
+    #[serde(rename = "allowBreakAnyway")]
+    pub allow_break_anyway: BlockList,
+    #[serde(rename = "blocksToDisallowBreaking")]
+    pub blocks_to_disallow_breaking: BlockList,
+    #[serde(rename = "blocksToAvoidBreaking")]
+    pub blocks_to_avoid_breaking: BlockList,
+    #[serde(rename = "avoidBreakingMultiplier")]
+    pub avoid_breaking_multiplier: f64,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
@@ -65,6 +117,15 @@ impl Default for NavigationSettings {
             chat_control: false,
             prefix_control: true,
             allow_break: true,
+            allow_break_anyway: BlockList::default(),
+            blocks_to_disallow_breaking: BlockList::default(),
+            blocks_to_avoid_breaking: BlockList::try_from(
+                ["crafting_table", "furnace", "chest", "trapped_chest"]
+                    .map(String::from)
+                    .to_vec(),
+            )
+            .expect("valid default block ids"),
+            avoid_breaking_multiplier: 0.1,
             allow_place: true,
             allow_inventory: true,
             allow_sprint: true,
@@ -96,6 +157,18 @@ impl Default for NavigationSettings {
 pub enum SettingValue {
     Bool(bool),
     Number(f64),
+    Blocks(BlockList),
+}
+
+impl std::fmt::Display for SettingValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Number(n) => write!(f, "{n}"),
+            Self::Blocks(items) if items.0.is_empty() => f.write_str("[]"),
+            Self::Blocks(items) => f.write_str(&items.0.join(",")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,8 +178,43 @@ pub enum SettingError {
 }
 
 impl NavigationSettings {
+    pub(crate) fn may_excavate(&self) -> bool {
+        self.allow_break || !self.allow_break_anyway.0.is_empty()
+    }
+
+    pub(crate) fn can_break(&self, id: &str) -> bool {
+        !self.blocks_to_disallow_breaking.contains(id)
+            && (self.allow_break || self.allow_break_anyway.contains(id))
+    }
+
+    pub(crate) fn break_speed_multiplier(&self, id: &str) -> f64 {
+        if self.blocks_to_avoid_breaking.contains(id) {
+            self.avoid_breaking_multiplier
+        } else {
+            1.0
+        }
+    }
+
+    pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
+        match canonical_name(name)? {
+            "allowBreakAnyway" | "blocksToDisallowBreaking" | "blocksToAvoidBreaking" => {
+                let ids = if text.is_empty() || text == "[]" {
+                    Vec::new()
+                } else {
+                    text.split(',').map(|s| s.trim().to_owned()).collect()
+                };
+                BlockList::try_from(ids).ok().map(SettingValue::Blocks)
+            }
+            _ if text.eq_ignore_ascii_case("true") => Some(SettingValue::Bool(true)),
+            _ if text.eq_ignore_ascii_case("false") => Some(SettingValue::Bool(false)),
+            _ => text.parse().ok().map(SettingValue::Number),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), SettingError> {
-        if self.max_search_nodes == 0
+        if !self.avoid_breaking_multiplier.is_finite()
+            || self.avoid_breaking_multiplier < 0.0
+            || self.max_search_nodes == 0
             || !self.follow_offset_distance.is_finite()
             || self.follow_offset_distance < 0.0
             || !self.follow_offset_direction.is_finite()
@@ -134,6 +242,14 @@ impl NavigationSettings {
             "chatControl" => Some(SettingValue::Bool(self.chat_control)),
             "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
+            "allowBreakAnyway" => Some(SettingValue::Blocks(self.allow_break_anyway.clone())),
+            "blocksToAvoidBreaking" => {
+                Some(SettingValue::Blocks(self.blocks_to_avoid_breaking.clone()))
+            }
+            "blocksToDisallowBreaking" => Some(SettingValue::Blocks(
+                self.blocks_to_disallow_breaking.clone(),
+            )),
+            "avoidBreakingMultiplier" => Some(SettingValue::Number(self.avoid_breaking_multiplier)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowInventory" => Some(SettingValue::Bool(self.allow_inventory)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
@@ -171,6 +287,16 @@ impl NavigationSettings {
             ("chatControl", SettingValue::Bool(value)) => self.chat_control = value,
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
+            ("allowBreakAnyway", SettingValue::Blocks(items)) => self.allow_break_anyway = items,
+            ("blocksToAvoidBreaking", SettingValue::Blocks(items)) => {
+                self.blocks_to_avoid_breaking = items
+            }
+            ("blocksToDisallowBreaking", SettingValue::Blocks(items)) => {
+                self.blocks_to_disallow_breaking = items
+            }
+            ("avoidBreakingMultiplier", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
+                self.avoid_breaking_multiplier = n
+            }
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowInventory", SettingValue::Bool(value)) => self.allow_inventory = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
@@ -247,7 +373,7 @@ impl NavigationSettings {
     pub fn toggle(&mut self, name: &str) -> Result<(), SettingError> {
         match self.get(name) {
             Some(SettingValue::Bool(value)) => self.set(name, SettingValue::Bool(!value)),
-            Some(SettingValue::Number(_)) => Err(SettingError::InvalidValue),
+            Some(_) => Err(SettingError::InvalidValue),
             None => Err(SettingError::Unknown),
         }
     }
@@ -257,6 +383,10 @@ const SETTING_NAMES: &[&str] = &[
     "chatControl",
     "prefixControl",
     "allowBreak",
+    "allowBreakAnyway",
+    "blocksToAvoidBreaking",
+    "blocksToDisallowBreaking",
+    "avoidBreakingMultiplier",
     "allowPlace",
     "allowInventory",
     "allowSprint",
@@ -282,7 +412,7 @@ const SETTING_NAMES: &[&str] = &[
     "axisHeight",
 ];
 
-fn canonical_name(name: &str) -> Option<&'static str> {
+pub(crate) fn canonical_name(name: &str) -> Option<&'static str> {
     SETTING_NAMES
         .iter()
         .copied()
@@ -293,6 +423,71 @@ fn canonical_name(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_lists_round_trip_and_disallow_takes_precedence() {
+        let mut settings: NavigationSettings = serde_json::from_str(
+            r#"{
+            "allowBreak":false,
+            "allowBreakAnyway":["dirt","minecraft:dirt","example:rock"],
+            "blocksToDisallowBreaking":["example:rock"]
+        }"#,
+        )
+        .unwrap();
+        assert!(settings.can_break("minecraft:dirt"));
+        assert!(!settings.can_break("stone"));
+        assert!(!settings.can_break("example:rock"));
+        assert_eq!(
+            settings.get("allowBreakAnyway").unwrap().to_string(),
+            "dirt,example:rock"
+        );
+        settings
+            .set(
+                "blocksToDisallowBreaking",
+                NavigationSettings::parse_value("blocksToDisallowBreaking", "minecraft:dirt,chest")
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(!settings.can_break("dirt"));
+        assert!(settings.can_break("example:rock"));
+        settings
+            .set("allowBreak", SettingValue::Bool(true))
+            .unwrap();
+        assert!(settings.can_break("stone"));
+        assert!(!settings.can_break("minecraft:chest"));
+        assert_eq!(
+            settings,
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap()
+        );
+        assert!(
+            serde_json::from_str::<NavigationSettings>(r#"{"allowBreakAnyway":["a::b"]}"#).is_err()
+        );
+        assert!(NavigationSettings::parse_value("blocksToAvoidBreaking", "dirt,,stone").is_none());
+        settings
+            .set(
+                "blocksToDisallowBreaking",
+                NavigationSettings::parse_value("BLOCKSTODISALLOWBREAKING", "[]").unwrap(),
+            )
+            .unwrap();
+        assert!(settings.can_break("chest"));
+    }
+
+    #[test]
+    fn avoidance_changes_only_the_speed_estimate_for_listed_blocks() {
+        let mut settings = NavigationSettings::default();
+        assert_eq!(settings.break_speed_multiplier("minecraft:chest"), 0.1);
+        assert_eq!(settings.break_speed_multiplier("minecraft:stone"), 1.0);
+        assert!(settings.can_break("chest"));
+        settings
+            .set("avoidBreakingMultiplier", SettingValue::Number(2.0))
+            .unwrap();
+        assert_eq!(settings.break_speed_multiplier("chest"), 2.0);
+        assert_eq!(settings.break_speed_multiplier("stone"), 1.0);
+        assert_eq!(
+            settings.set("avoidBreakingMultiplier", SettingValue::Number(-1.0)),
+            Err(SettingError::InvalidValue)
+        );
+    }
 
     #[test]
     fn settings_round_trip_with_baritone_names() {

@@ -108,6 +108,16 @@ pub fn find_non_air(
     center: Position,
     radius: i32,
 ) -> Option<Position> {
+    find_non_air_matching(host, level, center, radius, |_| true)
+}
+
+pub(crate) fn find_non_air_matching(
+    host: &dyn Host,
+    level: LevelRef,
+    center: Position,
+    radius: i32,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<Position> {
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
     for x in center.x - radius..=center.x + radius {
@@ -120,6 +130,9 @@ pub fn find_non_air(
                 let Some(id) = block.id(host) else {
                     continue;
                 };
+                if !allowed(id) {
+                    continue;
+                }
                 if is_air_id(id) || id == "minecraft:bedrock" {
                     continue;
                 }
@@ -143,6 +156,16 @@ pub fn find_non_air_box(
     min: Position,
     max: Position,
 ) -> Option<Position> {
+    find_non_air_box_matching(host, level, min, max, |_| true)
+}
+
+pub(crate) fn find_non_air_box_matching(
+    host: &dyn Host,
+    level: LevelRef,
+    min: Position,
+    max: Position,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<Position> {
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
     for x in min.x..=max.x {
@@ -154,6 +177,9 @@ pub fn find_non_air_box(
                 let Some(id) = block.id(host) else {
                     continue;
                 };
+                if !allowed(id) {
+                    continue;
+                }
                 if is_air_id(id) || id == "minecraft:bedrock" {
                     continue;
                 }
@@ -178,6 +204,17 @@ pub fn find_mature_crop(
     radius: i32,
     crop: &str,
 ) -> Option<Position> {
+    find_mature_crop_matching(host, level, center, radius, crop, |_| true)
+}
+
+pub(crate) fn find_mature_crop_matching(
+    host: &dyn Host,
+    level: LevelRef,
+    center: Position,
+    radius: i32,
+    crop: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<Position> {
     let requested = crop.strip_prefix("minecraft:").unwrap_or(crop);
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
@@ -191,6 +228,9 @@ pub fn find_mature_crop(
                 let Some(id) = actual.id(host) else {
                     continue;
                 };
+                if !allowed(id) {
+                    continue;
+                }
                 let Some((_block, maximum_age, _seed)) = mature_crop_spec(requested, id) else {
                     continue;
                 };
@@ -316,7 +356,7 @@ pub(crate) fn walk_tile(
     let feet_clear = is_traversable(host, level, position, settings);
     let head_clear = is_traversable(host, level, head, settings);
     if !feet_clear || !head_clear {
-        if !settings.allow_break {
+        if !settings.may_excavate() {
             return Tile::Blocked;
         }
         let Some(below) = position.y.checked_sub(1) else {
@@ -328,7 +368,7 @@ pub(crate) fn walk_tile(
         let mut cost = 0u32;
         for (pos, clear) in [(position, feet_clear), (head, head_clear)] {
             if !clear {
-                let Some(penalty) = break_cost(host, level, pos) else {
+                let Some(penalty) = break_cost(host, level, pos, settings) else {
                     return Tile::Blocked;
                 };
                 cost = cost.saturating_add(penalty);
@@ -347,8 +387,21 @@ pub(crate) fn walk_tile(
 }
 
 // Use native hardness to rank routes before the player's held tool is known.
-fn break_cost(host: &dyn Host, level: LevelRef, pos: Position) -> Option<u32> {
+fn break_cost(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: Position,
+    settings: &NavigationSettings,
+) -> Option<u32> {
     let at = [pos.x, pos.y, pos.z];
+    let id = level.block(host, at)?.id(host)?;
+    if !settings.can_break(id) {
+        return None;
+    }
+    let multiplier = settings.break_speed_multiplier(id);
+    if multiplier == 0.0 {
+        return None;
+    }
     let fluid = level.fluid_state(host, at)?;
     if fluid.fluid.id(host)? != "minecraft:empty" {
         return None;
@@ -360,10 +413,10 @@ fn break_cost(host: &dyn Host, level: LevelRef, pos: Position) -> Option<u32> {
     }
     // One block of walking costs 1000. A positive base cost favors open ground;
     // harder blocks make a longer walking detour worthwhile.
-    Some(1000u32.saturating_add((hardness * 6_000.0).ceil() as u32))
+    Some(1000u32.saturating_add((f64::from(hardness) * 6_000.0 / multiplier).ceil() as u32))
 }
 
-fn is_air_id(id: &str) -> bool {
+pub(crate) fn is_air_id(id: &str) -> bool {
     matches!(
         id,
         "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
@@ -381,7 +434,7 @@ fn block_id_matches_any(actual: &str, wanted: &str) -> bool {
         .any(|wanted| block_id_matches(actual, wanted))
 }
 
-fn block_key(id: &str) -> &str {
+pub(crate) fn block_key(id: &str) -> &str {
     id.strip_prefix("minecraft:").unwrap_or(id)
 }
 

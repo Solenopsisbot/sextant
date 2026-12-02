@@ -342,7 +342,7 @@ impl Planner {
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
         Self {
-            allow_break: settings.allow_break,
+            allow_break: settings.may_excavate(),
             refused: HashSet::new(),
             max_nodes: settings.max_search_nodes,
             allow_jump: settings.allow_jump,
