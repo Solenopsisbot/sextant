@@ -103,6 +103,15 @@ impl NavigationEngine {
     }
 
     pub fn tick(&mut self, grid: &Grid, current: Position) -> (NavigationState, NavigationStep) {
+        self.tick_window(grid, current, false)
+    }
+
+    pub(crate) fn tick_window(
+        &mut self,
+        grid: &Grid,
+        current: Position,
+        partial: bool,
+    ) -> (NavigationState, NavigationStep) {
         let Some(Goal::Position(goal)) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
@@ -113,7 +122,7 @@ impl NavigationEngine {
         }
 
         if self.route.is_none() {
-            match self.planner.plan(grid, current, goal) {
+            match self.planner.search(grid, current, goal, partial) {
                 Ok(route) => {
                     self.cursor = 0;
                     self.route = Some(route);
@@ -140,8 +149,8 @@ impl NavigationEngine {
         self.cursor = current_index;
         let next = route.positions.get(current_index + 1).copied();
         match next {
-            Some(next) => (self.state(), NavigationStep::MoveTo(next)),
-            None => {
+            Some(next) if grid.is_open(next) => (self.state(), NavigationStep::MoveTo(next)),
+            _ => {
                 self.route = None;
                 (
                     NavigationState::Walking { goal, remaining: 0 },
@@ -165,6 +174,39 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn distant_route_detours_then_continues_into_newly_observed_ground() {
+        let start = Position { x: 0, y: 64, z: 0 };
+        let goal = Position { x: 4, ..start };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        for x in 0..=2 {
+            grid.set(Position { x, z: 1, ..start }, Tile::Open);
+        }
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        let mut pos = start;
+        for x in 0..=2 {
+            let next = Position { x, z: 1, ..start };
+            assert_eq!(
+                engine.tick_window(&grid, pos, true).1,
+                NavigationStep::MoveTo(next)
+            );
+            pos = next;
+        }
+        assert_eq!(engine.tick_window(&grid, pos, true).1, NavigationStep::Hold);
+        assert_eq!(engine.goal(), Some(Goal::Position(goal)));
+        for x in 2..=4 {
+            grid.set(Position { x, ..start }, Tile::Open);
+        }
+        for x in 2..=4 {
+            let next = Position { x, ..start };
+            assert_eq!(engine.tick(&grid, pos).1, NavigationStep::MoveTo(next));
+            pos = next;
+        }
+        assert_eq!(engine.tick(&grid, pos).1, NavigationStep::Arrived);
     }
 
     #[test]

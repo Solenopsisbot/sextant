@@ -14,8 +14,10 @@ pub struct Position {
 }
 
 impl Position {
-    fn manhattan(self, other: Self) -> u32 {
-        self.x.abs_diff(other.x) + self.y.abs_diff(other.y) + self.z.abs_diff(other.z)
+    fn manhattan(self, other: Self) -> u64 {
+        u64::from(self.x.abs_diff(other.x))
+            + u64::from(self.y.abs_diff(other.y))
+            + u64::from(self.z.abs_diff(other.z))
     }
 }
 
@@ -42,7 +44,7 @@ impl Grid {
         self.tiles.insert(position, tile);
     }
 
-    fn is_open(&self, position: Position) -> bool {
+    pub(crate) fn is_open(&self, position: Position) -> bool {
         self.tiles.get(&position).copied().unwrap_or(Tile::Blocked) == Tile::Open
     }
 
@@ -138,7 +140,19 @@ impl Planner {
     }
 
     pub fn plan(&self, grid: &Grid, start: Position, goal: Position) -> Result<Route, PlanError> {
-        if !grid.is_open(start) || !grid.is_open(goal) {
+        self.search(grid, start, goal, false)
+    }
+
+    /// Search the loaded window for a route that gets closer to a distant goal.
+    /// Ties prefer fewer moves and then stable block order.
+    pub(crate) fn search(
+        &self,
+        grid: &Grid,
+        start: Position,
+        goal: Position,
+        partial: bool,
+    ) -> Result<Route, PlanError> {
+        if !grid.is_open(start) || (!partial && !grid.is_open(goal)) {
             return Err(PlanError::BlockedEndpoint);
         }
 
@@ -150,14 +164,20 @@ impl Planner {
             priority: start.manhattan(goal),
         });
 
+        let mut best = (start.manhattan(goal), 0, start);
+        let mut error = PlanError::Unreachable;
         while let Some(Node { position, .. }) = frontier.pop() {
             if position == goal {
                 return Ok(Route {
                     positions: reconstruct(&came_from, start, goal),
                 });
             }
+            if partial {
+                best = best.min((position.manhattan(goal), cost[&position], position));
+            }
             if cost.len() >= self.max_nodes {
-                return Err(PlanError::SearchBudgetExceeded);
+                error = PlanError::SearchBudgetExceeded;
+                break;
             }
 
             let mut consider = |next: Position| {
@@ -183,7 +203,7 @@ impl Planner {
                     came_from.insert(next, position);
                     frontier.push(Node {
                         position: next,
-                        priority: next_cost + next.manhattan(goal),
+                        priority: u64::from(next_cost) + next.manhattan(goal),
                     });
                 }
             };
@@ -208,14 +228,20 @@ impl Planner {
             }
         }
 
-        Err(PlanError::Unreachable)
+        if partial && best.2 != start {
+            Ok(Route {
+                positions: reconstruct(&came_from, start, best.2),
+            })
+        } else {
+            Err(error)
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Node {
     position: Position,
-    priority: u32,
+    priority: u64,
 }
 
 impl Ord for Node {

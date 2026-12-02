@@ -2166,9 +2166,6 @@ fn client_step(
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
-    if matches!(engine.state(), NavigationState::Idle) {
-        engine.set_goal(Goal::Position(target));
-    }
     planned_step(host, level, current, target, &mut engine)
 }
 
@@ -2180,9 +2177,6 @@ fn server_step(
     player: u128,
 ) -> ([f64; 3], bool) {
     with_server_navigation(player, |engine| {
-        if matches!(engine.state(), NavigationState::Idle) {
-            engine.set_goal(Goal::Position(target));
-        }
         planned_step(host, level, current, target, engine)
     })
 }
@@ -2199,12 +2193,16 @@ fn planned_step(
         y: current[1].floor() as i32,
         z: current[2].floor() as i32,
     };
-    let near_target = (target.x - current_block.x).abs() <= LOCAL_PLAN_RADIUS
-        && (target.y - current_block.y).abs() <= LOCAL_PLAN_RADIUS
-        && (target.z - current_block.z).abs() <= LOCAL_PLAN_RADIUS;
-    let Some(level) = level.filter(|_| near_target) else {
-        return (navigation::direct_step(current, target), false);
+    if engine.goal() != Some(Goal::Position(target)) {
+        engine.set_goal(Goal::Position(target));
+    }
+    let Some(level) = level else {
+        return ([0.0; 3], false);
     };
+    let radius = LOCAL_PLAN_RADIUS as u32;
+    let distant = target.x.abs_diff(current_block.x) > radius
+        || target.y.abs_diff(current_block.y) > radius
+        || target.z.abs_diff(current_block.z) > radius;
     let grid = observation::observe_walk_grid(
         host,
         level,
@@ -2213,7 +2211,7 @@ fn planned_step(
         LOCAL_PLAN_RADIUS,
         &navigation_settings(),
     );
-    match engine.tick(&grid, current_block).1 {
+    match engine.tick_window(&grid, current_block, distant).1 {
         NavigationStep::MoveTo(next) => (
             navigation::direct_step(current, next),
             jump_required(current_block, next, &navigation_settings()),
