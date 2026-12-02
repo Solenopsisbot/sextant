@@ -192,6 +192,9 @@ pub fn navigation_settings() -> NavigationSettings {
 
 /// Replaces the live navigation settings and refreshes every client and server planner.
 pub fn replace_navigation_settings(settings: NavigationSettings) {
+    if settings.validate().is_err() {
+        return;
+    }
     *NAVIGATION_SETTINGS
         .get_or_init(|| Mutex::new(load_navigation_settings()))
         .lock()
@@ -208,6 +211,7 @@ fn load_navigation_settings() -> NavigationSettings {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|settings: &NavigationSettings| settings.validate().is_ok())
         .unwrap_or(defaults)
 }
 

@@ -146,6 +146,9 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
         ("POST", "/settings") => {
             match serde_json::from_slice::<crate::NavigationSettings>(&request.body) {
                 Ok(settings) => {
+                    if settings.validate().is_err() {
+                        return (400, r#"{"error":"invalid_settings"}"#.to_owned());
+                    }
                     crate::replace_navigation_settings(settings.clone());
                     json_response(&ControlResponse::Settings {
                         request_id: "http-settings".to_owned(),
@@ -436,6 +439,23 @@ mod tests {
             path: "/settings".to_owned(),
             headers: HashMap::new(),
             body: b"not-json".to_vec(),
+        };
+        assert_eq!(
+            route_http(&request, &hub),
+            (400, r#"{"error":"invalid_settings"}"#.to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_direct_settings_updates() {
+        let hub = ControlHub::default();
+        let mut settings = crate::NavigationSettings::default();
+        settings.max_search_nodes = 0;
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/settings".to_owned(),
+            headers: HashMap::new(),
+            body: serde_json::to_vec(&settings).unwrap(),
         };
         assert_eq!(
             route_http(&request, &hub),

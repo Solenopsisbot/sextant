@@ -102,6 +102,17 @@ pub enum SettingError {
 }
 
 impl NavigationSettings {
+    pub fn validate(&self) -> Result<(), SettingError> {
+        if self.max_search_nodes == 0
+            || !self.follow_offset_distance.is_finite()
+            || self.follow_offset_distance < 0.0
+            || !self.follow_offset_direction.is_finite()
+        {
+            return Err(SettingError::InvalidValue);
+        }
+        Ok(())
+    }
+
     pub fn names() -> &'static [&'static str] {
         SETTING_NAMES
     }
@@ -401,5 +412,18 @@ mod tests {
             .set("ALLOWBREAK", SettingValue::Bool(true))
             .unwrap();
         assert_eq!(settings.get("allowbreak"), Some(SettingValue::Bool(true)));
+    }
+
+    #[test]
+    fn full_settings_validation_rejects_invalid_search_and_offset_values() {
+        let mut settings = NavigationSettings::default();
+        assert!(settings.validate().is_ok());
+        settings.max_search_nodes = 0;
+        assert_eq!(settings.validate(), Err(SettingError::InvalidValue));
+        settings.max_search_nodes = 1;
+        settings.follow_offset_distance = -1.0;
+        assert_eq!(settings.validate(), Err(SettingError::InvalidValue));
+        settings.follow_offset_distance = f64::NAN;
+        assert_eq!(settings.validate(), Err(SettingError::InvalidValue));
     }
 }
