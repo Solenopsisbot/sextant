@@ -3286,6 +3286,23 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 scope,
             );
         }
+        "blacklist" if args.is_empty() => {
+            let block = active_task()
+                .lock()
+                .expect("Sextant task state poisoned")
+                .as_ref()
+                .and_then(|task| match task {
+                    ActiveTask::Find { block, .. } | ActiveTask::Mine { block, .. } => {
+                        Some(block.clone())
+                    }
+                    _ => None,
+                });
+            if let Some(block) = block {
+                apply_blacklist_command(&[block], scope);
+                *active_goal().lock().expect("Sextant goal state poisoned") = None;
+                stop_navigation_for_scope(scope);
+            }
+        }
         "blacklist" if (1..=2).contains(&args.len()) => {
             apply_blacklist_command(args, scope);
         }
@@ -5164,6 +5181,13 @@ mod tests {
             RequestKind::Command {
                 name: "blacklist".to_owned(),
                 args: vec!["add".to_owned(), "minecraft:bedrock".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#blacklist").unwrap().kind,
+            RequestKind::Command {
+                name: "blacklist".to_owned(),
+                args: Vec::new(),
             }
         );
     }

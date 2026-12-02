@@ -142,7 +142,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "blacklist",
         aliases: &[],
-        usage: "blacklist <block>|add <block>|remove <block>|clear",
+        usage: "blacklist [block]|add <block>|remove <block>|clear",
     },
     CommandSpec {
         name: "portal",
@@ -336,6 +336,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant axis",
     "sextant find <block:word>",
     "sextant blacklist <block:word>",
+    "sextant blacklist",
     "sextant blacklist add <block:word>",
     "sextant blacklist remove <block:word>",
     "sextant blacklist clear",
@@ -474,6 +475,10 @@ mod tests {
         assert_eq!(
             find_command("rightclick").map(|command| command.usage),
             Some("rightclick")
+        );
+        assert_eq!(
+            find_command("blacklist").map(|command| command.usage),
+            Some("blacklist [block]|add <block>|remove <block>|clear")
         );
         assert_eq!(
             find_command("build").map(|command| command.usage),
