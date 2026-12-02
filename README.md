@@ -47,7 +47,7 @@ selects the nearest unloaded chunk in deterministic rings around its origin, and
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
 `[{"x":0,"z":0}]`. Listed chunks are skipped in normal mode, while `invert` restricts exploration to listed chunks.
-`blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
+`blacklist` stops the current find or mine block type, while `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
 find and mine targets to the submitting player. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
 or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint list`
 for the current process. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
