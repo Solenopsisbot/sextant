@@ -23,7 +23,8 @@ The current v2 slice contains the configuration contract, a standalone determini
 loaded-world observation, a native Sunrise entrypoint, client and server `/sextant` command registration, and
 collision-aware goal stepping on both logical sides. Distant goals use successive A* routes through loaded terrain. The planner checks headroom and support, then rechecks the next tile as the player walks.
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
-position and also waits for `path`. `goal x z` and `goto x z` retain the current player height. `goto x y z` stores
+position and also waits for `path`. Use `goal x z` or `goto x z` to reach a column at any walkable height.
+Use `goal y` or `goto y` to reach a walkable block at a height in any column. `goto x y z` stores
 the goal and starts walking immediately. `invert` creates an escape target in the opposite direction from the current
 goal and starts walking toward it.
 Navigation honors the `allowSprint`, `sprintAscends`, `sprintJumping`, `sprintJumpingDiagonals`, `allowJump`, `assumeStep`, `allowParkour`, `allowParkourAscend`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
@@ -123,7 +124,7 @@ Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status
 server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
 steps after the current block. It is `null` while a goal has not been planned or is no longer active.
-For example, a targeted navigation request is
+For a `go` request, supply `x`, `y`, and `z` for a block, just `x` and `z` for a column, or just `y` for a height. The `goal` in state responses uses the same coordinate fields. For example, a targeted navigation request is
 
 ```json
 {"request_id":"r1","player":123,"type":"go","target":{"x":10,"y":64,"z":-4}}

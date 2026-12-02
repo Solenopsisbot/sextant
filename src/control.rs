@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::planner::Position;
+use crate::planner::{Goal, Position};
 use crate::settings::NavigationSettings;
 
 /// Transport-neutral commands shared by the HTTP and WebSocket adapters.
@@ -13,7 +13,7 @@ use crate::settings::NavigationSettings;
 pub enum RequestKind {
     Status,
     Stop,
-    Go { target: Position },
+    Go { target: Goal },
     Command { name: String, args: Vec<String> },
 }
 
@@ -74,7 +74,7 @@ pub struct ControlHub {
 pub struct AgentState {
     pub position: Option<Position>,
     pub active: bool,
-    pub goal: Option<Position>,
+    pub goal: Option<Goal>,
     pub pathing: bool,
     pub remaining: Option<usize>,
     pub task: Option<String>,
@@ -190,7 +190,7 @@ pub enum ControlResponse {
         player: Option<u128>,
         position: Option<Position>,
         active: bool,
-        goal: Option<Position>,
+        goal: Option<Goal>,
         pathing: bool,
         remaining: Option<usize>,
         task: Option<String>,
@@ -232,6 +232,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn go_preserves_the_constrained_axes_over_json() {
+        for coords in [
+            serde_json::json!({"x":5,"z":-7}),
+            serde_json::json!({"y":71}),
+            serde_json::json!({"x":5,"y":71,"z":-7}),
+        ] {
+            let request = serde_json::json!({"type":"go", "target": coords});
+            let decoded: RequestKind = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+        }
+        for invalid in [
+            serde_json::json!({"x":5}),
+            serde_json::json!({"x":5,"y":71}),
+        ] {
+            assert!(
+                serde_json::from_value::<RequestKind>(
+                    serde_json::json!({"type":"go","target":invalid})
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn requests_round_trip_as_json() {
         let request = ControlRequest {
             request_id: "r-1".to_owned(),
@@ -241,7 +265,8 @@ mod tests {
                     x: 10,
                     y: 64,
                     z: -4,
-                },
+                }
+                .into(),
             },
         };
         let encoded = serde_json::to_string(&request).unwrap();
@@ -332,7 +357,7 @@ mod tests {
             AgentState {
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
-                goal: Some(Position { x: 8, y: 9, z: 10 }),
+                goal: Some(Position { x: 8, y: 9, z: 10 }.into()),
                 pathing: true,
                 remaining: Some(4),
                 task: Some("follow".to_owned()),
@@ -360,7 +385,7 @@ mod tests {
                 player: Some(22),
                 position: Some(Position { x: 7, y: 8, z: 9 }),
                 active: false,
-                goal: Some(Position { x: 8, y: 9, z: 10 }),
+                goal: Some(Position { x: 8, y: 9, z: 10 }.into()),
                 pathing: true,
                 remaining: Some(4),
                 task: Some("follow".to_owned()),

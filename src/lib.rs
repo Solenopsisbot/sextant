@@ -41,7 +41,7 @@ use serde::Deserialize;
 // works on its thread's copy until it publishes the submitting player's state.
 thread_local! {
     static CLIENT_NAVIGATION_JUMP: Cell<bool> = const { Cell::new(false) };
-    static ACTIVE_GOAL: Cell<Option<Position>> = const { Cell::new(None) };
+    static ACTIVE_GOAL: Cell<Option<Goal>> = const { Cell::new(None) };
     static ACTIVE_PATHING: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_PAUSED: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_TASK: Rc<RefCell<Option<ActiveTask>>> = Rc::default();
@@ -151,7 +151,7 @@ struct ExploreFilterPoint {
 
 #[derive(Default)]
 struct ServerPlayerState {
-    goal: Option<Position>,
+    goal: Option<Goal>,
     pathing: bool,
     task: Option<ActiveTask>,
     paused: bool,
@@ -331,7 +331,8 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
                             x: target[0].floor() as i32,
                             y: target[1].floor() as i32,
                             z: target[2].floor() as i32,
-                        },
+                        }
+                        .into(),
                     },
                 );
                 Ok(0)
@@ -354,7 +355,7 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
                 enqueue_server_request(
                     player.uuid(),
                     RequestKind::Command {
-                        name: "find".to_owned(),
+                        name: "goto".to_owned(),
                         args: vec![block.clone()],
                     },
                 );
@@ -649,15 +650,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     .expect("Sextant navigation state poisoned")
                     .stop();
             }
-            RequestKind::Go { target } => {
-                ACTIVE_GOAL.set(Some(target));
-                ACTIVE_PATHING.set(true);
-                active_task().replace(None);
-                client_navigation()
-                    .lock()
-                    .expect("Sextant navigation state poisoned")
-                    .set_goal(Goal::Position(target));
-            }
+            RequestKind::Go { target } => begin_goal_for_scope(target, None),
             RequestKind::Status => apply_client_status(client, event.player),
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
@@ -684,26 +677,8 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             {
                 apply_client_crosshair_action(client, name == "rightclick");
             }
-            RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
-                if let Some(position) = event.player.entity().position(client) {
-                    set_goal_only(block_position(position));
-                }
-            }
-            RequestKind::Command { name, args }
-                if matches!(name.as_str(), "goto" | "go") && args.len() == 3 =>
-            {
-                let current = event.player.entity().position(client).map(block_position);
-                if let Some(target) = parse_relative_position(&args, current) {
-                    begin_goal(target);
-                }
-            }
-            RequestKind::Command { name, args }
-                if name == "goal" && (args.len() == 1 || args.len() == 2) =>
-            {
-                let current = event.player.entity().position(client).map(block_position);
-                if let Some(target) = parse_goal_position(&args, current) {
-                    set_goal_only(target);
-                }
+            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
+                apply_client_status(client, event.player);
             }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = client.chat_line(route_progress_text(None));
@@ -718,9 +693,6 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
-            }
-            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
-                apply_client_status(client, event.player);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "waypoints" | "wp")
@@ -776,7 +748,12 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "home" && args.len() <= 1 => {
                 apply_waypoint_command("go", args.first().map_or("home", String::as_str), None);
             }
-            RequestKind::Command { name, args } => apply_command(&name, &args, None),
+            RequestKind::Command { name, args } => apply_command(
+                &name,
+                &args,
+                None,
+                event.player.entity().position(client).map(block_position),
+            ),
         }
     }
     let Some(current) = event.player.entity().position(client) else {
@@ -806,7 +783,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     };
-    let (delta, jump) = client_step(client, level, current, target);
+    let (delta, jump, arrived) = client_step(client, level, current, target);
     CLIENT_NAVIGATION_JUMP.set(jump);
     set_client_sprint(client, should_sprint(&navigation_settings(), delta));
     // Entity.move updates the ground flag. Let vanilla consume the jump input
@@ -820,7 +797,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             .flatten()
             .unwrap_or([0.0; 3])
     };
-    if at_goal(current, target) {
+    if arrived {
         if let Some((position, wanted)) = active_client_break_target() {
             if !client_action_allowed(&navigation_settings(), false) {
                 ACTIVE_GOAL.set(None);
@@ -1054,7 +1031,7 @@ fn load_server_player_state(player_id: u128) {
 
 fn sync_server_navigation(player_id: u128) {
     let pathing = ACTIVE_PATHING.get();
-    let goal = (ACTIVE_GOAL.get()).map(Goal::Position);
+    let goal = ACTIVE_GOAL.get();
     with_server_navigation(player_id, |navigation| {
         if !pathing {
             navigation.stop();
@@ -1100,14 +1077,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 ACTIVE_PAUSED.set(false);
                 stop_server_navigation(player_id);
             }
-            RequestKind::Go { target } => {
-                ACTIVE_GOAL.set(Some(target));
-                ACTIVE_PATHING.set(true);
-                active_task().replace(None);
-                with_server_navigation(player_id, |navigation| {
-                    navigation.set_goal(Goal::Position(target));
-                });
-            }
+            RequestKind::Go { target } => begin_goal_for_scope(target, Some(player_id)),
             RequestKind::Status => apply_server_status(server, event.player),
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
@@ -1136,26 +1106,8 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "look" && args.len() == 2 => {
                 apply_server_look(server, event.player, &args);
             }
-            RequestKind::Command { name, args } if name == "goal" && args.is_empty() => {
-                if let Some(position) = event.player.entity().position(server) {
-                    set_goal_only_for_scope(block_position(position), Some(player_id));
-                }
-            }
-            RequestKind::Command { name, args }
-                if matches!(name.as_str(), "goto" | "go") && args.len() == 3 =>
-            {
-                let current = event.player.entity().position(server).map(block_position);
-                if let Some(target) = parse_relative_position(&args, current) {
-                    begin_goal_for_scope(target, Some(player_id));
-                }
-            }
-            RequestKind::Command { name, args }
-                if name == "goal" && (args.len() == 1 || args.len() == 2) =>
-            {
-                let current = event.player.entity().position(server).map(block_position);
-                if let Some(target) = parse_goal_position(&args, current) {
-                    set_goal_only_for_scope(target, Some(player_id));
-                }
+            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
+                apply_server_status(server, event.player);
             }
             RequestKind::Command { name, args } if name == "help" && args.len() <= 1 => {
                 apply_server_help(server, event.player, &args);
@@ -1185,9 +1137,6 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
                 apply_server_render(server, event.player);
-            }
-            RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
-                apply_server_status(server, event.player);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "waypoint" | "waypoints" | "wp")
@@ -1253,7 +1202,12 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 );
             }
             RequestKind::Command { name, args } => {
-                apply_command(&name, &args, Some(player_id));
+                apply_command(
+                    &name,
+                    &args,
+                    Some(player_id),
+                    event.player.entity().position(server).map(block_position),
+                );
             }
         }
     }
@@ -1287,7 +1241,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
-    let (delta, jump) = server_step(server, level, current, target, player_id);
+    let (delta, jump, arrived) = server_step(server, level, current, target, player_id);
     set_server_jumping(server, entity, jump);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = if jump && entity.on_ground(server) == Some(true) {
@@ -1303,7 +1257,7 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             .move_by(server, [delta[0], 0.0, delta[2]], MoveCause::SelfMovement)
             .unwrap_or([0.0; 3])
     };
-    if at_goal(current, target) {
+    if arrived {
         let mine = active_mine_target();
         let farm = active_farm_target();
         let build = active_build_target();
@@ -1379,7 +1333,7 @@ fn resolve_find_task(
             })
             .filter(|pos| !within_follow_radius(current, *pos, settings.follow_radius))
             .map(block_position);
-        if ACTIVE_GOAL.replace(next).is_some() && next.is_none() {
+        if ACTIVE_GOAL.replace(next.map(Goal::Position)).is_some() && next.is_none() {
             stop_navigation_for_scope(scope);
         }
         return;
@@ -1608,7 +1562,7 @@ fn resolve_find_task(
             target
         }
     };
-    ACTIVE_GOAL.set(Some(goal));
+    ACTIVE_GOAL.set(Some(goal.into()));
 }
 
 fn finish_block_task() {
@@ -1896,10 +1850,6 @@ fn offset_position(target: [f64; 3], distance: f64, direction: f32) -> [f64; 3] 
     ]
 }
 
-fn at_goal(current: [f64; 3], target: Position) -> bool {
-    navigation::direct_step(current, target) == [0.0; 3]
-}
-
 fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> bool {
     let dx = current[0] - target[0];
     let dz = current[2] - target[2];
@@ -1910,8 +1860,8 @@ fn client_step(
     host: &dyn ClientHost,
     level: Option<LevelRef>,
     current: [f64; 3],
-    target: Position,
-) -> ([f64; 3], bool) {
+    target: Goal,
+) -> ([f64; 3], bool, bool) {
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
@@ -1922,9 +1872,9 @@ fn server_step(
     host: &dyn ServerHost,
     level: Option<LevelRef>,
     current: [f64; 3],
-    target: Position,
+    target: Goal,
     player: u128,
-) -> ([f64; 3], bool) {
+) -> ([f64; 3], bool, bool) {
     with_server_navigation(player, |engine| {
         planned_step(host, level, current, target, engine)
     })
@@ -1934,24 +1884,25 @@ fn planned_step(
     host: &dyn mod_api::Host,
     level: Option<LevelRef>,
     current: [f64; 3],
-    target: Position,
+    target: Goal,
     engine: &mut NavigationEngine,
-) -> ([f64; 3], bool) {
+) -> ([f64; 3], bool, bool) {
     let current_block = Position {
         x: current[0].floor() as i32,
         y: current[1].floor() as i32,
         z: current[2].floor() as i32,
     };
-    if engine.goal() != Some(Goal::Position(target)) {
-        engine.set_goal(Goal::Position(target));
+    if engine.goal() != Some(target) {
+        engine.set_goal(target);
     }
     let Some(level) = level else {
-        return ([0.0; 3], false);
+        return ([0.0; 3], false, false);
     };
     let radius = LOCAL_PLAN_RADIUS as u32;
-    let distant = target.x.abs_diff(current_block.x) > radius
-        || target.y.abs_diff(current_block.y) > radius
-        || target.z.abs_diff(current_block.z) > radius;
+    let projected = target.project(current_block);
+    let distant = projected.x.abs_diff(current_block.x) > radius
+        || projected.y.abs_diff(current_block.y) > radius
+        || projected.z.abs_diff(current_block.z) > radius;
     let settings = navigation_settings();
     let (_, step) = engine.advance(
         current_block,
@@ -1972,9 +1923,16 @@ fn planned_step(
         NavigationStep::MoveTo(next) => (
             navigation::direct_step(current, next),
             jump_required(current_block, next, &settings),
+            false,
         ),
-        NavigationStep::Arrived => (navigation::direct_step(current, target), false),
-        NavigationStep::Hold => ([0.0; 3], false),
+        NavigationStep::Arrived => {
+            if let Goal::Height { y } = target {
+                return ([0.0; 3], false, (current[1] - f64::from(y)).abs() <= 0.05);
+            }
+            let delta = navigation::direct_step(current, projected);
+            (delta, false, delta == [0.0; 3])
+        }
+        NavigationStep::Hold => ([0.0; 3], false, false),
     }
 }
 
@@ -2171,11 +2129,10 @@ fn store_directional_goal(
     }
     let angle = f64::from(yaw).to_radians();
     set_goal_only_for_scope(
-        block_position([
-            position[0] - angle.sin() * distance,
-            position[1],
-            position[2] + angle.cos() * distance,
-        ]),
+        Goal::Column {
+            x: (position[0] - angle.sin() * distance).floor() as i32,
+            z: (position[2] + angle.cos() * distance).floor() as i32,
+        },
         scope,
     );
 }
@@ -2553,10 +2510,9 @@ fn status_text(position: Option<[f64; 3]>) -> Text {
             )
         },
     );
-    let goal = ACTIVE_GOAL.get().map_or_else(
-        || "none".to_owned(),
-        |goal| format!("{} {} {}", goal.x, goal.y, goal.z),
-    );
+    let goal = ACTIVE_GOAL
+        .get()
+        .map_or_else(|| "none".to_owned(), |goal| goal.to_string());
     let task = active_task_name().unwrap_or_else(|| "none".to_owned());
     Text::translate(
         "sextant.status",
@@ -2670,7 +2626,7 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
         .teleport_to_level(server, dimension, [x, y, z], None);
 }
 
-fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
+fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Option<Position>) {
     match name {
         "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
             ACTIVE_GOAL.set(None);
@@ -2695,52 +2651,23 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 scope,
             );
         }
-        "goto" | "go" if args.len() == 1 => {
-            if let Some(target) = waypoint_position(scope, &args[0]) {
-                begin_goal_for_scope(target, scope);
-            } else if let Some(base) = remembered_position(scope) {
-                if let Some(y) = parse_coordinate_or_absolute(&args[0], Some(base.y)) {
-                    begin_goal_for_scope(
-                        Position {
-                            x: base.x,
-                            y,
-                            z: base.z,
-                        },
-                        scope,
-                    );
+        "goto" | "go" if !args.is_empty() => {
+            if let Some(goal) = parse_coordinate_goal(args, current) {
+                begin_goal_for_scope(goal, scope);
+            } else if let [name] = args {
+                if let Some(target) = waypoint_position(scope, name) {
+                    begin_goal_for_scope(target, scope);
                 } else {
                     begin_task_for_scope(
                         ActiveTask::Find {
-                            block: args[0].clone(),
+                            block: name.clone(),
                             target: None,
                             last_scan: None,
                         },
                         scope,
                     );
                 }
-            } else {
-                begin_task_for_scope(
-                    ActiveTask::Find {
-                        block: args[0].clone(),
-                        target: None,
-                        last_scan: None,
-                    },
-                    scope,
-                );
             }
-        }
-        "goto" | "go" if args.len() == 2 => {
-            let Some(base) = remembered_position(scope) else {
-                return;
-            };
-            let (Some(x), Some(z)) = (
-                parse_coordinate(&args[0], base.x),
-                parse_coordinate(&args[1], base.z),
-            ) else {
-                return;
-            };
-            let y = base.y;
-            begin_goal_for_scope(Position { x, y, z }, scope);
         }
         "mine" if !args.is_empty() => {
             let Some((block, remaining)) = mine_arguments(args) else {
@@ -2890,46 +2817,15 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             };
             begin_goal_for_scope(target, scope);
         }
-        "go" if args.len() == 3 => {
-            let Some(target) = parse_position(args) else {
-                return;
-            };
-            begin_goal_for_scope(target, scope);
+        "goal" if args.is_empty() => {
+            if let Some(pos) = current {
+                set_goal_only_for_scope(pos, scope);
+            }
         }
-        "goal" if args.len() == 1 => {
-            let Some(base) = remembered_position(scope) else {
-                return;
-            };
-            let Some(y) = parse_coordinate_or_absolute(&args[0], Some(base.y)) else {
-                return;
-            };
-            set_goal_only_for_scope(
-                Position {
-                    x: base.x,
-                    y,
-                    z: base.z,
-                },
-                scope,
-            );
-        }
-        "goal" if args.len() == 3 => {
-            let Some(target) = parse_relative_position(args, remembered_position(scope)) else {
-                return;
-            };
-            set_goal_only_for_scope(target, scope);
-        }
-        "goal" if args.len() == 2 => {
-            let Some(base) = remembered_position(scope) else {
-                return;
-            };
-            let (Some(x), Some(z)) = (
-                parse_coordinate(&args[0], base.x),
-                parse_coordinate(&args[1], base.z),
-            ) else {
-                return;
-            };
-            let y = base.y;
-            set_goal_only_for_scope(Position { x, y, z }, scope);
+        "goal" => {
+            if let Some(goal) = parse_coordinate_goal(args, current) {
+                set_goal_only_for_scope(goal, scope);
+            }
         }
         "path" if args.is_empty() => start_path(scope),
         "invert" if args.is_empty() => invert_goal(scope),
@@ -3766,27 +3662,24 @@ fn begin_goal(target: Position) {
     begin_goal_for_scope(target, None);
 }
 
-fn begin_goal_for_scope(target: Position, scope: Option<u128>) {
+fn begin_goal_for_scope(target: impl Into<Goal>, scope: Option<u128>) {
+    let target = target.into();
     ACTIVE_GOAL.set(Some(target));
     ACTIVE_PATHING.set(true);
     active_task().replace(None);
     match scope {
         Some(player) => with_server_navigation(player, |navigation| {
-            navigation.set_goal(Goal::Position(target));
+            navigation.set_goal(target);
         }),
         None => client_navigation()
             .lock()
             .expect("Sextant navigation state poisoned")
-            .set_goal(Goal::Position(target)),
+            .set_goal(target),
     }
 }
 
-fn set_goal_only(target: Position) {
-    set_goal_only_for_scope(target, None);
-}
-
-fn set_goal_only_for_scope(target: Position, scope: Option<u128>) {
-    ACTIVE_GOAL.set(Some(target));
+fn set_goal_only_for_scope(target: impl Into<Goal>, scope: Option<u128>) {
+    ACTIVE_GOAL.set(Some(target.into()));
     ACTIVE_PATHING.set(false);
     active_task().replace(None);
     stop_navigation_for_scope(scope);
@@ -3799,12 +3692,12 @@ fn start_path(scope: Option<u128>) {
     };
     match scope {
         Some(player) => with_server_navigation(player, |navigation| {
-            navigation.set_goal(Goal::Position(goal));
+            navigation.set_goal(goal);
         }),
         None => client_navigation()
             .lock()
             .expect("Sextant navigation state poisoned")
-            .set_goal(Goal::Position(goal)),
+            .set_goal(goal),
     }
 }
 
@@ -3815,8 +3708,9 @@ fn invert_goal(scope: Option<u128>) {
     let Some(goal) = ACTIVE_GOAL.get() else {
         return;
     };
-    let x_direction = (current.x - goal.x).signum();
-    let z_direction = (current.z - goal.z).signum();
+    let goal = goal.project(current);
+    let x_direction = current.x.cmp(&goal.x) as i32;
+    let z_direction = current.z.cmp(&goal.z) as i32;
     let (x_direction, z_direction) = if x_direction == 0 && z_direction == 0 {
         (1, 0)
     } else {
@@ -3869,20 +3763,16 @@ fn parse_relative_position(args: &[String], base: Option<Position>) -> Option<Po
     Some(Position { x, y, z })
 }
 
-fn parse_goal_position(args: &[String], base: Option<Position>) -> Option<Position> {
-    let base = base?;
-    match args.len() {
-        1 => Some(Position {
-            x: base.x,
-            y: parse_coordinate_or_absolute(&args[0], Some(base.y))?,
-            z: base.z,
+fn parse_coordinate_goal(args: &[String], base: Option<Position>) -> Option<Goal> {
+    match args {
+        [y] => Some(Goal::Height {
+            y: parse_coordinate_or_absolute(y, base.map(|p| p.y))?,
         }),
-        2 => Some(Position {
-            x: parse_coordinate_or_absolute(&args[0], Some(base.x))?,
-            y: base.y,
-            z: parse_coordinate_or_absolute(&args[1], Some(base.z))?,
+        [x, z] => Some(Goal::Column {
+            x: parse_coordinate_or_absolute(x, base.map(|p| p.x))?,
+            z: parse_coordinate_or_absolute(z, base.map(|p| p.z))?,
         }),
-        3 => parse_relative_position(args, Some(base)),
+        [_, _, _] => parse_relative_position(args, base).map(Goal::Position),
         _ => None,
     }
 }
@@ -4122,7 +4012,7 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
                 args.get(2)?.parse().ok(),
             ) {
                 RequestKind::Go {
-                    target: Position { x, y, z },
+                    target: Position { x, y, z }.into(),
                 }
             } else {
                 RequestKind::Command {
@@ -4193,6 +4083,7 @@ mod tests {
                     y: 64,
                     z: -4
                 }
+                .into()
             }
         );
         assert_eq!(
@@ -5033,7 +4924,8 @@ mod tests {
                     x: 10,
                     y: 64,
                     z: -4,
-                },
+                }
+                .into(),
             }
         );
         assert_eq!(
@@ -5058,11 +4950,11 @@ mod tests {
             Some(Position { x: 14, y: 70, z: 4 })
         );
         assert_eq!(
-            parse_goal_position(
+            parse_coordinate_goal(
                 &["~5".to_owned(), "~-2".to_owned()],
                 Some(Position { x: 4, y: 70, z: 9 }),
             ),
-            Some(Position { x: 9, y: 70, z: 7 })
+            Some(Goal::Column { x: 9, z: 7 })
         );
         assert!(parse_baritone_chat("hello world").is_none());
         assert!(parse_chat_request("goto 1 2 3").is_none());
@@ -5071,7 +4963,7 @@ mod tests {
     #[test]
     fn server_tick_does_not_replace_in_flight_client_goal() {
         let target = Position { x: 2, y: 64, z: 0 };
-        ACTIVE_GOAL.set(Some(target));
+        ACTIVE_GOAL.set(Some(target.into()));
         ACTIVE_PATHING.set(true);
         active_task().replace(Some(ActiveTask::Surface {
             target: Some(target),
@@ -5083,7 +4975,7 @@ mod tests {
         })
         .join()
         .unwrap();
-        assert_eq!(ACTIVE_GOAL.get(), Some(target));
+        assert_eq!(ACTIVE_GOAL.get(), Some(target.into()));
         assert!(ACTIVE_PATHING.get());
         assert!(matches!(
             *active_task().borrow(),
@@ -5095,18 +4987,21 @@ mod tests {
     fn keeps_server_tasks_isolated_by_player() {
         let first = 0xA11CE_u128;
         let second = 0xB0B_u128;
-        ACTIVE_GOAL.set(Some(Position { x: 1, y: 2, z: 3 }));
+        ACTIVE_GOAL.set(Some(Position { x: 1, y: 2, z: 3 }.into()));
         active_task().replace(Some(ActiveTask::Axis { step: [1, 0, 0] }));
         ACTIVE_PAUSED.set(false);
         save_server_player_state(first);
 
-        ACTIVE_GOAL.set(Some(Position { x: 7, y: 8, z: 9 }));
+        ACTIVE_GOAL.set(Some(Position { x: 7, y: 8, z: 9 }.into()));
         active_task().replace(Some(ActiveTask::Surface { target: None }));
         ACTIVE_PAUSED.set(true);
         save_server_player_state(second);
 
         load_server_player_state(first);
-        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 1, y: 2, z: 3 }));
+        assert_eq!(
+            ACTIVE_GOAL.get(),
+            Some(Position { x: 1, y: 2, z: 3 }.into())
+        );
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Axis { step: [1, 0, 0] })
@@ -5114,7 +5009,10 @@ mod tests {
         assert!(!ACTIVE_PAUSED.get());
 
         load_server_player_state(second);
-        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 7, y: 8, z: 9 }));
+        assert_eq!(
+            ACTIVE_GOAL.get(),
+            Some(Position { x: 7, y: 8, z: 9 }.into())
+        );
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Surface { target: None })
@@ -5294,17 +5192,21 @@ mod tests {
             "goal",
             &["10".to_owned(), "64".to_owned(), "-4".to_owned()],
             None,
+            None,
         );
         assert_eq!(
             ACTIVE_GOAL.get(),
-            Some(Position {
-                x: 10,
-                y: 64,
-                z: -4
-            })
+            Some(
+                Position {
+                    x: 10,
+                    y: 64,
+                    z: -4
+                }
+                .into()
+            )
         );
         assert!(!ACTIVE_PATHING.get());
-        apply_command("path", &[], None);
+        apply_command("path", &[], None, None);
         assert!(ACTIVE_PATHING.get());
         client_navigation().lock().unwrap().stop();
         server_navigations().lock().unwrap().clear();
@@ -5322,8 +5224,13 @@ mod tests {
                 ..AgentState::default()
             },
         );
-        apply_command("goto", &["120".to_owned()], scope);
-        assert_eq!(ACTIVE_GOAL.get(), Some(Position { x: 4, y: 120, z: 9 }));
+        apply_command(
+            "goto",
+            &["120".to_owned()],
+            scope,
+            remembered_position(scope),
+        );
+        assert_eq!(ACTIVE_GOAL.get(), Some(Goal::Height { y: 120 }));
         assert!(active_task().borrow().is_none());
 
         save_waypoint(
@@ -5335,17 +5242,30 @@ mod tests {
                 z: -3,
             },
         );
-        apply_command("goto", &["home".to_owned()], scope);
+        apply_command(
+            "goto",
+            &["home".to_owned()],
+            scope,
+            remembered_position(scope),
+        );
         assert_eq!(
             ACTIVE_GOAL.get(),
-            Some(Position {
-                x: 20,
-                y: 65,
-                z: -3
-            })
+            Some(
+                Position {
+                    x: 20,
+                    y: 65,
+                    z: -3
+                }
+                .into()
+            )
         );
 
-        apply_command("goto", &["diamond_ore".to_owned()], scope);
+        apply_command(
+            "goto",
+            &["diamond_ore".to_owned()],
+            scope,
+            remembered_position(scope),
+        );
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Find { ref block, .. }) if block == "diamond_ore"

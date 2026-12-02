@@ -1,16 +1,13 @@
 use crate::planner::{Grid, PlanError, Planner, Position, Route};
 use crate::settings::NavigationSettings;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Goal {
-    Position(Position),
-}
+pub use crate::planner::Goal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NavigationState {
     Idle,
-    Walking { goal: Position, remaining: usize },
-    Complete { goal: Position },
+    Walking { goal: Goal, remaining: usize },
+    Complete { goal: Goal },
     Failed(PlanError),
 }
 
@@ -92,8 +89,8 @@ impl NavigationEngine {
     pub fn state(&self) -> NavigationState {
         match (self.goal, &self.route) {
             (None, _) => NavigationState::Idle,
-            (Some(Goal::Position(goal)), None) => NavigationState::Walking { goal, remaining: 0 },
-            (Some(Goal::Position(goal)), Some(route)) => NavigationState::Walking {
+            (Some(goal), None) => NavigationState::Walking { goal, remaining: 0 },
+            (Some(goal), Some(route)) => NavigationState::Walking {
                 goal,
                 remaining: route.positions.len().saturating_sub(self.cursor + 1),
             },
@@ -122,13 +119,15 @@ impl NavigationEngine {
     pub(crate) fn advance(
         &mut self,
         current: Position,
-        plan: impl FnOnce(&Planner, Position) -> Result<Route, PlanError>,
-        is_open: impl FnOnce(Position) -> bool,
+        plan: impl FnOnce(&Planner, Goal) -> Result<Route, PlanError>,
+        is_open: impl Fn(Position) -> bool,
     ) -> (NavigationState, NavigationStep) {
-        let Some(Goal::Position(goal)) = self.goal else {
+        let Some(goal) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
-        if current == goal {
+        if current == goal.project(current)
+            && (matches!(goal, Goal::Position(_)) || is_open(current))
+        {
             self.goal = None;
             self.route = None;
             return (NavigationState::Complete { goal }, NavigationStep::Arrived);
@@ -203,6 +202,27 @@ mod tests {
     }
 
     #[test]
+    fn column_and_height_goals_accept_reachable_landings_on_unspecified_axes() {
+        let start = Position { x: 0, y: 64, z: 0 };
+        let takeoff = Position { x: 1, ..start };
+        let landing = Position { x: 2, y: 65, z: 0 };
+        let mut grid = Grid::new();
+        for position in [start, takeoff, landing] {
+            grid.set(position, Tile::Open);
+        }
+        let airborne = Position { y: 65, ..takeoff };
+        grid.set(airborne, Tile::Air);
+        for goal in [Goal::Column { x: 2, z: 0 }, Goal::Height { y: 65 }] {
+            let mut engine = NavigationEngine::new(&NavigationSettings::default());
+            engine.set_goal(goal);
+            for (current, next) in [(start, takeoff), (takeoff, landing), (airborne, landing)] {
+                assert_eq!(engine.tick(&grid, current).1, NavigationStep::MoveTo(next));
+            }
+            assert_eq!(engine.tick(&grid, landing).1, NavigationStep::Arrived);
+        }
+    }
+
+    #[test]
     fn distant_route_detours_then_continues_into_newly_observed_ground() {
         let start = Position { x: 0, y: 64, z: 0 };
         let goal = Position { x: 4, ..start };
@@ -223,7 +243,7 @@ mod tests {
             pos = next;
         }
         assert_eq!(engine.tick_window(&grid, pos, true).1, NavigationStep::Hold);
-        assert_eq!(engine.goal(), Some(Goal::Position(goal)));
+        assert_eq!(engine.goal(), Some(goal.into()));
         for x in 2..=4 {
             grid.set(Position { x, ..start }, Tile::Open);
         }
@@ -287,7 +307,10 @@ mod tests {
         );
         assert_eq!(
             engine.state(),
-            NavigationState::Walking { goal, remaining: 2 }
+            NavigationState::Walking {
+                goal: goal.into(),
+                remaining: 2
+            }
         );
         assert_eq!(
             engine.tick(&grid, Position { x: 1, y: 0, z: 0 }).1,
@@ -314,7 +337,10 @@ mod tests {
         engine.replan();
         assert_eq!(
             engine.state(),
-            NavigationState::Walking { goal, remaining: 0 }
+            NavigationState::Walking {
+                goal: goal.into(),
+                remaining: 0
+            }
         );
     }
 

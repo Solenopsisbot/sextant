@@ -29,6 +29,45 @@ impl Position {
     }
 }
 
+/// The supplied coordinates are the constraints on the route's landing block.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Goal {
+    Position(Position),
+    Column { x: i32, z: i32 },
+    Height { y: i32 },
+}
+
+impl From<Position> for Goal {
+    fn from(position: Position) -> Self {
+        Self::Position(position)
+    }
+}
+
+impl Goal {
+    pub(crate) fn project(self, position: Position) -> Position {
+        match self {
+            Self::Position(target) => target,
+            Self::Column { x, z } => Position { x, z, ..position },
+            Self::Height { y } => Position { y, ..position },
+        }
+    }
+
+    fn distance(self, position: Position) -> u64 {
+        position.manhattan(self.project(position))
+    }
+}
+
+impl std::fmt::Display for Goal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Position(p) => write!(f, "{} {} {}", p.x, p.y, p.z),
+            Self::Column { x, z } => write!(f, "{x} * {z}"),
+            Self::Height { y } => write!(f, "* {y} *"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     Open,
@@ -138,7 +177,7 @@ impl Planner {
     }
 
     pub fn plan(&self, grid: &Grid, start: Position, goal: Position) -> Result<Route, PlanError> {
-        self.search(grid, start, goal, false)
+        self.search(grid, start, goal.into(), false)
     }
 
     /// Search the loaded window for a route that gets closer to a distant goal.
@@ -147,10 +186,12 @@ impl Planner {
         &self,
         grid: &Grid,
         start: Position,
-        goal: Position,
+        goal: Goal,
         partial: bool,
     ) -> Result<Route, PlanError> {
-        if !grid.is_open(start) || (!partial && !grid.is_open(goal)) {
+        if !grid.is_open(start)
+            || (!partial && matches!(goal, Goal::Position(target) if !grid.is_open(target)))
+        {
             return Err(PlanError::BlockedEndpoint);
         }
 
@@ -159,19 +200,19 @@ impl Planner {
         let mut cost = HashMap::from([(start, 0_u32)]);
         frontier.push(Node {
             position: start,
-            priority: start.manhattan(goal),
+            priority: goal.distance(start),
         });
 
-        let mut best = (start.manhattan(goal), 0, start);
+        let mut best = (goal.distance(start), 0, start);
         let mut error = PlanError::Unreachable;
         while let Some(Node { position, .. }) = frontier.pop() {
-            if position == goal {
+            if goal.project(position) == position {
                 return Ok(Route {
-                    positions: reconstruct(&came_from, start, goal),
+                    positions: reconstruct(&came_from, start, position),
                 });
             }
             if partial {
-                best = best.min((position.manhattan(goal), cost[&position], position));
+                best = best.min((goal.distance(position), cost[&position], position));
             }
             if cost.len() >= self.max_nodes {
                 error = PlanError::SearchBudgetExceeded;
@@ -188,7 +229,7 @@ impl Planner {
                     came_from.insert(next, position);
                     frontier.push(Node {
                         position: next,
-                        priority: u64::from(next_cost) + next.manhattan(goal),
+                        priority: u64::from(next_cost) + goal.distance(next),
                     });
                 }
             };
