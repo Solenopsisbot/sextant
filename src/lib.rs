@@ -674,8 +674,44 @@ impl Hooks for SextantMod {
                 }),
             );
         }
+        for usage in [
+            "sextant build <blueprint:text>",
+            "sextant build <x:number> <y:number> <z:number> <blueprint:text>",
+        ] {
+            event
+                .commands
+                .push(Command::new(usage).executes(|_host, _source, invocation| {
+                    let Some(player) = invocation.player() else {
+                        return Err(player_required());
+                    };
+                    let Some(CommandArgumentValue::String(blueprint)) =
+                        invocation.argument("blueprint")
+                    else {
+                        return Err(Box::new(Text::translate(
+                            "sextant.command.invalid",
+                            Vec::new(),
+                        )));
+                    };
+                    let mut args = vec![blueprint.clone()];
+                    for name in ["x", "y", "z"] {
+                        if let Some(CommandArgumentValue::Number(value)) = invocation.argument(name)
+                        {
+                            args.push(value.to_string());
+                        }
+                    }
+                    enqueue_server_request(
+                        player.uuid(),
+                        RequestKind::Command {
+                            name: "build".to_owned(),
+                            args,
+                        },
+                    );
+                    Ok(0)
+                }));
+        }
         for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
             !usage.starts_with("sextant goto")
+                && !usage.starts_with("sextant build")
                 && *usage != "sextant stop"
                 && *usage != "sextant goal clear"
                 && *usage != "sextant goal reset"

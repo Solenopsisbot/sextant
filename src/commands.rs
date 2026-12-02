@@ -293,7 +293,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant cleararea <radius:integer>",
     "sextant cleararea selection",
     "sextant build <blueprint:text>",
-    "sextant build <blueprint:text> <x:number> <y:number> <z:number>",
+    "sextant build <x:number> <y:number> <z:number> <blueprint:text>",
     "sextant explore",
     "sextant explore <x:number> <z:number>",
     "sextant explorefilter <path:word>",
