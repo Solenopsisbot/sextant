@@ -41,7 +41,7 @@ are scoped to their submitting player. `cleararea <radius>` repeats the same aut
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, `sel get` reports the normalized bounds, and
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
-`look <yaw> <pitch>` applies an explicit player rotation through the authoritative server path.
+`look <yaw> <pitch>` turns the local client, or the selected player for a server-targeted request. `thisway <distance>` stores a goal along the player’s current horizontal heading. Use `path` to start walking.
 `cleararea selection` clears loaded non-air blocks inside the completed selection. Bare `axis` routes to the nearest cardinal or diagonal world axis at `axisHeight` (default `120`). `axis <direction>` advances in a fixed directional segment, and `explore`
 selects the nearest unloaded chunk in deterministic rings around its origin, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
@@ -135,7 +135,7 @@ dedicated-server runs.
 
 Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible navigation settings. `set reset` restores
 all defaults, `reset` is its Baritone alias, and `set reset <name>` restores one setting. Boolean settings can also
-be toggled directly, for example `#allowBreak`. `chatControl` enables unprefixed chat commands, and
+be toggled directly, for example `#allowBreak`. Use `#followRadius 6` to assign a value or `#followRadius reset` to restore its default. `chatControl` enables unprefixed chat commands, and
 `prefixControl` controls the `#` form. Their defaults are `false` and `true`.
 `set list` lists every supported setting, while `modified` and `set modified` list settings that differ from
 their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes the current settings file, and
@@ -159,3 +159,14 @@ cargo test --locked
 
 The build fetches the pinned SDK, compiles the native library, and writes the local package to
 `target/sunrise-mod/sextant.smod`. Release signing is a separate step.
+
+## Multiplayer packages
+
+Choose one package for each installation. The combined package uses Sunrise's normal mod-list check, so a server that installs it expects joining players to install it too. For a modded client on a stock server, build the client package. To run automation on a server open to stock clients, build the server package.
+
+```sh
+python3 tools/build_sided.py client
+python3 tools/build_sided.py server
+```
+
+Both commands write into `target/sunrise-mod/`. Install `sextant-client.smod` on the client, or `sextant-server.smod` on the server. The three packages share the mod ID `sextant`. Use the server player's UUID for server-side control requests.

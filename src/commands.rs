@@ -292,7 +292,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant goal clear",
     "sextant goal reset",
     "sextant goal get",
-    "sextant thisway <distance:integer>",
+    "sextant thisway <distance:number>",
     "sextant come",
     "sextant look <yaw:number> <pitch:number>",
     "sextant stop",
@@ -420,9 +420,13 @@ pub fn command_catalog() -> &'static [CommandSpec] {
 }
 
 pub fn find_command(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS
-        .iter()
-        .find(|command| command.name == name || command.aliases.contains(&name))
+    COMMANDS.iter().find(|command| {
+        command.name.eq_ignore_ascii_case(name)
+            || command
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    })
 }
 
 #[cfg(test)]

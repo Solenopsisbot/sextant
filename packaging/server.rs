@@ -1,0 +1,21 @@
+use super::*;
+
+#[derive(Default)]
+struct SextantMod;
+
+#[mod_api::sunrise_mod]
+impl Hooks for SextantMod {
+    fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
+        ensure_control_server();
+    }
+
+    fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
+        if let HostSide::Server(server) = host {
+            tick_server_player(server, event);
+        }
+    }
+
+    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        register_server_commands(event);
+    }
+}

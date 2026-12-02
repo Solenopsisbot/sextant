@@ -132,10 +132,6 @@ enum ActiveTask {
     Surface {
         target: Option<Position>,
     },
-    ThisWay {
-        distance: i32,
-        target: Option<Position>,
-    },
 }
 
 #[derive(Clone, Debug)]
@@ -306,299 +302,267 @@ fn ensure_control_server() {
     });
 }
 
-#[derive(Default)]
-struct SextantMod;
+mod hooks;
+pub use hooks::hooks;
 
-#[mod_api::sunrise_mod]
-impl Hooks for SextantMod {
-    fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
-        ensure_control_server();
-    }
+fn register_client_commands(event: &mut RegisterClientCommandsEvent<'_>) {
+    event
+        .commands
+        .extend(CLIENT_USAGES.iter().map(|usage| Command::new(usage)));
+}
 
-    fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
-        ensure_control_server();
-    }
-
-    fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
-        match host {
-            HostSide::Client(client) => tick_client_player(client, event),
-            HostSide::Server(server) => tick_server_player(server, event),
-        }
-    }
-
-    fn register_client_commands(
-        &self,
-        _host: &mut dyn ClientHost,
-        event: &mut RegisterClientCommandsEvent<'_>,
-    ) {
-        event
-            .commands
-            .extend(CLIENT_USAGES.iter().map(|usage| Command::new(usage)));
-    }
-
-    fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
-        submit_client_input(host, parse_client_command(event.command))
-    }
-
-    fn client_chat(&self, host: &mut dyn ClientHost, event: &mut ClientChatEvent<'_>) -> Flow {
-        submit_client_input(host, parse_chat_request(event.message))
-    }
-
-    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-        event.commands.push(
-            Command::new("sextant stop").executes(|_host, _source, invocation| {
+fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
+    event.commands.push(
+        Command::new("sextant stop").executes(|_host, _source, invocation| {
+            let Some(player) = invocation.player() else {
+                return Err(player_required());
+            };
+            enqueue_server_request(player.uuid(), RequestKind::Stop);
+            Ok(0)
+        }),
+    );
+    event.commands.push(
+        Command::new("sextant goto <target:vec3_uncentered>").executes(
+            |_host, _source, invocation| {
+                let Some(CommandArgumentValue::Vec3(target)) = invocation.argument("target") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
                 let Some(player) = invocation.player() else {
                     return Err(player_required());
                 };
-                enqueue_server_request(player.uuid(), RequestKind::Stop);
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Go {
+                        target: Position {
+                            x: target[0].floor() as i32,
+                            y: target[1].floor() as i32,
+                            z: target[2].floor() as i32,
+                        },
+                    },
+                );
+                Ok(0)
+            },
+        ),
+    );
+    event
+        .commands
+        .push(
+            Command::new("sextant goto <block:word>").executes(|_host, _source, invocation| {
+                let Some(CommandArgumentValue::String(block)) = invocation.argument("block") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: "find".to_owned(),
+                        args: vec![block.clone()],
+                    },
+                );
                 Ok(0)
             }),
         );
-        event.commands.push(
-            Command::new("sextant goto <target:vec3_uncentered>").executes(
-                |_host, _source, invocation| {
-                    let Some(CommandArgumentValue::Vec3(target)) = invocation.argument("target")
-                    else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Go {
-                            target: Position {
-                                x: target[0].floor() as i32,
-                                y: target[1].floor() as i32,
-                                z: target[2].floor() as i32,
-                            },
-                        },
-                    );
-                    Ok(0)
-                },
-            ),
+    event
+        .commands
+        .push(Command::new("sextant goto <x:number> <z:number>").executes(
+            |_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: "goto".to_owned(),
+                        args: vec![x.to_string(), z.to_string()],
+                    },
+                );
+                Ok(0)
+            },
+        ));
+    event
+        .commands
+        .push(
+            Command::new("sextant goto <y:number>").executes(|_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: "goto".to_owned(),
+                        args: vec![y.to_string()],
+                    },
+                );
+                Ok(0)
+            }),
         );
-        event
-            .commands
-            .push(Command::new("sextant goto <block:word>").executes(
-                |_host, _source, invocation| {
-                    let Some(CommandArgumentValue::String(block)) = invocation.argument("block")
-                    else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: "find".to_owned(),
-                            args: vec![block.clone()],
-                        },
-                    );
-                    Ok(0)
-                },
-            ));
-        event
-            .commands
-            .push(Command::new("sextant goto <x:number> <z:number>").executes(
-                |_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: "goto".to_owned(),
-                            args: vec![x.to_string(), z.to_string()],
-                        },
-                    );
-                    Ok(0)
-                },
-            ));
-        event
-            .commands
-            .push(Command::new("sextant goto <y:number>").executes(
-                |_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: "goto".to_owned(),
-                            args: vec![y.to_string()],
-                        },
-                    );
-                    Ok(0)
-                },
-            ));
+    event.commands.push(
+        Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>").executes(
+            |_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                let Some(CommandArgumentValue::String(dimension)) =
+                    invocation.argument("dimension")
+                else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: "portal".to_owned(),
+                        args: vec![
+                            dimension.clone(),
+                            x.to_string(),
+                            y.to_string(),
+                            z.to_string(),
+                        ],
+                    },
+                );
+                Ok(0)
+            },
+        ),
+    );
+    for (usage, name, argument) in [
+        ("sextant goal clear", "goal", "clear"),
+        ("sextant goal reset", "goal", "reset"),
+        ("sextant goal get", "goal", "get"),
+        ("sextant set reset", "set", "reset"),
+    ] {
+        let argument = argument.to_owned();
+        let name = name.to_owned();
         event.commands.push(
-            Command::new("sextant portal <dimension:word> <x:number> <y:number> <z:number>")
-                .executes(|_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    let Some(CommandArgumentValue::String(dimension)) =
-                        invocation.argument("dimension")
-                    else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(CommandArgumentValue::Number(x)) = invocation.argument("x") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(CommandArgumentValue::Number(y)) = invocation.argument("y") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let Some(CommandArgumentValue::Number(z)) = invocation.argument("z") else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: "portal".to_owned(),
-                            args: vec![
-                                dimension.clone(),
-                                x.to_string(),
-                                y.to_string(),
-                                z.to_string(),
-                            ],
-                        },
-                    );
-                    Ok(0)
-                }),
+            Command::new(usage).executes(move |_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: name.clone(),
+                        args: vec![argument.clone()],
+                    },
+                );
+                Ok(0)
+            }),
         );
-        for (usage, name, argument) in [
-            ("sextant goal clear", "goal", "clear"),
-            ("sextant goal reset", "goal", "reset"),
-            ("sextant goal get", "goal", "get"),
-            ("sextant set reset", "set", "reset"),
-        ] {
-            let argument = argument.to_owned();
-            let name = name.to_owned();
-            event.commands.push(
-                Command::new(usage).executes(move |_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: name.clone(),
-                            args: vec![argument.clone()],
-                        },
-                    );
-                    Ok(0)
-                }),
-            );
-        }
-        for usage in [
-            "sextant build <blueprint:text>",
-            "sextant build <x:number> <y:number> <z:number> <blueprint:text>",
-        ] {
-            event
-                .commands
-                .push(Command::new(usage).executes(|_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    let Some(CommandArgumentValue::String(blueprint)) =
-                        invocation.argument("blueprint")
-                    else {
-                        return Err(Box::new(Text::translate(
-                            "sextant.command.invalid",
-                            Vec::new(),
-                        )));
-                    };
-                    let mut args = vec![blueprint.clone()];
-                    for name in ["x", "y", "z"] {
-                        if let Some(CommandArgumentValue::Number(value)) = invocation.argument(name)
-                        {
-                            args.push(value.to_string());
-                        }
+    }
+    for usage in [
+        "sextant build <blueprint:text>",
+        "sextant build <x:number> <y:number> <z:number> <blueprint:text>",
+    ] {
+        event
+            .commands
+            .push(Command::new(usage).executes(|_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                let Some(CommandArgumentValue::String(blueprint)) =
+                    invocation.argument("blueprint")
+                else {
+                    return Err(Box::new(Text::translate(
+                        "sextant.command.invalid",
+                        Vec::new(),
+                    )));
+                };
+                let mut args = vec![blueprint.clone()];
+                for name in ["x", "y", "z"] {
+                    if let Some(CommandArgumentValue::Number(value)) = invocation.argument(name) {
+                        args.push(value.to_string());
                     }
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: "build".to_owned(),
-                            args,
-                        },
-                    );
-                    Ok(0)
-                }));
-        }
-        for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
-            !usage.starts_with("sextant goto")
-                && !usage.starts_with("sextant build")
-                && *usage != "sextant stop"
-                && *usage != "sextant goal clear"
-                && *usage != "sextant goal reset"
-                && *usage != "sextant goal get"
-                && *usage != "sextant set reset"
-        }) {
-            let action = usage
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("unknown")
-                .to_owned();
-            event.commands.push(
-                Command::new(usage).executes(move |_host, _source, invocation| {
-                    let Some(player) = invocation.player() else {
-                        return Err(player_required());
-                    };
-                    let values = invocation
-                        .arguments
-                        .iter()
-                        .filter_map(|argument| command_argument_text(&argument.value))
-                        .collect();
-                    let args = command_path_arguments(&invocation.literals, values);
-                    enqueue_server_request(
-                        player.uuid(),
-                        RequestKind::Command {
-                            name: action.clone(),
-                            args,
-                        },
-                    );
-                    Ok(0)
-                }),
-            );
-        }
+                }
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: "build".to_owned(),
+                        args,
+                    },
+                );
+                Ok(0)
+            }));
+    }
+    for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
+        !usage.starts_with("sextant goto")
+            && !usage.starts_with("sextant build")
+            && *usage != "sextant stop"
+            && *usage != "sextant goal clear"
+            && *usage != "sextant goal reset"
+            && *usage != "sextant goal get"
+            && *usage != "sextant set reset"
+    }) {
+        let action = usage
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("unknown")
+            .to_owned();
+        event.commands.push(
+            Command::new(usage).executes(move |_host, _source, invocation| {
+                let Some(player) = invocation.player() else {
+                    return Err(player_required());
+                };
+                let values = invocation
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| command_argument_text(&argument.value))
+                    .collect();
+                let args = command_path_arguments(&invocation.literals, values);
+                enqueue_server_request(
+                    player.uuid(),
+                    RequestKind::Command {
+                        name: action.clone(),
+                        args,
+                    },
+                );
+                Ok(0)
+            }),
+        );
     }
 }
 
@@ -638,7 +602,11 @@ fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) 
         "set" if args == ["list"] => apply_client_settings_list(host),
         "setting" | "settings" if args.is_empty() => apply_client_settings_list(host),
         "reload" if args.is_empty() => apply_client_reload(host),
-        "look" if args.len() == 2 => forward_client_look(host, args),
+        "look" if args.len() == 2 => {
+            if let Some([yaw, pitch]) = parse_rotation(args) {
+                let _ = host.set_local_rotation(yaw, pitch);
+            }
+        }
         "follow" if !args.is_empty() => forward_client_follow(host, args),
         "mount" => forward_client_server_command(host, name, args),
         "portal" if args.len() == 4 => forward_client_server_command(host, name, args),
@@ -697,6 +665,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     .set_goal(Goal::Position(target));
             }
             RequestKind::Status => apply_client_status(client, event.player),
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
+            {
+                store_directional_goal(client, event.player, &args[0], None);
+            }
             RequestKind::Command { name, args } if name == "come" && args.is_empty() => {
                 apply_client_come(client);
             }
@@ -1131,6 +1104,11 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
                 });
             }
             RequestKind::Status => apply_server_status(server, event.player),
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
+            {
+                store_directional_goal(server, event.player, &args[0], Some(player_id));
+            }
             RequestKind::Command { name, args } if name == "eta" && args.is_empty() => {
                 let _ = event
                     .player
@@ -1778,24 +1756,6 @@ fn resolve_find_task(
             };
             target
         }
-        ActiveTask::ThisWay { distance, target } => {
-            if target.is_none() {
-                let direction = tunnel_direction(rotation);
-                *target = Some(Position {
-                    x: current_block
-                        .x
-                        .saturating_add(direction[0].saturating_mul(*distance)),
-                    y: current_block.y,
-                    z: current_block
-                        .z
-                        .saturating_add(direction[2].saturating_mul(*distance)),
-                });
-            }
-            let Some(target) = *target else {
-                return;
-            };
-            target
-        }
     };
     if stop_follow {
         drop(task_state);
@@ -1899,12 +1859,7 @@ fn finish_navigation_task() {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
     match task.as_mut() {
-        Some(
-            ActiveTask::Find { .. }
-            | ActiveTask::Surface { .. }
-            | ActiveTask::Build { .. }
-            | ActiveTask::ThisWay { .. },
-        ) => {
+        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. } | ActiveTask::Build { .. }) => {
             *task = None;
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
@@ -2346,7 +2301,6 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
             ActiveTask::Surface { .. } => "surface",
-            ActiveTask::ThisWay { .. } => "thisway",
         }
         .to_owned(),
     )
@@ -2399,11 +2353,39 @@ fn apply_client_come(client: &mut dyn ClientHost) {
     begin_goal(block_position(camera.position));
 }
 
-fn forward_client_look(client: &mut dyn ClientHost, args: &[String]) {
-    if args.len() != 2 || args[0].parse::<f32>().is_err() || args[1].parse::<f32>().is_err() {
+fn parse_rotation(args: &[String]) -> Option<[f32; 2]> {
+    let [yaw, pitch] = args else { return None };
+    let yaw = yaw.parse::<f32>().ok()?;
+    let pitch = pitch.parse::<f32>().ok()?;
+    (yaw.is_finite() && pitch.is_finite()).then(|| [yaw, pitch.clamp(-90.0, 90.0)])
+}
+
+fn store_directional_goal(
+    host: &dyn mod_api::Host,
+    player: mod_api::PlayerRef,
+    distance: &str,
+    scope: Option<u128>,
+) {
+    let entity = player.entity();
+    let (Some(position), Some([yaw, _]), Ok(distance)) = (
+        entity.position(host),
+        entity.rotation(host),
+        distance.parse::<f64>(),
+    ) else {
+        return;
+    };
+    if !distance.is_finite() {
         return;
     }
-    let _ = client.send_chat(&format!("/sextant look {} {}", args[0], args[1]));
+    let angle = f64::from(yaw).to_radians();
+    set_goal_only_for_scope(
+        block_position([
+            position[0] - angle.sin() * distance,
+            position[1],
+            position[2] + angle.cos() * distance,
+        ]),
+        scope,
+    );
 }
 
 fn forward_client_follow(client: &mut dyn ClientHost, args: &[String]) {
@@ -2840,15 +2822,9 @@ fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 }
 
 fn apply_server_look(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
-    let (Ok(yaw), Ok(pitch)) = (args[0].parse::<f32>(), args[1].parse::<f32>()) else {
-        return;
-    };
-    if !yaw.is_finite() || !pitch.is_finite() {
-        return;
+    if let Some([yaw, pitch]) = parse_rotation(args) {
+        let _ = player.entity().set_rotation(server, yaw, pitch);
     }
-    let _ = player
-        .entity()
-        .set_rotation(server, yaw, pitch.clamp(-90.0, 90.0));
 }
 
 fn setting_value_text(name: &str) -> Option<Text> {
@@ -3255,18 +3231,6 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         }
         "path" if args.is_empty() => start_path(scope),
         "invert" if args.is_empty() => invert_goal(scope),
-        "thisway" | "forward" if args.len() == 1 => {
-            let Some(distance) = args[0].parse::<i32>().ok() else {
-                return;
-            };
-            begin_task_for_scope(
-                ActiveTask::ThisWay {
-                    distance: distance.max(0),
-                    target: None,
-                },
-                scope,
-            );
-        }
         "axis" if args.is_empty() => {
             let Some(current) = remembered_position(scope) else {
                 return;
@@ -3392,19 +3356,8 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             persist_waypoints(&snapshot);
         }
         "set" if args.len() == 2 => {
-            let Some(value) = parse_setting_value(&args[1]) else {
-                return;
-            };
-            let updated = NAVIGATION_SETTINGS
-                .get_or_init(|| Mutex::new(load_navigation_settings()))
-                .lock()
-                .expect("Sextant settings poisoned")
-                .set(&args[0], value)
-                .is_ok();
-            if updated {
-                let settings = navigation_settings();
-                persist_navigation_settings(&settings);
-                refresh_navigation_settings();
+            if let Some(value) = parse_setting_value(&args[1]) {
+                assign_setting(&args[0], value);
             }
         }
         "modified" | "mod" | "baritone" | "modifiedsettings" if args.is_empty() => {}
@@ -3412,6 +3365,13 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
             apply_selection_command(args, scope)
         }
         name if args.is_empty() => toggle_setting(name),
+        name if args.len() == 1 => {
+            if args[0].eq_ignore_ascii_case("reset") {
+                reset_setting(name);
+            } else if let Some(value) = parse_setting_value(&args[0]) {
+                assign_setting(name, value);
+            }
+        }
         _ => {}
     }
 }
@@ -3441,6 +3401,10 @@ fn reset_setting(name: &str) {
     let Some(value) = defaults.get(name) else {
         return;
     };
+    assign_setting(name, value);
+}
+
+fn assign_setting(name: &str, value: SettingValue) {
     let updated = NAVIGATION_SETTINGS
         .get_or_init(|| Mutex::new(load_navigation_settings()))
         .lock()
@@ -4333,8 +4297,8 @@ fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
 
 fn parse_setting_value(value: &str) -> Option<SettingValue> {
     match value {
-        "true" => Some(SettingValue::Bool(true)),
-        "false" => Some(SettingValue::Bool(false)),
+        v if v.eq_ignore_ascii_case("true") => Some(SettingValue::Bool(true)),
+        v if v.eq_ignore_ascii_case("false") => Some(SettingValue::Bool(false)),
         value => value.parse().ok().map(SettingValue::Number),
     }
 }
