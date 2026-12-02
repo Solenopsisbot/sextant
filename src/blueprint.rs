@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::Path;
 
 use crate::planner::Position;
@@ -53,7 +54,11 @@ impl Blueprint {
     }
 
     fn parse_schematic(bytes: &[u8]) -> Result<Self, String> {
-        let root = nbt::parse(bytes)?;
+        let bytes = decompress_litematic(bytes)?;
+        let root = nbt::parse(&bytes)?;
+        if root.get("Regions").is_some() {
+            return Self::parse_litematic(root);
+        }
         let view = root
             .get("Width")
             .map(|_| &root)
@@ -145,6 +150,93 @@ impl Blueprint {
         Ok(blueprint)
     }
 
+    fn parse_litematic(root: Nbt) -> Result<Self, String> {
+        let regions = root
+            .get("Regions")
+            .and_then(Nbt::as_compound)
+            .ok_or_else(|| "litematic has no regions compound".to_owned())?;
+        if regions.is_empty() {
+            return Err("litematic has no regions".to_owned());
+        }
+        let mut decoded = Vec::with_capacity(regions.len());
+        let mut minimum = [i32::MAX; 3];
+        for (name, region) in regions {
+            let region = region
+                .as_compound()
+                .ok_or_else(|| format!("litematic region {name} is not a compound"))?;
+            let position = region_position(region)?;
+            let size = region_size(region)?;
+            let origin = [
+                effective_origin(position[0], size[0])?,
+                effective_origin(position[1], size[1])?,
+                effective_origin(position[2], size[2])?,
+            ];
+            minimum[0] = minimum[0].min(origin[0]);
+            minimum[1] = minimum[1].min(origin[1]);
+            minimum[2] = minimum[2].min(origin[2]);
+            decoded.push((name, region, origin, size));
+        }
+        let mut blocks = Vec::new();
+        for (name, region, origin, size) in decoded {
+            let palette = region
+                .get("BlockStatePalette")
+                .and_then(Nbt::as_list)
+                .ok_or_else(|| format!("litematic region {name} has no block palette"))?;
+            let palette = palette
+                .iter()
+                .map(block_state_name)
+                .collect::<Result<Vec<_>, _>>()?;
+            let block_states = region
+                .get("BlockStates")
+                .and_then(Nbt::as_long_array)
+                .ok_or_else(|| format!("litematic region {name} has no BlockStates"))?;
+            let dimensions = size.map(|value| value.unsigned_abs() as usize);
+            let volume = dimensions[0]
+                .checked_mul(dimensions[1])
+                .and_then(|value| value.checked_mul(dimensions[2]))
+                .ok_or_else(|| format!("litematic region {name} dimensions overflow"))?;
+            let bits = bits_per_palette_entry(palette.len())?;
+            for index in 0..volume {
+                let palette_index = packed_palette_index(block_states, bits, index)?;
+                let Some(block) = palette.get(palette_index) else {
+                    continue;
+                };
+                if is_air_block(block) {
+                    continue;
+                }
+                let x = index % dimensions[0];
+                let z = (index / dimensions[0]) % dimensions[2];
+                let y = index / (dimensions[0] * dimensions[2]);
+                let x = i32::try_from(x).map_err(|_| "litematic x index overflow".to_owned())?;
+                let y = i32::try_from(y).map_err(|_| "litematic y index overflow".to_owned())?;
+                let z = i32::try_from(z).map_err(|_| "litematic z index overflow".to_owned())?;
+                blocks.push(BlueprintBlock {
+                    offset: Position {
+                        x: origin[0]
+                            .checked_add(x)
+                            .and_then(|value| value.checked_sub(minimum[0]))
+                            .ok_or_else(|| "litematic x position overflow".to_owned())?,
+                        y: origin[1]
+                            .checked_add(y)
+                            .and_then(|value| value.checked_sub(minimum[1]))
+                            .ok_or_else(|| "litematic y position overflow".to_owned())?,
+                        z: origin[2]
+                            .checked_add(z)
+                            .and_then(|value| value.checked_sub(minimum[2]))
+                            .ok_or_else(|| "litematic z position overflow".to_owned())?,
+                    },
+                    block: block.clone(),
+                });
+            }
+        }
+        let blueprint = Self {
+            name: String::new(),
+            blocks,
+        };
+        blueprint.validate()?;
+        Ok(blueprint)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.blocks.len() > 1_000_000 {
             return Err("blueprint has too many blocks".to_owned());
@@ -188,6 +280,139 @@ impl Blueprint {
     }
 }
 
+fn decompress_litematic(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut decoder = flate2::read::GzDecoder::new(bytes);
+        let mut decompressed = Vec::new();
+        decoder
+            .read_to_end(&mut decompressed)
+            .map_err(|error| format!("litematic gzip: {error}"))?;
+        Ok(decompressed)
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+fn region_position(region: &std::collections::BTreeMap<String, Nbt>) -> Result<[i32; 3], String> {
+    let Some(position) = region.get("Position").and_then(Nbt::as_compound) else {
+        return Ok([0; 3]);
+    };
+    Ok([
+        compound_coordinate(position, "x")?,
+        compound_coordinate(position, "y")?,
+        compound_coordinate(position, "z")?,
+    ])
+}
+
+fn region_size(region: &std::collections::BTreeMap<String, Nbt>) -> Result<[i32; 3], String> {
+    let size = region
+        .get("Size")
+        .and_then(Nbt::as_compound)
+        .ok_or_else(|| "litematic region has no Size compound".to_owned())?;
+    let size = [
+        compound_coordinate(size, "x")?,
+        compound_coordinate(size, "y")?,
+        compound_coordinate(size, "z")?,
+    ];
+    if size.contains(&0) || size.contains(&i32::MIN) {
+        return Err("litematic region has invalid Size".to_owned());
+    }
+    Ok(size)
+}
+
+fn compound_coordinate(
+    values: &std::collections::BTreeMap<String, Nbt>,
+    name: &str,
+) -> Result<i32, String> {
+    values
+        .get(name)
+        .and_then(Nbt::as_i32)
+        .ok_or_else(|| format!("litematic vector missing {name}"))
+}
+
+fn effective_origin(position: i32, size: i32) -> Result<i32, String> {
+    if size < 0 {
+        position
+            .checked_add(size)
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| "litematic region origin overflow".to_owned())
+    } else {
+        Ok(position)
+    }
+}
+
+fn block_state_name(state: &Nbt) -> Result<String, String> {
+    let state = state
+        .as_compound()
+        .ok_or_else(|| "litematic palette entry is not a compound".to_owned())?;
+    let name = state
+        .get("Name")
+        .and_then(Nbt::as_string)
+        .ok_or_else(|| "litematic palette entry has no Name".to_owned())?;
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    let Some(properties) = state.get("Properties").and_then(Nbt::as_compound) else {
+        return Ok(name);
+    };
+    let mut result = name;
+    let mut first = true;
+    for (key, value) in properties {
+        let Some(value) = value.as_string() else {
+            continue;
+        };
+        result.push(if first { '[' } else { ',' });
+        first = false;
+        result.push_str(key);
+        result.push('=');
+        result.push_str(value);
+    }
+    if !first {
+        result.push(']');
+    }
+    Ok(result)
+}
+
+fn is_air_block(block: &str) -> bool {
+    matches!(
+        block.split_once('[').map_or(block, |(name, _)| name),
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    )
+}
+
+fn bits_per_palette_entry(palette_len: usize) -> Result<u32, String> {
+    if palette_len == 0 {
+        return Err("litematic block palette is empty".to_owned());
+    }
+    let bits = usize::BITS - (palette_len.saturating_sub(1)).leading_zeros();
+    Ok(bits.max(2))
+}
+
+fn packed_palette_index(values: &[i64], bits: u32, index: usize) -> Result<usize, String> {
+    let start = index
+        .checked_mul(bits as usize)
+        .ok_or_else(|| "litematic BlockStates index overflow".to_owned())?;
+    let word = start / 64;
+    let shift = start % 64;
+    let first = values
+        .get(word)
+        .copied()
+        .ok_or_else(|| "litematic BlockStates is truncated".to_owned())? as u64;
+    let mut value = first >> shift;
+    if shift + bits as usize > 64 {
+        let second = values
+            .get(word + 1)
+            .copied()
+            .ok_or_else(|| "litematic BlockStates is truncated".to_owned())?
+            as u64;
+        value |= second << (64 - shift);
+    }
+    let mask = (1_u64 << bits) - 1;
+    usize::try_from(value & mask).map_err(|_| "litematic palette index overflow".to_owned())
+}
+
 #[derive(Clone, Debug)]
 enum Nbt {
     Byte(i8),
@@ -197,11 +422,11 @@ enum Nbt {
     Float,
     Double,
     ByteArray(Vec<u8>),
-    String,
-    List,
+    String(String),
+    List(Vec<Nbt>),
     Compound(std::collections::BTreeMap<String, Nbt>),
     IntArray,
-    LongArray,
+    LongArray(Vec<i64>),
 }
 
 impl Nbt {
@@ -217,6 +442,27 @@ impl Nbt {
             Self::Byte(value) => Some(i32::from(*value)),
             Self::Short(value) => Some(i32::from(*value)),
             Self::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_string(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_list(&self) -> Option<&[Nbt]> {
+        match self {
+            Self::List(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    fn as_long_array(&self) -> Option<&[i64]> {
+        match self {
+            Self::LongArray(values) => Some(values),
             _ => None,
         }
     }
@@ -324,20 +570,18 @@ mod nbt {
                     }
                     Ok(Nbt::ByteArray(self.take(length as usize)?.to_vec()))
                 }
-                8 => {
-                    let _ = self.string()?;
-                    Ok(Nbt::String)
-                }
+                8 => Ok(Nbt::String(self.string()?)),
                 9 => {
                     let element = self.u8()?;
                     let length = self.i32()?;
                     if length < 0 {
                         return Err("negative NBT list length".to_owned());
                     }
+                    let mut values = Vec::with_capacity(length as usize);
                     for _ in 0..length {
-                        let _ = self.value(element)?;
+                        values.push(self.value(element)?);
                     }
-                    Ok(Nbt::List)
+                    Ok(Nbt::List(values))
                 }
                 10 => {
                     let mut values = BTreeMap::new();
@@ -364,8 +608,11 @@ mod nbt {
                     if length < 0 {
                         return Err("negative NBT long-array length".to_owned());
                     }
-                    let _ = self.take((length as usize).saturating_mul(8))?;
-                    Ok(Nbt::LongArray)
+                    let mut values = Vec::with_capacity(length as usize);
+                    for _ in 0..length {
+                        values.push(self.i64()?);
+                    }
+                    Ok(Nbt::LongArray(values))
                 }
                 _ => Err(format!("unsupported NBT tag {tag}")),
             }
@@ -401,6 +648,7 @@ mod nbt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn parses_and_orders_supports_before_upper_blocks() {
@@ -468,5 +716,76 @@ mod tests {
         assert_eq!(Blueprint::load_bytes(json).unwrap().blocks.len(), 1);
         let mut cursor = 0;
         assert_eq!(nbt::read_varint(&[0x80, 0x01], &mut cursor).unwrap(), 128);
+    }
+
+    #[test]
+    fn parses_litematic_regions_and_packed_block_states() {
+        let mut air = std::collections::BTreeMap::new();
+        air.insert("Name".to_owned(), Nbt::String("minecraft:air".to_owned()));
+        let mut stone = std::collections::BTreeMap::new();
+        stone.insert("Name".to_owned(), Nbt::String("minecraft:stone".to_owned()));
+        let mut properties = std::collections::BTreeMap::new();
+        properties.insert("axis".to_owned(), Nbt::String("x".to_owned()));
+        stone.insert("Properties".to_owned(), Nbt::Compound(properties));
+
+        let mut region = std::collections::BTreeMap::new();
+        region.insert(
+            "Position".to_owned(),
+            Nbt::Compound(
+                [("x", 4), ("y", 8), ("z", -2)]
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), Nbt::Int(value)))
+                    .collect(),
+            ),
+        );
+        region.insert(
+            "Size".to_owned(),
+            Nbt::Compound(
+                [("x", 2), ("y", 1), ("z", 1)]
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), Nbt::Int(value)))
+                    .collect(),
+            ),
+        );
+        region.insert(
+            "BlockStatePalette".to_owned(),
+            Nbt::List(vec![Nbt::Compound(air), Nbt::Compound(stone)]),
+        );
+        region.insert("BlockStates".to_owned(), Nbt::LongArray(vec![4]));
+        let mut regions = std::collections::BTreeMap::new();
+        regions.insert("region".to_owned(), Nbt::Compound(region));
+        let root = Nbt::Compound(
+            [("Regions".to_owned(), Nbt::Compound(regions))]
+                .into_iter()
+                .collect(),
+        );
+
+        let blueprint = Blueprint::parse_litematic(root).unwrap();
+        assert_eq!(blueprint.blocks.len(), 1);
+        assert_eq!(blueprint.blocks[0].offset, Position { x: 1, y: 0, z: 0 });
+        assert_eq!(blueprint.blocks[0].block, "minecraft:stone[axis=x]");
+    }
+
+    #[test]
+    fn litematic_packed_indices_cross_long_boundaries() {
+        let index = 9;
+        let bits = 7;
+        let start = index * bits as usize;
+        let value = 93_u64;
+        let mut words = vec![0_i64; 2];
+        words[start / 64] |= (value << (start % 64)) as i64;
+        words[1] |= (value >> (64 - start % 64)) as i64;
+        assert_eq!(
+            packed_palette_index(&words, bits, index).unwrap(),
+            value as usize
+        );
+    }
+
+    #[test]
+    fn decompresses_gzip_litematic_payloads() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(b"litematic").unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_eq!(decompress_litematic(&compressed).unwrap(), b"litematic");
     }
 }
