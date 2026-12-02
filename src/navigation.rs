@@ -122,6 +122,7 @@ impl NavigationEngine {
     ) -> (NavigationState, NavigationStep) {
         self.advance(
             current,
+            true,
             |planner, goal, line| planner.search(grid, current, goal, window_radius, line),
             |pos| grid.tile(pos),
         )
@@ -132,12 +133,32 @@ impl NavigationEngine {
     pub(crate) fn advance(
         &mut self,
         current: Position,
+        grounded: bool,
         plan: impl FnOnce(&Planner, Goal, &mut Option<HighwayLine>) -> Result<Route, PlanError>,
         tile: impl Fn(Position) -> Tile,
     ) -> (NavigationState, NavigationStep) {
         let Some(goal) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
+        // A pillar jump enters the target cell before its floor exists. Keep
+        // the takeoff as the route cursor until the player lands on the new block.
+        if !grounded && let Some(route) = &self.route {
+            let from = route.positions[self.cursor];
+            if let Some(&to) = route.positions.get(self.cursor + 1)
+                && from.offset(0, 1, 0) == Some(to)
+                && route.bridges.contains(&to)
+                && current.x == from.x
+                && current.z == from.z
+                && current.y >= from.y
+            {
+                let step = if tile(to) == Tile::Bridgeable && tile(from) == Tile::Open {
+                    NavigationStep::Bridge { from, to }
+                } else {
+                    NavigationStep::Hold
+                };
+                return (self.state(), step);
+            }
+        }
         if goal.contains(current)
             && (matches!(goal, Goal::Toward(Coordinates::Position(_)))
                 || tile(current) == Tile::Open)
@@ -260,6 +281,38 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn a_pillar_finishes_only_after_landing_on_placed_support() {
+        let start = Position { x: 1, y: 5, z: 2 };
+        let top = Position { y: 6, ..start };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(top, Tile::Bridgeable);
+        grid.placement_budget = 1;
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(top.into());
+        let placing = NavigationStep::Bridge {
+            from: start,
+            to: top,
+        };
+        assert_eq!(engine.tick(&grid, start).1, placing);
+        let airborne = |engine: &mut NavigationEngine, grid: &Grid| {
+            engine
+                .advance(
+                    top,
+                    false,
+                    |_, _, _| panic!("jump should retain its route"),
+                    |position| grid.tile(position),
+                )
+                .1
+        };
+        assert_eq!(airborne(&mut engine, &grid), placing);
+        grid.set(start, Tile::Blocked);
+        grid.set(top, Tile::Open);
+        assert_eq!(airborne(&mut engine, &grid), NavigationStep::Hold);
+        assert_eq!(engine.tick(&grid, top).1, NavigationStep::Arrived);
     }
 
     #[test]

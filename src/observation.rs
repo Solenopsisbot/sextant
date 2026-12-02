@@ -487,9 +487,10 @@ impl<'a> WalkTerrain<'a> {
             Some(0.0) => Tile::Open,
             Some(f64::NEG_INFINITY)
                 if self.bridges
-                    && position
-                        .offset(0, -1, 0)
-                        .is_some_and(|below| is_air(host, level, below)) =>
+                    && position.offset(0, -1, 0).is_some_and(|below| {
+                        level.in_world_bounds(host, [below.x, below.y, below.z]) == Some(true)
+                            && is_air(host, level, below)
+                    }) =>
             {
                 Tile::Bridgeable
             }

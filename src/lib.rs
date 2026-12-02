@@ -10,6 +10,7 @@ pub mod config;
 pub mod control;
 mod follow;
 mod inventory;
+use planner::jump_required;
 mod mining;
 pub mod navigation;
 pub mod observation;
@@ -2198,8 +2199,9 @@ fn planned_step(
             arrived: false,
         };
     };
-    let current_block = if client_placement {
-        bridge::supported_origin(host, level, player, current, current_block)
+    let grounded = !client_placement || player.entity().on_ground(host) == Some(true);
+    let current_block = if client_placement && grounded {
+        bridge::supported_origin(host, level, current, current_block)
     } else {
         current_block
     };
@@ -2212,6 +2214,7 @@ fn planned_step(
     terrain.bridges = client_placement && settings.allow_place;
     let (_, step) = engine.advance(
         current_block,
+        grounded,
         |planner, goal, line| {
             let mut grid = terrain.grid(current_block, LOCAL_PLAN_RADIUS, LOCAL_PLAN_RADIUS);
             if terrain.bridges {
@@ -2250,20 +2253,6 @@ fn planned_step(
             arrived: false,
         },
     }
-}
-
-fn jump_required(current: Position, next: Position, settings: &NavigationSettings) -> bool {
-    if !settings.allow_jump {
-        return false;
-    }
-    let horizontal_distance = current.x.abs_diff(next.x) + current.z.abs_diff(next.z);
-    let diagonal = current.x != next.x && current.z != next.z;
-    (next.y > current.y && (!settings.assume_step || horizontal_distance > 1))
-        || (settings.allow_parkour && !diagonal && next.y == current.y && horizontal_distance == 2)
-        || (settings.sprint_jumping
-            && next.y == current.y
-            && (horizontal_distance == 1 || (diagonal && horizontal_distance == 2))
-            && (!diagonal || settings.sprint_jumping_diagonals))
 }
 
 fn set_server_jumping(server: &mut dyn ServerHost, entity: mod_api::EntityRef, jumping: bool) {

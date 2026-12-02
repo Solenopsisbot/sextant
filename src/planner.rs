@@ -314,58 +314,49 @@ impl HighwayFrontier {
     }
 }
 
+pub(crate) fn jump_required(
+    current: Position,
+    next: Position,
+    settings: &NavigationSettings,
+) -> bool {
+    if !settings.allow_jump {
+        return false;
+    }
+    let horizontal_distance =
+        u64::from(current.x.abs_diff(next.x)) + u64::from(current.z.abs_diff(next.z));
+    let diagonal = current.x != next.x && current.z != next.z;
+    (next.y > current.y && (!settings.assume_step || horizontal_distance > 1))
+        || (settings.allow_parkour && !diagonal && next.y == current.y && horizontal_distance == 2)
+        || (settings.sprint_jumping
+            && next.y == current.y
+            && (horizontal_distance == 1 || (diagonal && horizontal_distance == 2))
+            && (!diagonal || settings.sprint_jumping_diagonals))
+}
+
 pub struct Planner {
-    allow_place: bool,
+    settings: NavigationSettings,
     placement_penalty: i64,
-    allow_break: bool,
+    jump_penalty: i64,
     refused: HashSet<Position>,
-    max_nodes: usize,
-    allow_jump: bool,
-    assume_step: bool,
-    allow_parkour: bool,
-    allow_parkour_ascend: bool,
-    allow_downward: bool,
-    allow_diagonal_ascend: bool,
-    allow_diagonal_descend: bool,
-    max_fall_height: u32,
 }
 
 impl Planner {
     pub fn new(max_nodes: usize) -> Self {
-        Self {
-            allow_place: true,
-            placement_penalty: 6_000,
-            allow_break: true,
-            refused: HashSet::new(),
-            max_nodes,
-            allow_jump: true,
-            assume_step: false,
-            allow_parkour: false,
-            allow_parkour_ascend: true,
-            allow_downward: true,
-            allow_diagonal_ascend: false,
-            allow_diagonal_descend: false,
+        Self::from_settings(&NavigationSettings {
+            max_search_nodes: max_nodes,
             max_fall_height: u32::MAX,
-        }
+            ..NavigationSettings::default()
+        })
     }
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
+        // Route costs use a thousand units per walking block, about 300 per tick.
+        let tick_cost = |ticks: f64| (ticks * 300.0).round().min(i32::MAX as f64) as i64;
         Self {
-            allow_place: settings.allow_place,
-            placement_penalty: (settings.block_placement_penalty * 300.0)
-                .round()
-                .min(i32::MAX as f64) as i64,
-            allow_break: settings.may_excavate(),
+            settings: settings.clone(),
+            placement_penalty: tick_cost(settings.block_placement_penalty),
+            jump_penalty: tick_cost(settings.jump_penalty),
             refused: HashSet::new(),
-            max_nodes: settings.max_search_nodes,
-            allow_jump: settings.allow_jump,
-            assume_step: settings.assume_step,
-            allow_parkour: settings.allow_parkour,
-            allow_parkour_ascend: settings.allow_parkour_ascend,
-            allow_downward: settings.allow_downward,
-            allow_diagonal_ascend: settings.allow_diagonal_ascend,
-            allow_diagonal_descend: settings.allow_diagonal_descend,
-            max_fall_height: settings.max_fall_height,
         }
     }
 
@@ -385,17 +376,18 @@ impl Planner {
         match tile {
             Tile::Open => Some(0),
             Tile::Bridgeable
-                if self.allow_place
-                    && from.y == to.y
-                    && matches!(
-                        (from.x.abs_diff(to.x), from.z.abs_diff(to.z)),
-                        (1, 0) | (0, 1)
-                    ) =>
+                if self.settings.allow_place
+                    && ((self.settings.allow_jump && from.offset(0, 1, 0) == Some(to))
+                        || (from.y == to.y
+                            && matches!(
+                                (from.x.abs_diff(to.x), from.z.abs_diff(to.z)),
+                                (1, 0) | (0, 1)
+                            ))) =>
             {
                 (!self.refused.contains(&to.offset(0, -1, 0)?)).then_some(self.placement_penalty)
             }
             Tile::Excavate { head_first, cost }
-                if self.allow_break
+                if self.settings.may_excavate()
                     && from.y == to.y
                     && matches!(
                         (from.x.abs_diff(to.x), from.z.abs_diff(to.z)),
@@ -441,8 +433,8 @@ impl Planner {
         if !partial && let Goal::Toward(Coordinates::Position(target)) = goal {
             let reachable = match grid.tile(target) {
                 Tile::Open => true,
-                Tile::Excavate { .. } => self.allow_break,
-                Tile::Bridgeable => self.allow_place && grid.placement_budget > 0,
+                Tile::Excavate { .. } => self.settings.may_excavate(),
+                Tile::Bridgeable => self.settings.allow_place && grid.placement_budget > 0,
                 _ => false,
             };
             if !reachable {
@@ -478,7 +470,7 @@ impl Planner {
             } else if partial {
                 best = best.min((goal.score(position), walked, point));
             }
-            if cost.len() >= self.max_nodes {
+            if cost.len() >= self.settings.max_search_nodes {
                 error = PlanError::SearchBudgetExceeded;
                 break;
             }
@@ -492,7 +484,12 @@ impl Planner {
                 let Some(action_cost) = self.entry_cost(tile, position, next) else {
                     return;
                 };
-                let next_cost = walked + movement_cost(position.differences(next)) + action_cost;
+                let pillar = tile == Tile::Bridgeable && position.offset(0, 1, 0) == Some(next);
+                let jump = pillar || jump_required(position, next, &self.settings);
+                let next_cost = walked
+                    + movement_cost(position.differences(next))
+                    + action_cost
+                    + if jump { self.jump_penalty } else { 0 };
                 let label = SearchPoint {
                     position: next,
                     placed,
@@ -531,13 +528,14 @@ impl Planner {
 
     fn visit_neighbors(&self, grid: &Grid, start: Position, mut visit: impl FnMut(Position)) {
         let above = start.offset(0, 1, 0);
-        let can_rise = self.allow_jump || self.assume_step;
+        let can_rise = self.settings.allow_jump || self.settings.assume_step;
         let overhead_clear = above.is_some_and(|p| grid.is_air(p));
         if can_rise && let Some(next) = above {
             visit(next);
         }
-        if self.allow_downward
-            && let Some(next) = grid.fall_target(start, self.max_fall_height)
+        if self.settings.allow_downward
+            && grid.tile(start) != Tile::Bridgeable
+            && let Some(next) = grid.fall_target(start, self.settings.max_fall_height)
         {
             visit(next);
         }
@@ -555,19 +553,19 @@ impl Planner {
             if !grid.is_air(adjacent) {
                 continue;
             }
-            if self.allow_downward
-                && let Some(next) = grid.fall_target(adjacent, self.max_fall_height)
+            if self.settings.allow_downward
+                && let Some(next) = grid.fall_target(adjacent, self.settings.max_fall_height)
             {
                 visit(next);
             }
-            if self.allow_jump
-                && self.allow_parkour
+            if self.settings.allow_jump
+                && self.settings.allow_parkour
                 && overhead_clear
                 && adjacent.offset(0, 1, 0).is_some_and(|p| grid.is_air(p))
                 && let Some(next) = adjacent.offset(x, 0, z)
             {
                 visit(next);
-                if self.allow_parkour_ascend
+                if self.settings.allow_parkour_ascend
                     && let Some(raised) = next.offset(0, 1, 0)
                 {
                     visit(raised);
@@ -580,16 +578,16 @@ impl Planner {
             {
                 visit(next);
             }
-            if self.allow_jump
-                && self.allow_diagonal_ascend
+            if self.settings.allow_jump
+                && self.settings.allow_diagonal_ascend
                 && overhead_clear
                 && let Some(next) = start.offset(x, 1, z)
             {
                 visit(next);
             }
-            if self.allow_downward
-                && self.allow_diagonal_descend
-                && self.max_fall_height >= 1
+            if self.settings.allow_downward
+                && self.settings.allow_diagonal_descend
+                && self.settings.max_fall_height >= 1
                 && let Some(next) = start.offset(x, -1, z)
             {
                 visit(next);
@@ -668,6 +666,37 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn jump_penalty_can_favor_a_longer_grounded_route() {
+        let at = |x, y, z| Position { x, y, z };
+        let start = at(0, 0, 0);
+        let goal = at(2, 0, 0);
+        let mut grid = Grid::new();
+        for p in [start, goal, at(0, 0, 1), at(1, 0, 1), at(2, 0, 1)] {
+            grid.set(p, Tile::Open);
+        }
+        for p in [at(1, 0, 0), at(0, 1, 0), at(1, 1, 0)] {
+            grid.set(p, Tile::Air);
+        }
+        let mut settings = NavigationSettings {
+            allow_parkour: true,
+            jump_penalty: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, goal)
+                .unwrap()
+                .positions,
+            [start, goal]
+        );
+        settings.jump_penalty = 20.0;
+        let detour = Planner::from_settings(&settings)
+            .plan(&grid, start, goal)
+            .unwrap();
+        assert!(detour.positions.iter().any(|p| p.z == 1));
     }
 
     #[test]

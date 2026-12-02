@@ -77,6 +77,8 @@ pub struct NavigationSettings {
     pub acceptable_throwaway_items: BlockList,
     #[serde(rename = "blockPlacementPenalty")]
     pub block_placement_penalty: f64,
+    #[serde(rename = "jumpPenalty")]
+    pub jump_penalty: f64,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
@@ -148,6 +150,7 @@ impl Default for NavigationSettings {
             item_saver: false,
             item_saver_threshold: 10,
             block_placement_penalty: 20.0,
+            jump_penalty: 2.0,
             acceptable_throwaway_items: BlockList::try_from(
                 ["dirt", "cobblestone", "netherrack", "stone"]
                     .map(String::from)
@@ -244,7 +247,9 @@ impl NavigationSettings {
     }
 
     pub fn validate(&self) -> Result<(), SettingError> {
-        if !self.block_placement_penalty.is_finite()
+        if !self.jump_penalty.is_finite()
+            || self.jump_penalty < 0.0
+            || !self.block_placement_penalty.is_finite()
             || self.block_placement_penalty < 0.0
             || !self.avoid_breaking_multiplier.is_finite()
             || self.avoid_breaking_multiplier < 0.0
@@ -292,6 +297,7 @@ impl NavigationSettings {
             "acceptableThrowawayItems" => Some(SettingValue::Blocks(
                 self.acceptable_throwaway_items.clone(),
             )),
+            "jumpPenalty" => Some(SettingValue::Number(self.jump_penalty)),
             "blockPlacementPenalty" => Some(SettingValue::Number(self.block_placement_penalty)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "ticksBetweenInventoryMoves" => Some(SettingValue::Number(
@@ -354,6 +360,9 @@ impl NavigationSettings {
             }
             ("acceptableThrowawayItems", SettingValue::Blocks(ids)) => {
                 self.acceptable_throwaway_items = ids
+            }
+            ("jumpPenalty", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
+                self.jump_penalty = n
             }
             ("blockPlacementPenalty", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
                 self.block_placement_penalty = n
@@ -460,6 +469,7 @@ const SETTING_NAMES: &[&str] = &[
     "itemSaverThreshold",
     "acceptableThrowawayItems",
     "blockPlacementPenalty",
+    "jumpPenalty",
     "allowPlace",
     "allowInventory",
     "ticksBetweenInventoryMoves",

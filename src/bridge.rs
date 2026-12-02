@@ -1,4 +1,4 @@
-//! Level bridge placements driven by the local player's ordinary use input.
+//! Bridge and pillar placements driven by the local player's ordinary use input.
 use std::cell::Cell;
 
 use crate::{NavigationSettings, Position};
@@ -83,13 +83,10 @@ pub(crate) fn budget(host: &dyn Host, player: PlayerRef, settings: &NavigationSe
 pub(crate) fn supported_origin(
     host: &dyn Host,
     level: LevelRef,
-    player: PlayerRef,
     current: [f64; 3],
     mut pos: Position,
 ) -> Position {
-    if player.entity().on_ground(host) != Some(true)
-        || level.block_floor_height(host, [pos.x, pos.y, pos.z]) != Some(f64::NEG_INFINITY)
-    {
+    if level.block_floor_height(host, [pos.x, pos.y, pos.z]) != Some(f64::NEG_INFINITY) {
         return pos;
     }
     for (dx, dz, overhang) in [
@@ -115,6 +112,7 @@ pub(crate) struct Attempt {
     to: Position,
     ticks: u16,
     aimed: bool,
+    used_in_jump: bool,
 }
 thread_local! {
     pub(crate) static ATTEMPT: Cell<Option<Attempt>> = const { Cell::new(None) };
@@ -157,7 +155,9 @@ pub(crate) fn place(
     let Some(level) = player.level(client) else {
         return;
     };
-    if player.entity().on_ground(client) != Some(true)
+    let pillar = from.offset(0, 1, 0) == Some(to);
+    let grounded = player.entity().on_ground(client) == Some(true);
+    if (!pillar && !grounded)
         || !super::block_id_at(client, level, floor).is_some_and(crate::observation::is_air_id)
     {
         return;
@@ -170,6 +170,7 @@ pub(crate) fn place(
             to,
             ticks: 0,
             aimed: false,
+            used_in_jump: false,
         });
     let Some(supply) = supplies(client, player, &settings).1 else {
         super::client_navigation()
@@ -189,10 +190,13 @@ pub(crate) fn place(
         return;
     }
     attempt.ticks += 1;
+    if grounded {
+        attempt.used_in_jump = false;
+    }
     let was_aimed = attempt.aimed;
     attempt.aimed = false;
     ATTEMPT.set(Some(attempt));
-    let dir = [to.x - from.x, 0, to.z - from.z];
+    let dir = [to.x - from.x, to.y - from.y, to.z - from.z];
     let edge = [
         f64::from(from.x) + 0.5 + 0.63 * f64::from(dir[0]),
         f64::from(from.z) + 0.5 + 0.63 * f64::from(dir[2]),
@@ -203,6 +207,9 @@ pub(crate) fn place(
     let offset = [edge[0] - pos[0], edge[1] - pos[2]];
     let distance = offset[0].hypot(offset[1]);
     if distance > 0.015 {
+        if !grounded {
+            return;
+        }
         let scale = (0.18 / distance).min(1.0);
         let _ = client.move_local_player_by([offset[0] * scale, 0.0, offset[1] * scale]);
         return;
@@ -221,7 +228,7 @@ pub(crate) fn place(
     SNEAK_TICKS.set(3);
     let point = [
         f64::from(anchor.x) + 0.5 + 0.5 * f64::from(dir[0]),
-        f64::from(anchor.y) + 0.5,
+        f64::from(anchor.y) + 0.5 + 0.5 * f64::from(dir[1]),
         f64::from(anchor.z) + 0.5 + 0.5 * f64::from(dir[2]),
     ];
     if !super::aim_at_point(client, player, point) {
@@ -239,11 +246,21 @@ pub(crate) fn place(
     // Hold secondary use through a movement update before sending use-on-block.
     attempt.aimed = on_face;
     ATTEMPT.set(Some(attempt));
+    if pillar && grounded && on_face && was_aimed {
+        super::CLIENT_NAVIGATION_JUMP.set(true);
+        return;
+    }
+    let ready = if pillar {
+        !attempt.used_in_jump && !grounded && pos[1] >= f64::from(to.y)
+    } else {
+        attempt.ticks.is_multiple_of(5)
+    };
     if was_aimed
         && on_face
-        && attempt.ticks.is_multiple_of(5)
+        && ready
         && let Ok(mapping) = client.vanilla_key_mapping("key.use")
     {
-        let _ = mapping.click(client);
+        attempt.used_in_jump = mapping.click(client).is_ok() && pillar;
+        ATTEMPT.set(Some(attempt));
     }
 }

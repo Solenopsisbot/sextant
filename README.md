@@ -28,6 +28,8 @@ With `allowBreak` enabled, a route can clear head and feet obstructions on suppo
 
 With `allowPlace` enabled, client-directed routes can bridge level gaps one block at a time in the four cardinal directions. The planner counts eligible building blocks for the route segment and weighs each placement using `blockPlacementPenalty` (default 20 ticks). The player places against the adjacent support and waits for the new floor before walking onto it. The default materials are dirt, cobblestone, netherrack and stone. Use `#set acceptableThrowawayItems oak_planks,cobblestone` to choose other solid, opaque building blocks. Server-directed routes require existing footing for these crossings.
 
+A client-directed route can also pillar straight up when both `allowJump` and `allowPlace` are enabled. Sextant centers on the support, jumps, and places against its top face once the player’s feet clear the block. The route advances on landing. Pillars draw on the same material list, inventory budget and placement penalty as bridges. `jumpPenalty` (default 2 ticks) adds to the cost of moves that require a jump, including parkour and pillaring.
+
 By default, bridging uses only the hotbar. With `#set allowInventory true`, Sextant also counts blocks in main storage and swaps in a stack when the hotbar runs out. It uses an empty slot first. When the hotbar is full, the held stack moves into the building material’s former slot. Equipment and the offhand stay with the player. `ticksBetweenInventoryMoves` sets the number of ticks to wait between automatic swaps (default 1). Direct inventory, item selection, crafting and menu-click commands remain available with either setting.
 
 With `autoTool` enabled (the default), Sextant checks the hotbar before mining. With `allowInventory` enabled, it also scores tools in main storage and swaps a better tool into the hotbar before starting a break. This works for client-directed and server-directed routes and mining jobs. It prefers tools that can harvest the block, compares mining speed and Efficiency, and keeps the held slot on a tie. Route costs use the same tool estimates. `#set autoTool false` leaves the held slot selected. Use `assumeExternalAutoTool` when another mod selects tools and Sextant should plan for the best hotbar tool. `itemSaver` reserves `itemSaverThreshold` durability (default 10) and `useSwordToMine` controls whether swords can be used. Mining waits when every permitted slot would violate these settings. For targets that cannot support the player, Sextant looks for a nearby standing position with a clear view of the block.
@@ -175,9 +177,10 @@ To exercise mining and bridging in fresh survival worlds on Linux, point the reg
 ```sh
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_pillaring.py --client /path/to/sunrise-client --resources /path/to/resources
 ```
 
-Append `--lan` to either survival test to run it with a host and a guest. The mining test also has the host direct the guest through a second ore wall.
+Append `--lan` to a survival test to run it with a host and a guest. The mining test also has the host direct the guest through a second ore wall.
 
 ## Multiplayer packages
 
