@@ -20,6 +20,14 @@ impl Hooks for SextantMod {
         }
     }
 
+    fn movement_input_update(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut mod_api::MovementInputUpdateEvent<'_>,
+    ) {
+        event.input.key_presses.jump |= CLIENT_NAVIGATION_JUMP.get();
+    }
+
     fn entity_tick_listened(
         &self,
         side: HostSide<'_>,
@@ -41,6 +49,7 @@ impl Hooks for SextantMod {
         _host: &mut dyn ClientHost,
         _event: &mut mod_api::ClientLevelUnloadEvent<'_>,
     ) {
+        CLIENT_NAVIGATION_JUMP.set(false);
         follow::listen(false);
     }
 

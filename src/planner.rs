@@ -14,6 +14,14 @@ pub struct Position {
 }
 
 impl Position {
+    fn offset(self, x: i32, y: i32, z: i32) -> Option<Self> {
+        Some(Self {
+            x: self.x.checked_add(x)?,
+            y: self.y.checked_add(y)?,
+            z: self.z.checked_add(z)?,
+        })
+    }
+
     fn manhattan(self, other: Self) -> u64 {
         u64::from(self.x.abs_diff(other.x))
             + u64::from(self.y.abs_diff(other.y))
@@ -53,24 +61,14 @@ impl Grid {
     }
 
     fn fall_target(&self, position: Position, max_fall_height: u32) -> Option<Position> {
-        if max_fall_height < 2 {
-            return None;
-        }
-        let max_fall_height = max_fall_height.min(i32::MAX as u32) as i32;
-        for distance in 2..=max_fall_height {
-            let intermediate = Position {
-                y: position.y.saturating_sub(distance - 1),
-                ..position
-            };
-            if !self.is_air(intermediate) {
-                return None;
-            }
-            let landing = Position {
-                y: position.y.saturating_sub(distance),
-                ..position
-            };
+        let mut landing = position;
+        for _ in 0..max_fall_height {
+            landing = landing.offset(0, -1, 0)?;
             if self.is_open(landing) {
                 return Some(landing);
+            }
+            if !self.is_air(landing) {
+                break;
             }
         }
         None
@@ -184,19 +182,6 @@ impl Planner {
                 if !grid.is_open(next) {
                     return;
                 }
-                let horizontal_distance = position.x.abs_diff(next.x) + position.z.abs_diff(next.z);
-                if next.y > position.y
-                    && !self.allow_jump
-                    && !(self.assume_step && horizontal_distance <= 1)
-                {
-                    return;
-                }
-                if next.y < position.y && !self.allow_downward {
-                    return;
-                }
-                if position.y > next.y && position.y.abs_diff(next.y) > self.max_fall_height {
-                    return;
-                }
                 let next_cost = cost[&position] + 1;
                 if next_cost < cost.get(&next).copied().unwrap_or(u32::MAX) {
                     cost.insert(next, next_cost);
@@ -208,24 +193,7 @@ impl Planner {
                 }
             };
 
-            for next in neighbors(
-                position,
-                self.assume_step,
-                self.allow_diagonal_ascend,
-                self.allow_diagonal_descend,
-                self.allow_parkour && self.allow_jump,
-                self.allow_parkour_ascend,
-            )
-            .into_iter()
-            .flatten()
-            {
-                consider(next);
-            }
-            if self.allow_downward {
-                if let Some(next) = grid.fall_target(position, self.max_fall_height) {
-                    consider(next);
-                }
-            }
+            self.visit_neighbors(grid, position, &mut consider);
         }
 
         if partial && best.2 != start {
@@ -234,6 +202,69 @@ impl Planner {
             })
         } else {
             Err(error)
+        }
+    }
+
+    fn visit_neighbors(&self, grid: &Grid, start: Position, mut visit: impl FnMut(Position)) {
+        let above = start.offset(0, 1, 0);
+        let can_rise = self.allow_jump || self.assume_step;
+        let overhead_clear = above.is_some_and(|p| grid.is_air(p));
+        if can_rise && let Some(next) = above {
+            visit(next);
+        }
+        if self.allow_downward
+            && let Some(next) = grid.fall_target(start, self.max_fall_height)
+        {
+            visit(next);
+        }
+        for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let Some(adjacent) = start.offset(x, 0, z) else {
+                continue;
+            };
+            visit(adjacent);
+            if can_rise
+                && overhead_clear
+                && let Some(next) = adjacent.offset(0, 1, 0)
+            {
+                visit(next);
+            }
+            if !grid.is_air(adjacent) {
+                continue;
+            }
+            if self.allow_downward
+                && let Some(next) = grid.fall_target(adjacent, self.max_fall_height)
+            {
+                visit(next);
+            }
+            if self.allow_jump
+                && self.allow_parkour
+                && overhead_clear
+                && adjacent.offset(0, 1, 0).is_some_and(|p| grid.is_air(p))
+                && let Some(next) = adjacent.offset(x, 0, z)
+            {
+                visit(next);
+                if self.allow_parkour_ascend
+                    && let Some(raised) = next.offset(0, 1, 0)
+                {
+                    visit(raised);
+                }
+            }
+        }
+        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            if self.allow_jump
+                && self.allow_diagonal_ascend
+                && overhead_clear
+                && let Some(next) = start.offset(x, 1, z)
+            {
+                visit(next);
+            }
+            if self.allow_downward
+                && self.allow_diagonal_descend
+                && self.max_fall_height >= 1
+                && let Some(next) = start.offset(x, -1, z)
+            {
+                visit(next);
+            }
         }
     }
 }
@@ -257,114 +288,6 @@ impl PartialOrd for Node {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
-}
-
-fn neighbors(
-    position: Position,
-    allow_step: bool,
-    allow_diagonal_ascend: bool,
-    allow_diagonal_descend: bool,
-    allow_parkour: bool,
-    allow_parkour_ascend: bool,
-) -> [Option<Position>; 26] {
-    let mut neighbors = [
-        Some(Position {
-            x: position.x + 1,
-            ..position
-        }),
-        Some(Position {
-            x: position.x - 1,
-            ..position
-        }),
-        Some(Position {
-            y: position.y + 1,
-            ..position
-        }),
-        Some(Position {
-            y: position.y - 1,
-            ..position
-        }),
-        Some(Position {
-            z: position.z + 1,
-            ..position
-        }),
-        Some(Position {
-            z: position.z - 1,
-            ..position
-        }),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    ];
-    let mut index = 6;
-    if allow_step {
-        for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            neighbors[index] = Some(Position {
-                x: position.x + x,
-                y: position.y + 1,
-                z: position.z + z,
-            });
-            index += 1;
-        }
-    }
-    if allow_diagonal_ascend {
-        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
-            neighbors[index] = Some(Position {
-                x: position.x + x,
-                y: position.y + 1,
-                z: position.z + z,
-            });
-            index += 1;
-        }
-    }
-    if allow_diagonal_descend {
-        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
-            neighbors[index] = Some(Position {
-                x: position.x + x,
-                y: position.y - 1,
-                z: position.z + z,
-            });
-            index += 1;
-        }
-    }
-    if allow_parkour {
-        for (x, z) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
-            neighbors[index] = Some(Position {
-                x: position.x + x,
-                y: position.y,
-                z: position.z + z,
-            });
-            index += 1;
-        }
-        if allow_parkour_ascend {
-            for (x, z) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
-                neighbors[index] = Some(Position {
-                    x: position.x + x,
-                    y: position.y + 1,
-                    z: position.z + z,
-                });
-                index += 1;
-            }
-        }
-    }
-    neighbors
 }
 
 fn reconstruct(
@@ -456,11 +379,49 @@ mod tests {
     }
 
     #[test]
+    fn traverses_ordinary_ledges_with_clearance_and_a_bounded_drop() {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let ledge = Position { x: 1, y: 1, z: 0 };
+        let landing = Position { x: 2, y: -1, z: 0 };
+        let ceiling = Position { y: 1, ..start };
+        let mut grid = Grid::new();
+        for pos in [start, ledge, landing] {
+            grid.set(pos, Tile::Open);
+        }
+        for pos in [
+            ceiling,
+            Position { y: 0, ..landing },
+            Position { y: 1, ..landing },
+        ] {
+            grid.set(pos, Tile::Air);
+        }
+        let mut settings = NavigationSettings::default();
+        assert_eq!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, landing)
+                .unwrap()
+                .positions,
+            vec![start, ledge, landing]
+        );
+        settings.max_fall_height = 1;
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, ledge, landing),
+            Err(PlanError::Unreachable)
+        );
+        grid.set(ceiling, Tile::Blocked);
+        assert_eq!(
+            Planner::from_settings(&settings).plan(&grid, start, ledge),
+            Err(PlanError::Unreachable)
+        );
+    }
+
+    #[test]
     fn assume_step_allows_one_block_ascents_without_jump() {
         let start = Position { x: 0, y: 0, z: 0 };
         let goal = Position { x: 1, y: 1, z: 0 };
         let mut grid = Grid::new();
         grid.set(start, Tile::Open);
+        grid.set(Position { y: 1, ..start }, Tile::Air);
         grid.set(goal, Tile::Open);
         let mut settings = NavigationSettings::default();
         settings.allow_jump = false;
@@ -484,6 +445,7 @@ mod tests {
         let descend = Position { x: 1, y: 0, z: 1 };
         let mut ascend_grid = Grid::new();
         ascend_grid.set(start, Tile::Open);
+        ascend_grid.set(Position { y: 1, ..start }, Tile::Air);
         ascend_grid.set(ascend, Tile::Open);
         let mut descend_grid = Grid::new();
         descend_grid.set(descend_start, Tile::Open);
@@ -519,6 +481,16 @@ mod tests {
         let goal = Position { x: 2, y: 0, z: 0 };
         let mut grid = Grid::new();
         grid.set(start, Tile::Open);
+        grid.set(Position { y: 1, ..start }, Tile::Air);
+        grid.set(Position { x: 1, ..start }, Tile::Air);
+        grid.set(
+            Position {
+                x: 1,
+                y: 1,
+                ..start
+            },
+            Tile::Air,
+        );
         grid.set(goal, Tile::Open);
         let settings = NavigationSettings::default();
         assert_eq!(
@@ -542,6 +514,16 @@ mod tests {
         let goal = Position { x: 2, y: 1, z: 0 };
         let mut grid = Grid::new();
         grid.set(start, Tile::Open);
+        grid.set(Position { y: 1, ..start }, Tile::Air);
+        grid.set(Position { x: 1, ..start }, Tile::Air);
+        grid.set(
+            Position {
+                x: 1,
+                y: 1,
+                ..start
+            },
+            Tile::Air,
+        );
         grid.set(goal, Tile::Open);
         let mut settings = NavigationSettings::default();
         settings.allow_parkour = true;

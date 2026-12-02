@@ -32,7 +32,7 @@ Navigation honors the `allowSprint`, `sprintAscends`, `sprintJumping`, `sprintJu
 settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain
 independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
-Known air shafts use `maxFallHeight` to bound multi-block landings, while `allowDownward` disables downward movement entirely.
+With `allowJump` enabled, Sextant can climb a one-block ledge with clear overhead space. It can walk off a ledge when it observes a clear drop to a supported landing within `maxFallHeight`. Set `allowDownward` to false to disable descents.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine [count] <block>...` and `mine <block>... [count]` forms accept several target ids, uses
 the same search and route, then calls

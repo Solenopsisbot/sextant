@@ -21,9 +21,7 @@ pub enum NavigationStep {
     Arrived,
 }
 
-/// Produces one collision-aware movement request toward a block target. The client host applies the actual
-/// collision and movement rules. A later world-observation slice replaces this direct step with the planned
-/// route's next transition.
+/// Steers toward the center of the target block at a bounded speed.
 pub fn direct_step(current: [f64; 3], target: Position) -> [f64; 3] {
     let target = [
         target.x as f64 + 0.5,
@@ -150,19 +148,32 @@ impl NavigationEngine {
         }
 
         let route = self.route.as_ref().expect("route was just created");
-        let Some(current_index) = route
+        if let Some(index) = route
             .positions
             .iter()
-            .position(|position| *position == current)
-        else {
-            self.route = None;
-            return (
-                NavigationState::Walking { goal, remaining: 0 },
-                NavigationStep::Hold,
-            );
-        };
-        self.cursor = current_index;
-        let next = route.positions.get(current_index + 1).copied();
+            .position(|&position| position == current)
+        {
+            self.cursor = index;
+        } else {
+            let takeoff = route.positions[self.cursor];
+            let in_flight = route
+                .positions
+                .get(self.cursor + 1)
+                .is_some_and(|&landing| {
+                    // A jump (including sprint jumping on level terrain) can put the
+                    // player's feet above the route until the next landing.
+                    (takeoff.x.min(landing.x)..=takeoff.x.max(landing.x)).contains(&current.x)
+                        && (takeoff.z.min(landing.z)..=takeoff.z.max(landing.z))
+                            .contains(&current.z)
+                        && (takeoff.y.min(landing.y)..=takeoff.y.saturating_add(1))
+                            .contains(&current.y)
+                });
+            if !in_flight {
+                self.replan();
+                return (self.state(), NavigationStep::Hold);
+            }
+        }
+        let next = route.positions.get(self.cursor + 1).copied();
         match next {
             Some(next) if is_open(next) => (self.state(), NavigationStep::MoveTo(next)),
             _ => {
@@ -241,6 +252,28 @@ mod tests {
             engine.tick(&grid, start).1,
             NavigationStep::MoveTo(Position { z: 1, ..start })
         );
+    }
+
+    #[test]
+    fn keeps_steering_during_a_drop_and_replans_if_pushed_sideways() {
+        let start = Position { x: 0, y: 2, z: 0 };
+        let goal = Position { x: 1, y: 0, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(goal, Tile::Open);
+        for y in 1..=2 {
+            grid.set(Position { y, ..goal }, Tile::Air);
+        }
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(Goal::Position(goal));
+        for position in [start, Position { y: 2, ..goal }, Position { y: 1, ..goal }] {
+            assert_eq!(engine.tick(&grid, position).1, NavigationStep::MoveTo(goal));
+        }
+        assert_eq!(
+            engine.tick(&grid, Position { z: 1, ..goal }).1,
+            NavigationStep::Hold
+        );
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(goal));
     }
 
     #[test]

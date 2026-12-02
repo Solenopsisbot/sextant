@@ -40,6 +40,7 @@ use serde::Deserialize;
 // The integrated server and client may run player hooks concurrently. Each tick
 // works on its thread's copy until it publishes the submitting player's state.
 thread_local! {
+    static CLIENT_NAVIGATION_JUMP: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_GOAL: Cell<Option<Position>> = const { Cell::new(None) };
     static ACTIVE_PATHING: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_PAUSED: Cell<bool> = const { Cell::new(false) };
@@ -634,6 +635,7 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    CLIENT_NAVIGATION_JUMP.set(false);
     release_client_actions(client);
     if let Some(request) = take_pending_client_request() {
         match request.kind {
@@ -805,13 +807,19 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         return;
     };
     let (delta, jump) = client_step(client, level, current, target);
-    set_client_key(client, "key.jump", jump);
+    CLIENT_NAVIGATION_JUMP.set(jump);
     set_client_sprint(client, should_sprint(&navigation_settings(), delta));
-    let moved = client
-        .move_local_player_by(delta)
-        .ok()
-        .flatten()
-        .unwrap_or([0.0; 3]);
+    // Entity.move updates the ground flag. Let vanilla consume the jump input
+    // before applying horizontal steering on the following airborne ticks.
+    let moved = if jump && event.player.entity().on_ground(client) == Some(true) {
+        [0.0; 3]
+    } else {
+        client
+            .move_local_player_by([delta[0], 0.0, delta[2]])
+            .ok()
+            .flatten()
+            .unwrap_or([0.0; 3])
+    };
     if at_goal(current, target) {
         if let Some((position, wanted)) = active_client_break_target() {
             if !client_action_allowed(&navigation_settings(), false) {
@@ -936,7 +944,6 @@ fn client_action_allowed(settings: &NavigationSettings, placing: bool) -> bool {
 fn release_client_actions(client: &mut dyn ClientHost) {
     set_client_key(client, "key.attack", false);
     set_client_key(client, "key.use", false);
-    set_client_key(client, "key.jump", false);
 }
 
 fn set_client_key(client: &mut dyn ClientHost, name: &str, down: bool) {
@@ -1283,9 +1290,19 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     let (delta, jump) = server_step(server, level, current, target, player_id);
     set_server_jumping(server, entity, jump);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
-    let moved = entity
-        .move_by(server, delta, MoveCause::SelfMovement)
-        .unwrap_or([0.0; 3]);
+    let moved = if jump && entity.on_ground(server) == Some(true) {
+        if let Some(power) = server
+            .living(entity)
+            .and_then(|living| living.attribute_value(server, "minecraft:jump_strength"))
+        {
+            entity.set_velocity(server, [delta[0], power, delta[2]]);
+        }
+        [0.0; 3]
+    } else {
+        entity
+            .move_by(server, [delta[0], 0.0, delta[2]], MoveCause::SelfMovement)
+            .unwrap_or([0.0; 3])
+    };
     if at_goal(current, target) {
         let mine = active_mine_target();
         let farm = active_farm_target();
@@ -1967,8 +1984,8 @@ fn jump_required(current: Position, next: Position, settings: &NavigationSetting
     }
     let horizontal_distance = current.x.abs_diff(next.x) + current.z.abs_diff(next.z);
     let diagonal = current.x != next.x && current.z != next.z;
-    (!settings.assume_step && next.y > current.y)
-        || (settings.allow_parkour && next.y == current.y && horizontal_distance == 2)
+    (next.y > current.y && (!settings.assume_step || horizontal_distance > 1))
+        || (settings.allow_parkour && !diagonal && next.y == current.y && horizontal_distance == 2)
         || (settings.sprint_jumping
             && next.y == current.y
             && (horizontal_distance == 1 || (diagonal && horizontal_distance == 2))
@@ -4872,6 +4889,11 @@ mod tests {
         assert!(!jump_required(current, ascend, &stepped));
         stepped.allow_parkour = true;
         assert!(jump_required(current, parkour, &stepped));
+        assert!(jump_required(
+            current,
+            Position { y: 1, ..parkour },
+            &stepped
+        ));
     }
 
     #[test]
