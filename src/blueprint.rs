@@ -195,6 +195,9 @@ impl Blueprint {
                 .checked_mul(dimensions[1])
                 .and_then(|value| value.checked_mul(dimensions[2]))
                 .ok_or_else(|| format!("litematic region {name} dimensions overflow"))?;
+            if volume > 1_000_000 {
+                return Err(format!("litematic region {name} is too large"));
+            }
             let bits = bits_per_palette_entry(palette.len())?;
             for index in 0..volume {
                 let palette_index = packed_palette_index(block_states, bits, index)?;
@@ -387,6 +390,9 @@ fn bits_per_palette_entry(palette_len: usize) -> Result<u32, String> {
         return Err("litematic block palette is empty".to_owned());
     }
     let bits = usize::BITS - (palette_len.saturating_sub(1)).leading_zeros();
+    if bits >= 64 {
+        return Err("litematic block palette is too large".to_owned());
+    }
     Ok(bits.max(2))
 }
 
@@ -787,5 +793,37 @@ mod tests {
         encoder.write_all(b"litematic").unwrap();
         let compressed = encoder.finish().unwrap();
         assert_eq!(decompress_litematic(&compressed).unwrap(), b"litematic");
+    }
+
+    #[test]
+    fn rejects_oversized_litematic_regions_and_palettes() {
+        assert!(bits_per_palette_entry(usize::MAX).is_err());
+        let mut region = std::collections::BTreeMap::new();
+        region.insert(
+            "Size".to_owned(),
+            Nbt::Compound(
+                [("x", 1_001), ("y", 1_000), ("z", 1_000)]
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), Nbt::Int(value)))
+                    .collect(),
+            ),
+        );
+        region.insert(
+            "BlockStatePalette".to_owned(),
+            Nbt::List(vec![Nbt::Compound(
+                [("Name".to_owned(), Nbt::String("minecraft:air".to_owned()))]
+                    .into_iter()
+                    .collect(),
+            )]),
+        );
+        region.insert("BlockStates".to_owned(), Nbt::LongArray(vec![0]));
+        let mut regions = std::collections::BTreeMap::new();
+        regions.insert("large".to_owned(), Nbt::Compound(region));
+        let root = Nbt::Compound(
+            [("Regions".to_owned(), Nbt::Compound(regions))]
+                .into_iter()
+                .collect(),
+        );
+        assert!(Blueprint::parse_litematic(root).is_err());
     }
 }
