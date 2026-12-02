@@ -337,176 +337,11 @@ impl Hooks for SextantMod {
     }
 
     fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
-        if let Some(request) = parse_client_command(event.command) {
-            if let RequestKind::Command { name, args } = &request.kind {
-                if name == "craft" {
-                    if navigation_settings().allow_inventory {
-                        apply_client_craft(host, args);
-                    }
-                    return Flow::Cancel;
-                }
-                if name == "help" && args.len() <= 1 {
-                    apply_client_help(host, args);
-                    return Flow::Cancel;
-                }
-                if name == "version" && args.is_empty() {
-                    apply_client_version(host);
-                    return Flow::Cancel;
-                }
-                if name == "get" && args.len() == 1 {
-                    apply_client_setting_get(host, &args[0]);
-                    return Flow::Cancel;
-                }
-                if name == "modified" && args.is_empty() {
-                    apply_client_modified(host);
-                    return Flow::Cancel;
-                }
-                if name == "set" && args.as_slice() == ["list"] {
-                    apply_client_settings_list(host);
-                    return Flow::Cancel;
-                }
-                if (name == "set" && args.as_slice() == ["modified"])
-                    || (matches!(name.as_str(), "setting" | "settings") && args.is_empty())
-                {
-                    if name == "set" {
-                        apply_client_modified(host);
-                    } else {
-                        apply_client_settings_list(host);
-                    }
-                    return Flow::Cancel;
-                }
-                if name == "reload" && args.is_empty() {
-                    apply_client_reload(host);
-                    return Flow::Cancel;
-                }
-                if name == "look" && args.len() == 2 {
-                    forward_client_look(host, args);
-                    return Flow::Cancel;
-                }
-                if name == "follow" && !args.is_empty() {
-                    forward_client_follow(host, args);
-                    return Flow::Cancel;
-                }
-                if name == "mount" || (name == "portal" && args.len() == 4) {
-                    forward_client_server_command(host, name, args);
-                    return Flow::Cancel;
-                }
-                if name == "click" && !args.is_empty() {
-                    if navigation_settings().allow_inventory {
-                        if let Some(player) = host.local_player() {
-                            apply_client_click(host, player, args);
-                        }
-                    }
-                    return Flow::Cancel;
-                }
-                if name == "click" && args.is_empty() {
-                    apply_client_crosshair_click(host);
-                    return Flow::Cancel;
-                }
-                if matches!(name.as_str(), "leftclick" | "rightclick") && args.is_empty() {
-                    apply_client_crosshair_action(host, name == "rightclick");
-                    return Flow::Cancel;
-                }
-                if name == "item" && args.len() == 1 {
-                    if navigation_settings().allow_inventory {
-                        if let Some(player) = host.local_player() {
-                            apply_client_item(host, player, args);
-                        }
-                    }
-                    return Flow::Cancel;
-                }
-            }
-            let hub = control_hub();
-            hub.submit_with_id(request.request_id, request.kind);
-            return Flow::Cancel;
-        }
-        Flow::Continue
+        submit_client_input(host, parse_client_command(event.command))
     }
 
     fn client_chat(&self, host: &mut dyn ClientHost, event: &mut ClientChatEvent<'_>) -> Flow {
-        let Some(request) = parse_chat_request(event.message) else {
-            return Flow::Continue;
-        };
-        if let RequestKind::Command { name, args } = &request.kind {
-            if name == "craft" {
-                if navigation_settings().allow_inventory {
-                    apply_client_craft(host, args);
-                }
-                return Flow::Cancel;
-            }
-            if name == "help" && args.len() <= 1 {
-                apply_client_help(host, args);
-                return Flow::Cancel;
-            }
-            if name == "version" && args.is_empty() {
-                apply_client_version(host);
-                return Flow::Cancel;
-            }
-            if name == "get" && args.len() == 1 {
-                apply_client_setting_get(host, &args[0]);
-                return Flow::Cancel;
-            }
-            if name == "modified" && args.is_empty() {
-                apply_client_modified(host);
-                return Flow::Cancel;
-            }
-            if name == "set" && args.as_slice() == ["list"] {
-                apply_client_settings_list(host);
-                return Flow::Cancel;
-            }
-            if (name == "set" && args.as_slice() == ["modified"])
-                || (matches!(name.as_str(), "setting" | "settings") && args.is_empty())
-            {
-                if name == "set" {
-                    apply_client_modified(host);
-                } else {
-                    apply_client_settings_list(host);
-                }
-                return Flow::Cancel;
-            }
-            if name == "reload" && args.is_empty() {
-                apply_client_reload(host);
-                return Flow::Cancel;
-            }
-            if name == "look" && args.len() == 2 {
-                forward_client_look(host, args);
-                return Flow::Cancel;
-            }
-            if name == "follow" && !args.is_empty() {
-                forward_client_follow(host, args);
-                return Flow::Cancel;
-            }
-            if name == "mount" || (name == "portal" && args.len() == 4) {
-                forward_client_server_command(host, name, args);
-                return Flow::Cancel;
-            }
-            if name == "click" && !args.is_empty() {
-                if navigation_settings().allow_inventory {
-                    if let Some(player) = host.local_player() {
-                        apply_client_click(host, player, args);
-                    }
-                }
-                return Flow::Cancel;
-            }
-            if name == "click" && args.is_empty() {
-                apply_client_crosshair_click(host);
-                return Flow::Cancel;
-            }
-            if matches!(name.as_str(), "leftclick" | "rightclick") && args.is_empty() {
-                apply_client_crosshair_action(host, name == "rightclick");
-                return Flow::Cancel;
-            }
-            if name == "item" && args.len() == 1 {
-                if navigation_settings().allow_inventory {
-                    if let Some(player) = host.local_player() {
-                        apply_client_item(host, player, args);
-                    }
-                }
-                return Flow::Cancel;
-            }
-        }
-        control_hub().submit_with_id(request.request_id, request.kind);
-        Flow::Cancel
+        submit_client_input(host, parse_chat_request(event.message))
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
@@ -767,6 +602,51 @@ impl Hooks for SextantMod {
     }
 }
 
+fn submit_client_input(host: &mut dyn ClientHost, request: Option<ControlRequest>) -> Flow {
+    let Some(request) = request else {
+        return Flow::Continue;
+    };
+    if let RequestKind::Command { name, args } = &request.kind {
+        if apply_client_command(host, name, args) {
+            return Flow::Cancel;
+        }
+    }
+    control_hub().submit_with_id(request.request_id, request.kind);
+    Flow::Cancel
+}
+
+// These actions can run from either a client input hook or the control queue.
+// Navigation mutations run inside the player tick with its state loaded.
+fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) -> bool {
+    match name {
+        "craft" => apply_client_craft(host, args),
+        "click" if !args.is_empty() => {
+            if let Some(player) = host.local_player() {
+                apply_client_click(host, player, args);
+            }
+        }
+        "item" if args.len() == 1 => {
+            if let Some(player) = host.local_player() {
+                apply_client_item(host, player, args);
+            }
+        }
+        "help" if args.len() <= 1 => apply_client_help(host, args),
+        "version" if args.is_empty() => apply_client_version(host),
+        "get" if args.len() == 1 => apply_client_setting_get(host, &args[0]),
+        "modified" if args.is_empty() => apply_client_modified(host),
+        "set" if args == ["modified"] => apply_client_modified(host),
+        "set" if args == ["list"] => apply_client_settings_list(host),
+        "setting" | "settings" if args.is_empty() => apply_client_settings_list(host),
+        "reload" if args.is_empty() => apply_client_reload(host),
+        "look" if args.len() == 2 => forward_client_look(host, args),
+        "follow" if !args.is_empty() => forward_client_follow(host, args),
+        "mount" => forward_client_server_command(host, name, args),
+        "portal" if args.len() == 4 => forward_client_server_command(host, name, args),
+        _ => return false,
+    }
+    true
+}
+
 fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
     load_client_player_state();
     tick_client_player_inner(client, event);
@@ -794,6 +674,7 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    release_client_actions(client);
     if let Some(request) = take_pending_client_request() {
         match request.kind {
             RequestKind::Stop => {
@@ -819,17 +700,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "come" && args.is_empty() => {
                 apply_client_come(client);
             }
-            RequestKind::Command { name, args } if name == "look" && args.len() == 2 => {
-                forward_client_look(client, &args);
-            }
-            RequestKind::Command { name, args } if name == "follow" && !args.is_empty() => {
-                forward_client_follow(client, &args);
-            }
-            RequestKind::Command { name, args }
-                if name == "mount" || (name == "portal" && args.len() == 4) =>
-            {
-                forward_client_server_command(client, &name, &args);
-            }
+            RequestKind::Command { name, args } if apply_client_command(client, &name, &args) => {}
             RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
                 forward_client_server_command(client, &name, &args);
             }
@@ -941,7 +812,6 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } => apply_command(&name, &args, None),
         }
     }
-    release_client_actions(client);
     let Some(current) = event.player.entity().position(client) else {
         return;
     };
@@ -1159,6 +1029,7 @@ fn client_block_action(
 }
 
 fn select_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, wanted: &str) {
+    let wanted = wanted.strip_prefix("minecraft:").unwrap_or(wanted);
     let slot = player.with_inventory(client, |inventory: mod_api::InventoryView<'_>| {
         inventory.iter().find_map(|(slot, stack)| {
             if slot >= 9 {
@@ -3041,7 +2912,10 @@ fn apply_client_click(client: &mut dyn ClientHost, player: mod_api::PlayerRef, a
     let slot = if args[0].eq_ignore_ascii_case("outside") {
         None
     } else {
-        args[0].parse::<usize>().ok()
+        let Ok(slot) = args[0].parse::<usize>() else {
+            return;
+        };
+        Some(slot)
     };
     let mode = args.get(1).map_or("left", String::as_str);
     let click = match mode.to_ascii_lowercase().as_str() {
