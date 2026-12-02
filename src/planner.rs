@@ -31,6 +31,17 @@ impl Position {
     }
 }
 
+// Fixed-point distances keep path ordering deterministic. A diagonal covers
+// sqrt(2) blocks horizontally, while a cardinal step covers one.
+const CARDINAL_COST: i64 = 1_000;
+const DIAGONAL_COST: i64 = 1_414;
+
+fn movement_cost(differences: [u32; 3]) -> i64 {
+    let [x, y, z] = differences.map(i64::from);
+    let diagonal = x.min(z);
+    diagonal * DIAGONAL_COST + ((x - z).abs() + y) * CARDINAL_COST
+}
+
 /// The supplied coordinates are the constraints on the route's landing block.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
@@ -59,8 +70,15 @@ impl Coordinates {
         }
     }
 
-    fn distance(self, position: Position) -> u64 {
-        self.differences(position).into_iter().map(u64::from).sum()
+    fn distance(self, position: Position) -> i64 {
+        if let Self::Axis { axis_height } = self {
+            return HighwayLine::ALL
+                .into_iter()
+                .map(|line| line.distance(position, axis_height))
+                .min()
+                .expect("four highway lines");
+        }
+        movement_cost(self.differences(position))
     }
 }
 
@@ -103,10 +121,9 @@ impl Goal {
     }
 
     fn score(self, position: Position) -> i64 {
-        // Three differences of i32 coordinates fit in i64, including at world extremes.
         match self {
-            Self::Toward(coords) => coords.distance(position) as i64,
-            Self::Away { away_from } => -(away_from.distance(position) as i64),
+            Self::Toward(coords) => coords.distance(position),
+            Self::Away { away_from } => -away_from.distance(position),
         }
     }
 
@@ -118,7 +135,7 @@ impl Goal {
     }
 
     pub(crate) fn contains(self, position: Position) -> bool {
-        matches!(self, Self::Toward(coords) if coords.distance(position) == 0)
+        matches!(self, Self::Toward(coords) if coords.differences(position) == [0; 3])
     }
 }
 
@@ -138,6 +155,19 @@ pub enum Tile {
     Blocked,
 }
 
+/// The player's body sweeps both side columns when crossing a level corner.
+pub(crate) fn level_diagonal_clear(
+    from: Position,
+    to: Position,
+    tile: impl Fn(Position) -> Tile,
+) -> bool {
+    from.y != to.y
+        || from.x == to.x
+        || from.z == to.z
+        || (tile(Position { x: to.x, ..from }) != Tile::Blocked
+            && tile(Position { z: to.z, ..from }) != Tile::Blocked)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grid {
     tiles: HashMap<Position, Tile>,
@@ -154,12 +184,16 @@ impl Grid {
         self.tiles.insert(position, tile);
     }
 
+    pub(crate) fn tile(&self, position: Position) -> Tile {
+        self.tiles.get(&position).copied().unwrap_or(Tile::Blocked)
+    }
+
     pub(crate) fn is_open(&self, position: Position) -> bool {
-        self.tiles.get(&position).copied().unwrap_or(Tile::Blocked) == Tile::Open
+        self.tile(position) == Tile::Open
     }
 
     fn is_air(&self, position: Position) -> bool {
-        self.tiles.get(&position).copied().unwrap_or(Tile::Blocked) == Tile::Air
+        self.tile(position) == Tile::Air
     }
 
     fn fall_target(&self, position: Position, max_fall_height: u32) -> Option<Position> {
@@ -209,16 +243,18 @@ pub(crate) enum HighwayLine {
 impl HighwayLine {
     const ALL: [Self; 4] = [Self::X, Self::Z, Self::Diagonal, Self::AntiDiagonal];
 
-    fn distance(self, p: Position, height: i32) -> u64 {
+    fn distance(self, p: Position, height: i32) -> i64 {
         let x = i64::from(p.x);
         let z = i64::from(p.z);
         let horizontal = match self {
-            Self::X => z,
-            Self::Z => x,
-            Self::Diagonal => x - z,
-            Self::AntiDiagonal => x + z,
+            Self::X => z.abs() * CARDINAL_COST,
+            Self::Z => x.abs() * CARDINAL_COST,
+            Self::Diagonal | Self::AntiDiagonal => {
+                let gap = if self == Self::Diagonal { x - z } else { x + z }.abs();
+                (gap / 2) * DIAGONAL_COST + (gap % 2) * CARDINAL_COST
+            }
         };
-        horizontal.unsigned_abs() + u64::from(p.y.abs_diff(height))
+        horizontal + i64::from(p.y.abs_diff(height)) * CARDINAL_COST
     }
 }
 
@@ -229,8 +265,8 @@ struct HighwayFrontier {
     height: i32,
     radius: u32,
     preferred: Option<HighwayLine>,
-    initial: [u64; 4],
-    best: Option<(bool, u64, u32, Position, HighwayLine)>,
+    initial: [i64; 4],
+    best: Option<(bool, i64, i64, Position, HighwayLine)>,
 }
 
 impl HighwayFrontier {
@@ -244,7 +280,7 @@ impl HighwayFrontier {
         }
     }
 
-    fn visit(&mut self, start: Position, position: Position, cost: u32) {
+    fn visit(&mut self, start: Position, position: Position, cost: i64) {
         if !start.differences(position).contains(&self.radius) {
             return;
         }
@@ -317,7 +353,7 @@ impl Planner {
     }
 
     /// Search the loaded window for a route that gets closer to a distant goal.
-    /// Ties prefer fewer moves and then stable block order.
+    /// Ties prefer lower travel cost and then stable block order.
     pub(crate) fn search(
         &self,
         grid: &Grid,
@@ -342,7 +378,7 @@ impl Planner {
 
         let mut frontier = BinaryHeap::new();
         let mut came_from = HashMap::new();
-        let mut cost = HashMap::from([(start, 0_u32)]);
+        let mut cost = HashMap::from([(start, 0_i64)]);
         frontier.push(Node {
             position: start,
             priority: goal.score(start),
@@ -370,13 +406,13 @@ impl Planner {
                 if !grid.is_open(next) {
                     return;
                 }
-                let next_cost = cost[&position] + 1;
-                if next_cost < cost.get(&next).copied().unwrap_or(u32::MAX) {
+                let next_cost = cost[&position] + movement_cost(position.differences(next));
+                if next_cost < cost.get(&next).copied().unwrap_or(i64::MAX) {
                     cost.insert(next, next_cost);
                     came_from.insert(next, position);
                     frontier.push(Node {
                         position: next,
-                        priority: i64::from(next_cost) + goal.score(next),
+                        priority: next_cost + goal.score(next),
                     });
                 }
             };
@@ -446,6 +482,11 @@ impl Planner {
             }
         }
         for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            if let Some(next) = start.offset(x, 0, z)
+                && level_diagonal_clear(start, next, |pos| grid.tile(pos))
+            {
+                visit(next);
+            }
             if self.allow_jump
                 && self.allow_diagonal_ascend
                 && overhead_clear
@@ -524,6 +565,23 @@ mod tests {
         for (x, z) in [(5, 6), (-5, 6), (i32::MIN, i32::MAX)] {
             assert!(!goal.contains(Position { x, y: 120, z }));
         }
+    }
+
+    #[test]
+    fn equal_step_routes_prefer_less_horizontal_travel() {
+        let mut grid = Grid::new();
+        let start = Position { x: 0, y: 64, z: 1 };
+        let goal = Position { x: 4, ..start };
+        for x in 0..=4 {
+            for z in 0..=1 {
+                grid.set(Position { x, z, ..start }, Tile::Open);
+            }
+        }
+        let route = Planner::new(32).plan(&grid, start, goal).unwrap();
+        assert_eq!(
+            route.positions,
+            (0..=4).map(|x| Position { x, ..start }).collect::<Vec<_>>()
+        );
     }
 
     #[test]

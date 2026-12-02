@@ -1,4 +1,6 @@
-use crate::planner::{Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route};
+use crate::planner::{
+    Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route, Tile, level_diagonal_clear,
+};
 use crate::settings::NavigationSettings;
 
 pub use crate::planner::Goal;
@@ -113,23 +115,24 @@ impl NavigationEngine {
         self.advance(
             current,
             |planner, goal, line| planner.search(grid, current, goal, window_radius, line),
-            |next| grid.is_open(next),
+            |pos| grid.tile(pos),
         )
     }
 
     // Building a world snapshot is the expensive part of planning. A cached
-    // route needs only a fresh check of the next tile.
+    // route only samples the landing and any side columns crossed by the step.
     pub(crate) fn advance(
         &mut self,
         current: Position,
         plan: impl FnOnce(&Planner, Goal, &mut Option<HighwayLine>) -> Result<Route, PlanError>,
-        is_open: impl Fn(Position) -> bool,
+        tile: impl Fn(Position) -> Tile,
     ) -> (NavigationState, NavigationStep) {
         let Some(goal) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
         if goal.contains(current)
-            && (matches!(goal, Goal::Toward(Coordinates::Position(_))) || is_open(current))
+            && (matches!(goal, Goal::Toward(Coordinates::Position(_)))
+                || tile(current) == Tile::Open)
         {
             self.goal = None;
             self.route = None;
@@ -196,7 +199,12 @@ impl NavigationEngine {
         }
         let next = route.positions.get(self.cursor + 1).copied();
         match next {
-            Some(next) if is_open(next) => (self.state(), NavigationStep::MoveTo(next)),
+            Some(next)
+                if tile(next) == Tile::Open
+                    && level_diagonal_clear(route.positions[self.cursor], next, tile) =>
+            {
+                (self.state(), NavigationStep::MoveTo(next))
+            }
             _ => {
                 self.route = None;
                 (
@@ -211,7 +219,6 @@ impl NavigationEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planner::Tile;
 
     fn line() -> (Grid, Position, Position) {
         let start = Position { x: 0, y: 0, z: 0 };
@@ -333,6 +340,38 @@ mod tests {
             pos = next;
         }
         assert_eq!(engine.tick(&grid, pos).1, NavigationStep::Arrived);
+    }
+
+    #[test]
+    fn crossing_a_diagonal_bridge_requires_both_side_columns_to_stay_clear() {
+        let start = Position { x: 0, y: 64, z: 0 };
+        let goal = Position {
+            x: 1,
+            z: 1,
+            ..start
+        };
+        let sides = [Position { x: 1, ..start }, Position { z: 1, ..start }];
+        for blocked_side in sides {
+            let mut grid = Grid::new();
+            grid.set(start, Tile::Open);
+            grid.set(goal, Tile::Open);
+            for side in sides {
+                grid.set(side, Tile::Air);
+            }
+            let mut engine = NavigationEngine::new(&NavigationSettings::default());
+            engine.set_goal(goal.into());
+            assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(goal));
+            grid.set(blocked_side, Tile::Blocked);
+            assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+            let other = if blocked_side == sides[0] {
+                sides[1]
+            } else {
+                sides[0]
+            };
+            grid.set(other, Tile::Open);
+            assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(other));
+            assert_eq!(engine.tick(&grid, other).1, NavigationStep::MoveTo(goal));
+        }
     }
 
     #[test]

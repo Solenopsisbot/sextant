@@ -1922,7 +1922,7 @@ fn planned_step(
             );
             planner.search(&grid, current_block, goal, window_radius, line)
         },
-        |next| observation::walk_tile(host, level, next, &settings) == Tile::Open,
+        |next| observation::walk_tile(host, level, next, &settings),
     );
     match step {
         NavigationStep::MoveTo(next) => (
