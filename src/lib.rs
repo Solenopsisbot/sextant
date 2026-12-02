@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod control;
 mod follow;
+mod inventory;
 mod mining;
 pub mod navigation;
 pub mod observation;
@@ -163,8 +164,14 @@ struct DigProgress {
 }
 
 #[derive(Default)]
+struct Excavation {
+    progress: Option<DigProgress>,
+    last_transfer: Option<i32>,
+}
+
+#[derive(Default)]
 struct ServerPlayerState {
-    excavation: Option<DigProgress>,
+    excavation: Excavation,
     goal: Option<Goal>,
     pathing: bool,
     task: Option<ActiveTask>,
@@ -977,6 +984,7 @@ fn dig_client_block(
         && block_id_at(client, level, block).is_some_and(|id| settings.can_break(id))
         && let Some(state) = level.block_state(client, [block.x, block.y, block.z])
         && let Some(slot) = mining::tool_slot(client, player, level, block, state, &settings)
+        && let Some(slot) = inventory::client_hotbar_slot(client, player, slot, &settings)
         && (player.selected_slot(client) == Some(usize::from(slot))
             || client.select_hotbar_slot(slot).is_ok())
         && let Ok(attack) = client.vanilla_key_mapping("key.attack")
@@ -1087,12 +1095,23 @@ fn apply_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, ar
 fn tick_server_player(server: &mut dyn ServerHost, event: &mut mod_api::PlayerTickPreEvent) {
     let player_id = event.player.uuid();
     let mut excavation = load_server_player_state(player_id);
+    if excavation.last_transfer.is_some_and(|last| {
+        event.player.entity().tick_count(server).is_none_or(|now| {
+            inventory::transfer_ready(
+                last,
+                now,
+                navigation_settings().ticks_between_inventory_moves,
+            )
+        })
+    }) {
+        excavation.last_transfer = None;
+    }
     sync_server_navigation(player_id);
     tick_server_player_inner(server, event, &mut excavation);
     save_server_player_state(player_id, excavation);
 }
 
-fn load_server_player_state(player_id: u128) -> Option<DigProgress> {
+fn load_server_player_state(player_id: u128) -> Excavation {
     let state = server_player_states()
         .lock()
         .expect("Sextant server player states poisoned")
@@ -1121,7 +1140,7 @@ fn sync_server_navigation(player_id: u128) {
     });
 }
 
-fn save_server_player_state(player_id: u128, excavation: Option<DigProgress>) {
+fn save_server_player_state(player_id: u128, excavation: Excavation) {
     let state = ServerPlayerState {
         excavation,
         goal: ACTIVE_GOAL.get(),
@@ -1132,7 +1151,12 @@ fn save_server_player_state(player_id: u128, excavation: Option<DigProgress>) {
     let mut states = server_player_states()
         .lock()
         .expect("Sextant server player states poisoned");
-    if state.goal.is_none() && !state.pathing && state.task.is_none() && !state.paused {
+    if state.goal.is_none()
+        && !state.pathing
+        && state.task.is_none()
+        && !state.paused
+        && state.excavation.last_transfer.is_none()
+    {
         states.remove(&player_id);
         server_navigations()
             .lock()
@@ -1146,9 +1170,9 @@ fn save_server_player_state(player_id: u128, excavation: Option<DigProgress>) {
 fn tick_server_player_inner(
     server: &mut dyn ServerHost,
     event: &mut mod_api::PlayerTickPreEvent,
-    excavation: &mut Option<DigProgress>,
+    excavation: &mut Excavation,
 ) {
-    let previous_dig = excavation.take();
+    let previous_dig = excavation.progress.take();
     let player_id = event.player.uuid();
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
@@ -2042,7 +2066,7 @@ fn dig_server_block(
     target: Position,
     collect_drops: bool,
     previous: Option<DigProgress>,
-    excavation: &mut Option<DigProgress>,
+    excavation: &mut Excavation,
 ) -> BreakResult {
     let pos = [target.x, target.y, target.z];
     let Some(state) = level.block_state(server, pos) else {
@@ -2053,6 +2077,15 @@ fn dig_server_block(
         return BreakResult::Denied;
     }
     let Some(slot) = mining::tool_slot(server, player, level, target, state, &settings) else {
+        return BreakResult::Waiting;
+    };
+    let Some(slot) = inventory::server_hotbar_slot(
+        server,
+        player,
+        slot,
+        &settings,
+        &mut excavation.last_transfer,
+    ) else {
         return BreakResult::Waiting;
     };
     if player.selected_slot(server) != Some(usize::from(slot))
@@ -2087,7 +2120,7 @@ fn dig_server_block(
             })
             .map_or(0.0, |dig| dig.progress);
     if progress < 1.0 {
-        *excavation = Some(DigProgress {
+        excavation.progress = Some(DigProgress {
             target,
             level,
             state,
@@ -5190,12 +5223,12 @@ mod tests {
         ACTIVE_GOAL.set(Some(Position { x: 1, y: 2, z: 3 }.into()));
         active_task().replace(Some(ActiveTask::Axis { step: [1, 0, 0] }));
         ACTIVE_PAUSED.set(false);
-        save_server_player_state(first, None);
+        save_server_player_state(first, Excavation::default());
 
         ACTIVE_GOAL.set(Some(Position { x: 7, y: 8, z: 9 }.into()));
         active_task().replace(Some(ActiveTask::Surface { target: None }));
         ACTIVE_PAUSED.set(true);
-        save_server_player_state(second, None);
+        save_server_player_state(second, Excavation::default());
 
         load_server_player_state(first);
         assert_eq!(

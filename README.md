@@ -30,7 +30,7 @@ With `allowPlace` enabled, client-directed routes can bridge level gaps one bloc
 
 By default, bridging uses only the hotbar. With `#set allowInventory true`, Sextant also counts blocks in main storage and swaps in a stack when the hotbar runs out. It uses an empty slot first. When the hotbar is full, the held stack moves into the building material’s former slot. Equipment and the offhand stay with the player. `ticksBetweenInventoryMoves` sets the number of ticks to wait between automatic swaps (default 1). Direct inventory, item selection, crafting and menu-click commands remain available with either setting.
 
-With `autoTool` enabled (the default), Sextant checks the hotbar before mining. It prefers tools that can harvest the block, compares mining speed and Efficiency, and keeps the held slot on a tie. Route costs use the same tool estimates. `#set autoTool false` leaves the held slot selected. Use `assumeExternalAutoTool` when another mod selects tools and Sextant should plan for the best hotbar tool. `itemSaver` reserves `itemSaverThreshold` durability (default 10) and `useSwordToMine` controls whether swords can be used. Mining waits when every permitted slot would violate these settings. For targets that cannot support the player, Sextant looks for a nearby standing position with a clear view of the block.
+With `autoTool` enabled (the default), Sextant checks the hotbar before mining. With `allowInventory` enabled, it also scores tools in main storage and swaps a better tool into the hotbar before starting a break. This works for client-directed and server-directed routes and mining jobs. It prefers tools that can harvest the block, compares mining speed and Efficiency, and keeps the held slot on a tie. Route costs use the same tool estimates. `#set autoTool false` leaves the held slot selected. Use `assumeExternalAutoTool` when another mod selects tools and Sextant should plan for the best hotbar tool. `itemSaver` reserves `itemSaverThreshold` durability (default 10) and `useSwordToMine` controls whether swords can be used. Mining waits when every permitted slot would violate these settings. For targets that cannot support the player, Sextant looks for a nearby standing position with a clear view of the block.
 
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
 position and also waits for `path`. Use `goal x z` or `goto x z` to reach a column at any walkable height.
@@ -176,6 +176,8 @@ To exercise mining and bridging in fresh survival worlds on Linux, point the reg
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
 ```
+
+Append `--lan` to either survival test to run it with a host and a guest. The mining test also has the host direct the guest through a second ore wall.
 
 ## Multiplayer packages
 

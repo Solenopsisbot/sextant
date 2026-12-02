@@ -2,10 +2,7 @@
 use std::cell::Cell;
 
 use crate::{NavigationSettings, Position};
-use mod_api::{
-    ClientHost, CrosshairTarget, Host, HostBlockStates, ItemKey, LevelRef, MenuClick, PlayerRef,
-    SwapWith,
-};
+use mod_api::{ClientHost, CrosshairTarget, Host, HostBlockStates, ItemKey, LevelRef, PlayerRef};
 
 fn material(host: &dyn Host, item: ItemKey, settings: &NavigationSettings) -> bool {
     let Some(id) = item.id(host) else {
@@ -37,17 +34,11 @@ fn material(host: &dyn Host, item: ItemKey, settings: &NavigationSettings) -> bo
         == Some(true)
 }
 
-#[derive(Clone, Copy)]
-enum Supply {
-    Hotbar(u8),
-    Backpack { source: u32, hotbar: u8 },
-}
-
 fn supplies(
     host: &dyn Host,
     player: PlayerRef,
     settings: &NavigationSettings,
-) -> (u32, Option<Supply>) {
+) -> (u32, Option<u8>) {
     if !settings.allow_place {
         return (0, None);
     }
@@ -72,15 +63,7 @@ fn supplies(
                     backpack = Some(slot);
                 }
             }
-            let supply = hotbar.map(Supply::Hotbar).or_else(|| {
-                let source = backpack?;
-                let empty = (0..9).find(|&slot| inventory.get(slot).is_none());
-                // Swap with the held slot if full. The displaced stack goes to the source slot.
-                let hotbar = empty
-                    .map(|slot| slot as u8)
-                    .or(selected.map(|slot| slot as u8))?;
-                Some(Supply::Backpack { source, hotbar })
-            });
+            let supply = hotbar.or_else(|| backpack.map(|slot| slot as u8));
             (count, supply)
         })
         .unwrap_or_default();
@@ -93,44 +76,6 @@ fn supplies(
 
 pub(crate) fn budget(host: &dyn Host, player: PlayerRef, settings: &NavigationSettings) -> u32 {
     supplies(host, player, settings).0
-}
-
-thread_local! {
-    static LAST_TRANSFER: Cell<Option<(PlayerRef, i32)>> = const { Cell::new(None) };
-}
-
-fn restock(client: &mut dyn ClientHost, player: PlayerRef, source: u32, hotbar: u8, delay: u32) {
-    let Some(tick) = player.entity().tick_count(client) else {
-        return;
-    };
-    if LAST_TRANSFER
-        .get()
-        .is_some_and(|(who, last)| who == player && tick >= last && tick.abs_diff(last) <= delay)
-    {
-        return;
-    }
-    let Some(menu) = player.container_menu(client) else {
-        return;
-    };
-    // The inventory menu stays live while playing. Its main slots have the same
-    // indices (9..=35) as player storage. Never send that index to another menu
-    // or interrupt a player interacting with an open inventory screen.
-    if menu.kind(client) != Some(None)
-        || menu.slot_count(client) != Some(46)
-        || menu.slot_kinds(client).is_some()
-    {
-        return;
-    }
-    let slot = source as usize;
-    if menu.click(
-        client,
-        &[MenuClick::Swap {
-            slot,
-            with: SwapWith::Hotbar(hotbar),
-        }],
-    ) {
-        LAST_TRANSFER.set(Some((player, tick)));
-    }
 }
 
 // A player's center can extend beyond the support while the feet still overlap
@@ -233,19 +178,8 @@ pub(crate) fn place(
             .replan();
         return;
     };
-    let slot = match supply {
-        Supply::Hotbar(slot) => slot,
-        Supply::Backpack { source, hotbar } => {
-            restock(
-                client,
-                player,
-                source,
-                hotbar,
-                settings.ticks_between_inventory_moves,
-            );
-            // Sample the hotbar again on the next tick before using the item.
-            return;
-        }
+    let Some(slot) = crate::inventory::client_hotbar_slot(client, player, supply, &settings) else {
+        return;
     };
     if attempt.ticks >= 80 {
         super::client_navigation()

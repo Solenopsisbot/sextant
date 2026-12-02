@@ -33,12 +33,14 @@ def wait_for(game, condition, description, timeout=30):
     raise TimeoutError(description)
 
 
-def verify(game, path):
+def verify(game, path, host_path=None):
     def ctl(line):
         return control(path, line)
 
     def command(line):
-        result = ctl("command " + line)
+        if host_path:
+            line = line.replace("@s", "SextantGuest")
+        result = control(host_path or path, "command " + line)
         if not result.get("success"):
             raise RuntimeError(f"{line} failed: {result}")
 
@@ -89,6 +91,52 @@ def verify(game, path):
              and ctl("inventory")["counts"].get("minecraft:emerald", 0) > 0,
              "Disabling itemSaver did not make the worn diamond pickaxe available")
 
+    verify_backpack_wall(game, ctl, command, chat, x, y + 8, z)
+    if host_path:
+        chat("stop")
+
+        def server_command(line):
+            command("execute as SextantGuest at @s run sextant " + line)
+
+        verify_backpack_wall(game, ctl, command, server_command, x, y + 16, z)
+
+
+def verify_backpack_wall(game, ctl, command, chat, x, y, z):
+    def ore(dy):
+        return ctl(f"block {x + 2} {y + dy} {z}")["block"]
+
+    command(f"fill {x} {y - 1} {z} {x + 4} {y - 1} {z} stone")
+    command(f"fill {x + 2} {y} {z} {x + 2} {y + 1} {z} diamond_ore")
+    command(f"tp @s {x + .5} {y} {z + .5}")
+    for slot in range(9):
+        command(f"item replace entity @s hotbar.{slot} with iron_pickaxe[damage=249]")
+    command('item replace entity @s inventory.26 with iron_pickaxe[enchantments={"minecraft:efficiency":3}]')
+    command("item replace entity @s inventory.25 with diamond_pickaxe")
+    ctl("select 5")
+    chat("set itemSaver true")
+    chat("set allowInventory false")
+    chat(f"goto {x + 2} {y} {z}")
+    time.sleep(0.8)
+    assert ore(0) == "minecraft:diamond_ore"
+    chat("set autoTool false")
+    chat("set allowInventory true")
+    time.sleep(0.8)
+    command('execute if items entity @s inventory.26 iron_pickaxe[enchantments={"minecraft:efficiency":3}]')
+    assert ore(0) == "minecraft:diamond_ore"
+    diamonds = ctl("inventory")["counts"].get("minecraft:diamond", 0)
+    chat("set assumeExternalAutoTool true")
+    chat("set autoTool true")
+    time.sleep(0.8)
+    command('execute if items entity @s inventory.26 iron_pickaxe[enchantments={"minecraft:efficiency":3}]')
+    assert ore(0) == "minecraft:diamond_ore"
+    chat("set assumeExternalAutoTool false")
+    wait_for(game, lambda: ore(0) == ore(1) == "minecraft:air"
+             and ctl("inventory")["counts"].get("minecraft:diamond", 0) > diamonds,
+             "The backpack pickaxe did not harvest the ore wall")
+    command("execute if items entity @s inventory.26 iron_pickaxe[damage=249]")
+    command('execute if items entity @s hotbar.4 iron_pickaxe[enchantments={"minecraft:efficiency":3}]')
+    command("execute if items entity @s inventory.25 diamond_pickaxe")
+
 
 @contextmanager
 def game_session(client, resources, arguments):
@@ -123,22 +171,36 @@ def game_session(client, resources, arguments):
                     game.wait()
 
 
-def run_world(verify_case, description, world, verify_lan=None):
+def verify_lan(client, resources, host, host_path, verify_case):
+    wait_for(host, lambda: control(host_path, "state").get("player"), "The LAN host did not load", 120)
+    with socket.socket() as available:
+        available.bind(("127.0.0.1", 0))
+        port = available.getsockname()[1]
+    result = control(host_path, f"lan open {port} commands")
+    if not result.get("ok"):
+        raise RuntimeError(f"Opening the test world to LAN failed: {result}")
+    with game_session(client, resources, ["--server", f"127.0.0.1:{port}", "--name", "SextantGuest"]) as (guest, path):
+        wait_for(guest, lambda: control(path, "state").get("player"), "The guest did not join", 120)
+        position = control(host_path, "state")["player"]["block_pos"]
+        verify_case(guest, path, host_path)
+        assert control(host_path, "state")["player"]["block_pos"] == position
+
+
+def run_world(verify_case, description, world):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--client", type=Path, required=True, help="Sunrise executable with the combined mod loaded")
     parser.add_argument("--resources", type=Path, required=True, help="prepared Sunrise 26.3 resources")
-    if verify_lan:
-        parser.add_argument("--lan", action="store_true", help="run the crossing as a guest on an integrated server")
+    parser.add_argument("--lan", action="store_true", help="run the test as a guest on an integrated server")
     args = parser.parse_args()
     client = args.client.resolve(strict=True)
     resources = args.resources.resolve(strict=True)
     with game_session(client, resources, ["--world", world, "--creative", "--test-terrain", "--seed", "87"]) as (game, path):
-        if verify_lan and args.lan:
-            verify_lan(client, resources, game, path)
+        if args.lan:
+            verify_lan(client, resources, game, path, verify_case)
         else:
             verify_case(game, path)
 
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantMining")
-    print("Verified ore drops, hotbar choice, durability protection and cobweb mining.")
+    print("Verified survival drops, tool swaps, durability protection and cobweb mining.")

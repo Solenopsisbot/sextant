@@ -1,9 +1,8 @@
 """Verify survival bridge planning and placement in a disposable Sextant-enabled client."""
 
-import socket
 import time
 
-from test_mining import control, game_session, run_world, wait_for
+from test_mining import control, run_world, wait_for
 
 
 def verify(game, path, host_path=None):
@@ -93,21 +92,6 @@ def verify(game, path, host_path=None):
         assert control(host_path, f"block {x} {y - 1} {z - 1}")["block"] == "minecraft:oak_planks"
 
 
-def verify_lan(client, resources, host, host_path):
-    wait_for(host, lambda: control(host_path, "state").get("player"), "The LAN host did not load", 120)
-    with socket.socket() as available:
-        available.bind(("127.0.0.1", 0))
-        port = available.getsockname()[1]
-    result = control(host_path, f"lan open {port} commands")
-    if not result.get("ok"):
-        raise RuntimeError(f"Opening the test world to LAN failed: {result}")
-    with game_session(client, resources, ["--server", f"127.0.0.1:{port}", "--name", "SextantGuest"]) as (guest, path):
-        wait_for(guest, lambda: control(path, "state").get("player"), "The guest did not join", 120)
-        position = control(host_path, "state")["player"]["block_pos"]
-        verify(guest, path, host_path)
-        assert control(host_path, "state")["player"]["block_pos"] == position
-
-
 if __name__ == "__main__":
-    run_world(verify, __doc__, "SextantBridging", verify_lan)
+    run_world(verify, __doc__, "SextantBridging")
     print("Verified two bridge crossings, material budgets, and live settings changes.")

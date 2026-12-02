@@ -1,4 +1,4 @@
-//! Hotbar tool selection using the loaded world's block and item components.
+//! Inventory tool selection using the loaded world's block and item components.
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
@@ -50,17 +50,15 @@ impl ToolScore {
 // Start with the held slot, so a tie never interrupts a break.
 fn choose_slot(
     held: u8,
-    auto_tool: bool,
+    slots: u8,
     mut score: impl FnMut(u8) -> Option<ToolScore>,
 ) -> Option<(u8, ToolScore)> {
     let mut best = score(held).map(|s| (held, s));
-    if auto_tool {
-        for slot in (0..9).filter(|slot| *slot != held) {
-            if let Some(candidate) = score(slot)
-                && best.is_none_or(|(_, old)| candidate.compare(old).is_gt())
-            {
-                best = Some((slot, candidate));
-            }
+    for slot in (0..slots).filter(|slot| *slot != held) {
+        if let Some(candidate) = score(slot)
+            && best.is_none_or(|(_, old)| candidate.compare(old).is_gt())
+        {
+            best = Some((slot, candidate));
         }
     }
     best
@@ -86,9 +84,16 @@ pub(crate) fn tool_choice(
         .flatten();
     player
         .with_inventory(host, |view| {
-            choose_slot(held, auto_tool, |slot| {
+            let slots = if !auto_tool {
+                0
+            } else if settings.allow_inventory && !settings.assume_external_auto_tool {
+                36
+            } else {
+                9
+            };
+            choose_slot(held, slots, |slot| {
                 let Some(item) = view.get(u32::from(slot)) else {
-                    return Some(ToolScore {
+                    return (slot < 9).then_some(ToolScore {
                         harvests: !requires_tool,
                         speed: 1.0,
                         wears: false,
@@ -178,9 +183,9 @@ mod tests {
                 },
             })
         };
-        assert_eq!(choose_slot(2, true, slots).map(|(slot, _)| slot), Some(1));
-        assert_eq!(choose_slot(7, true, slots).map(|(slot, _)| slot), Some(7));
-        assert_eq!(choose_slot(2, false, slots).map(|(slot, _)| slot), Some(2));
-        assert_eq!(choose_slot(3, true, |_| None).map(|(slot, _)| slot), None);
+        assert_eq!(choose_slot(2, 9, slots).map(|(slot, _)| slot), Some(1));
+        assert_eq!(choose_slot(7, 9, slots).map(|(slot, _)| slot), Some(7));
+        assert_eq!(choose_slot(2, 0, slots).map(|(slot, _)| slot), Some(2));
+        assert_eq!(choose_slot(3, 9, |_| None).map(|(slot, _)| slot), None);
     }
 }
