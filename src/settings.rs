@@ -13,6 +13,8 @@ pub struct NavigationSettings {
     pub allow_break: bool,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
+    #[serde(rename = "allowInventory")]
+    pub allow_inventory: bool,
     #[serde(rename = "allowSprint")]
     pub allow_sprint: bool,
     #[serde(rename = "sprintAscends")]
@@ -64,6 +66,7 @@ impl Default for NavigationSettings {
             prefix_control: true,
             allow_break: true,
             allow_place: true,
+            allow_inventory: true,
             allow_sprint: true,
             sprint_ascends: true,
             sprint_jumping: false,
@@ -132,6 +135,7 @@ impl NavigationSettings {
             "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
+            "allowInventory" => Some(SettingValue::Bool(self.allow_inventory)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "sprintAscends" => Some(SettingValue::Bool(self.sprint_ascends)),
             "sprintJumping" => Some(SettingValue::Bool(self.sprint_jumping)),
@@ -168,6 +172,7 @@ impl NavigationSettings {
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
+            ("allowInventory", SettingValue::Bool(value)) => self.allow_inventory = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("sprintAscends", SettingValue::Bool(value)) => self.sprint_ascends = value,
             ("sprintJumping", SettingValue::Bool(value)) => self.sprint_jumping = value,
@@ -253,6 +258,7 @@ const SETTING_NAMES: &[&str] = &[
     "prefixControl",
     "allowBreak",
     "allowPlace",
+    "allowInventory",
     "allowSprint",
     "sprintAscends",
     "sprintJumping",
@@ -296,6 +302,10 @@ mod tests {
             .unwrap();
         assert_eq!(settings.get("allowBreak"), Some(SettingValue::Bool(false)));
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
+        assert_eq!(
+            settings.get("allowInventory"),
+            Some(SettingValue::Bool(true))
+        );
         assert_eq!(settings.get("legitMine"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("sprintAscends"),
