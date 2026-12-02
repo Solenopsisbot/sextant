@@ -7,6 +7,7 @@ pub mod blueprint;
 pub mod commands;
 pub mod config;
 pub mod control;
+mod follow;
 pub mod navigation;
 pub mod observation;
 pub mod planner;
@@ -23,7 +24,6 @@ pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -105,17 +105,7 @@ enum ActiveTask {
         target: Option<Position>,
         step: u32,
     },
-    Follow {
-        player: u128,
-    },
-    FollowPlayers {
-        target: Option<u128>,
-        allowed: Option<Vec<u128>>,
-    },
-    FollowEntities {
-        selectors: Vec<String>,
-        target: Option<mod_api::EntityRef>,
-    },
+    Follow(follow::Selector),
     Tunnel {
         height: u32,
         width: u32,
@@ -607,7 +597,6 @@ fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) 
                 let _ = host.set_local_rotation(yaw, pitch);
             }
         }
-        "follow" if !args.is_empty() => forward_client_follow(host, args),
         "mount" => forward_client_server_command(host, name, args),
         "portal" if args.len() == 4 => forward_client_server_command(host, name, args),
         _ => return false,
@@ -618,6 +607,9 @@ fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) 
 fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
     load_client_player_state();
     tick_client_player_inner(client, event);
+    follow::listen(
+        !ACTIVE_PAUSED.get() && matches!(*active_task().borrow(), Some(ActiveTask::Follow(_))),
+    );
     save_client_player_state();
 }
 
@@ -800,7 +792,13 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     }
     let level = event.player.level(client);
     let rotation = event.player.entity().rotation(client);
-    resolve_find_task(client, level, current, rotation, false, None);
+    resolve_find_task(
+        HostSide::Client(client),
+        event.player,
+        level,
+        current,
+        rotation,
+    );
     let Some(target) = ACTIVE_GOAL.get() else {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
@@ -1181,9 +1179,6 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
                 apply_server_render(server, event.player);
             }
-            RequestKind::Command { name, args } if name == "follow" => {
-                apply_server_follow(server, event.player, &args);
-            }
             RequestKind::Command { name, args } if name == "goal" && args == ["get"] => {
                 apply_server_status(server, event.player);
             }
@@ -1273,7 +1268,13 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
     }
     let level = event.player.level(server);
     let rotation = event.player.entity().rotation(server);
-    resolve_find_task(server, level, current, rotation, true, Some(player_id));
+    resolve_find_task(
+        HostSide::Server(server),
+        event.player,
+        level,
+        current,
+        rotation,
+    );
     let Some(target) = ACTIVE_GOAL.get() else {
         set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
@@ -1329,71 +1330,57 @@ const LOCAL_PLAN_RADIUS: i32 = 8;
 const FIND_RADIUS: i32 = 16;
 
 fn resolve_find_task(
-    host: &dyn mod_api::Host,
+    side: HostSide<'_>,
+    actor: mod_api::PlayerRef,
     level: Option<LevelRef>,
     current: [f64; 3],
     rotation: Option<[f32; 2]>,
-    server_side: bool,
-    scope: Option<u128>,
 ) {
-    if ACTIVE_GOAL.get().is_some() {
-        let follow_target = active_task()
-            .borrow()
-            .as_ref()
-            .and_then(|task| follow_target_position(host, task));
-        if let Some(target) = follow_target {
-            if !within_follow_max_distance(
-                current,
-                target,
-                navigation_settings().follow_target_max_distance,
-            ) {
-                ACTIVE_GOAL.set(None);
-                stop_navigation_for_scope(scope);
-            } else if within_follow_radius(current, target, navigation_settings().follow_radius) {
-                ACTIVE_GOAL.set(None);
-                stop_navigation_for_scope(scope);
-            } else {
-                let target = Position {
-                    x: target[0].floor() as i32,
-                    y: target[1].floor() as i32,
-                    z: target[2].floor() as i32,
-                };
-                let goal_changed = ACTIVE_GOAL.get().is_none_or(|goal| goal != target);
-                if goal_changed {
-                    ACTIVE_GOAL.set(Some(target));
-                    if server_side {
-                        if let Some(player) = scope {
-                            with_server_navigation(player, |navigation| {
-                                navigation.set_goal(Goal::Position(target));
-                            });
-                        }
-                    } else {
-                        client_navigation()
-                            .lock()
-                            .expect("Sextant navigation state poisoned")
-                            .set_goal(Goal::Position(target));
-                    }
-                }
-            }
+    let (host, scope): (&dyn mod_api::Host, Option<u128>) = match &side {
+        HostSide::Client(client) => (&**client, None),
+        HostSide::Server(server) => (&**server, Some(actor.uuid())),
+    };
+    let task_slot = active_task();
+    if let Some(ActiveTask::Follow(selector)) = task_slot.borrow().as_ref() {
+        let settings = navigation_settings();
+        let next = level
+            .and_then(|level| {
+                selector.nearest(
+                    &side,
+                    level,
+                    actor,
+                    current,
+                    settings.follow_target_max_distance,
+                )
+            })
+            .map(|pos| {
+                offset_position(
+                    pos,
+                    settings.follow_offset_distance,
+                    settings.follow_offset_direction,
+                )
+            })
+            .filter(|pos| !within_follow_radius(current, *pos, settings.follow_radius))
+            .map(block_position);
+        if ACTIVE_GOAL.replace(next).is_some() && next.is_none() {
+            stop_navigation_for_scope(scope);
         }
         return;
     }
-    let Some(level) = level else {
+    if ACTIVE_GOAL.get().is_some() {
         return;
-    };
+    }
+    let Some(level) = level else { return };
     let current_block = Position {
         x: current[0].floor() as i32,
         y: current[1].floor() as i32,
         z: current[2].floor() as i32,
     };
-    let task_slot = active_task();
     let mut task_state = task_slot.borrow_mut();
     let Some(task) = task_state.as_mut() else {
         return;
     };
     let legit_mine = matches!(task, ActiveTask::Mine { .. }) && navigation_settings().legit_mine;
-    let mut hold_follow = false;
-    let mut stop_follow = false;
     let goal = match task {
         ActiveTask::Find {
             block,
@@ -1538,160 +1525,7 @@ fn resolve_find_task(
             };
             target
         }
-        ActiveTask::Follow { player } => {
-            let Some(target) = host
-                .player(*player)
-                .and_then(|target| target.entity().position(host))
-            else {
-                return;
-            };
-            let target = follow_offset_position(target);
-            if !within_follow_max_distance(
-                current,
-                target,
-                navigation_settings().follow_target_max_distance,
-            ) {
-                stop_follow = true;
-            } else if within_follow_radius(current, target, navigation_settings().follow_radius) {
-                hold_follow = true;
-            }
-            Position {
-                x: target[0].floor() as i32,
-                y: target[1].floor() as i32,
-                z: target[2].floor() as i32,
-            }
-        }
-        ActiveTask::FollowPlayers { target, allowed } => {
-            if target.is_none() {
-                let mut nearest: Option<(f64, u128)> = None;
-                let _ = level.visit_online_players(host, &mut |candidate| {
-                    if scope == Some(candidate.uuid()) {
-                        return ControlFlow::Continue(());
-                    }
-                    let Some(position) = candidate.entity().position(host) else {
-                        return ControlFlow::Continue(());
-                    };
-                    let distance = (position[0] - current[0]).powi(2)
-                        + (position[1] - current[1]).powi(2)
-                        + (position[2] - current[2]).powi(2);
-                    if !within_follow_max_distance(
-                        current,
-                        position,
-                        navigation_settings().follow_target_max_distance,
-                    ) {
-                        return ControlFlow::Continue(());
-                    }
-                    let uuid = candidate.uuid();
-                    if allowed
-                        .as_ref()
-                        .is_some_and(|allowed| !allowed.contains(&uuid))
-                    {
-                        return ControlFlow::Continue(());
-                    }
-                    let should_replace = nearest.is_none_or(|(best, best_uuid)| {
-                        distance < best || (distance == best && uuid < best_uuid)
-                    });
-                    if should_replace {
-                        nearest = Some((distance, uuid));
-                    }
-                    ControlFlow::Continue(())
-                });
-                *target = nearest.map(|(_, uuid)| uuid);
-            }
-            let Some(target_position) = target
-                .and_then(|target| host.player(target))
-                .and_then(|target| target.entity().position(host))
-            else {
-                *target = None;
-                return;
-            };
-            let offset_target = follow_offset_position(target_position);
-            if !within_follow_max_distance(
-                current,
-                offset_target,
-                navigation_settings().follow_target_max_distance,
-            ) {
-                *target = None;
-                return;
-            }
-            if within_follow_radius(current, offset_target, navigation_settings().follow_radius) {
-                hold_follow = true;
-            }
-            Position {
-                x: offset_target[0].floor() as i32,
-                y: offset_target[1].floor() as i32,
-                z: offset_target[2].floor() as i32,
-            }
-        }
-        ActiveTask::FollowEntities { selectors, target } => {
-            if target.is_none() {
-                let mut nearest: Option<(f64, u32, mod_api::EntityRef)> = None;
-                let _ = level.visit_all_entities(host, &mut |candidate| {
-                    let Some(position) = candidate.position(host) else {
-                        return ControlFlow::Continue(());
-                    };
-                    let distance = (position[0] - current[0]).powi(2)
-                        + (position[1] - current[1]).powi(2)
-                        + (position[2] - current[2]).powi(2);
-                    if !within_follow_max_distance(
-                        current,
-                        position,
-                        navigation_settings().follow_target_max_distance,
-                    ) {
-                        return ControlFlow::Continue(());
-                    }
-                    if distance <= 1.0 {
-                        return ControlFlow::Continue(());
-                    }
-                    if !selectors.is_empty() {
-                        let Some(kind) = candidate.kind(host) else {
-                            return ControlFlow::Continue(());
-                        };
-                        let Some(type_name) = kind.id(host) else {
-                            return ControlFlow::Continue(());
-                        };
-                        let type_name = type_name.as_str();
-                        let type_name = type_name.strip_prefix("minecraft:").unwrap_or(type_name);
-                        if !selectors.iter().any(|selector| {
-                            let selector = selector.strip_prefix("minecraft:").unwrap_or(selector);
-                            type_name.eq_ignore_ascii_case(selector)
-                        }) {
-                            return ControlFlow::Continue(());
-                        }
-                    }
-                    let id = candidate.id();
-                    let should_replace = nearest.is_none_or(|(best, best_id, _)| {
-                        distance < best || (distance == best && id < best_id)
-                    });
-                    if should_replace {
-                        nearest = Some((distance, id, candidate));
-                    }
-                    ControlFlow::Continue(())
-                });
-                *target = nearest.map(|(_, _, entity)| entity);
-            }
-            let Some(target_position) = target.and_then(|target| target.position(host)) else {
-                *target = None;
-                return;
-            };
-            let offset_target = follow_offset_position(target_position);
-            if !within_follow_max_distance(
-                current,
-                offset_target,
-                navigation_settings().follow_target_max_distance,
-            ) {
-                *target = None;
-                return;
-            }
-            if within_follow_radius(current, offset_target, navigation_settings().follow_radius) {
-                hold_follow = true;
-            }
-            Position {
-                x: offset_target[0].floor() as i32,
-                y: offset_target[1].floor() as i32,
-                z: offset_target[2].floor() as i32,
-            }
-        }
+        ActiveTask::Follow(_) => return,
         ActiveTask::Tunnel {
             height,
             width,
@@ -1757,29 +1591,7 @@ fn resolve_find_task(
             target
         }
     };
-    if stop_follow {
-        drop(task_state);
-        active_task().replace(None);
-        ACTIVE_PATHING.set(false);
-        stop_navigation_for_scope(scope);
-        return;
-    }
-    if hold_follow {
-        return;
-    }
     ACTIVE_GOAL.set(Some(goal));
-    if server_side {
-        if let Some(player) = scope {
-            with_server_navigation(player, |navigation| {
-                navigation.set_goal(Goal::Position(goal));
-            });
-        }
-    } else {
-        client_navigation()
-            .lock()
-            .expect("Sextant navigation state poisoned")
-            .set_goal(Goal::Position(goal));
-    }
 }
 
 fn finish_block_task() {
@@ -1867,8 +1679,6 @@ fn finish_navigation_task() {
             *target = None;
             *step = step.saturating_add(1);
         }
-        Some(ActiveTask::FollowPlayers { target, .. }) => *target = None,
-        Some(ActiveTask::FollowEntities { target, .. }) => *target = None,
         _ => {}
     }
 }
@@ -2060,31 +1870,6 @@ fn advance_build_task() {
     }
 }
 
-fn follow_target_position(host: &dyn mod_api::Host, task: &ActiveTask) -> Option<[f64; 3]> {
-    let target = match task {
-        ActiveTask::Follow { player } => host
-            .player(*player)
-            .and_then(|player| player.entity().position(host)),
-        ActiveTask::FollowPlayers { target, .. } => target
-            .and_then(|target| host.player(target))
-            .and_then(|player| player.entity().position(host)),
-        ActiveTask::FollowEntities { target, .. } => {
-            target.as_ref().and_then(|target| target.position(host))
-        }
-        _ => None,
-    }?;
-    Some(follow_offset_position(target))
-}
-
-fn follow_offset_position(target: [f64; 3]) -> [f64; 3] {
-    let settings = navigation_settings();
-    offset_position(
-        target,
-        settings.follow_offset_distance,
-        settings.follow_offset_direction,
-    )
-}
-
 fn offset_position(target: [f64; 3], distance: f64, direction: f32) -> [f64; 3] {
     let angle = f64::from(direction).to_radians();
     [
@@ -2102,14 +1887,6 @@ fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> boo
     let dx = current[0] - target[0];
     let dz = current[2] - target[2];
     dx.is_finite() && dz.is_finite() && dx.mul_add(dx, dz * dz) <= f64::from(radius).powi(2)
-}
-
-fn within_follow_max_distance(current: [f64; 3], target: [f64; 3], max_distance: u32) -> bool {
-    max_distance == 0
-        || (current[0] - target[0]).powi(2)
-            + (current[1] - target[1]).powi(2)
-            + (current[2] - target[2]).powi(2)
-            <= f64::from(max_distance).powi(2)
 }
 
 fn client_step(
@@ -2295,9 +2072,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::Farm { .. } => "farm",
             ActiveTask::Axis { .. } => "axis",
             ActiveTask::Explore { .. } => "explore",
-            ActiveTask::Follow { .. } => "follow",
-            ActiveTask::FollowPlayers { .. } => "follow",
-            ActiveTask::FollowEntities { .. } => "follow",
+            ActiveTask::Follow(_) => "follow",
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
             ActiveTask::Surface { .. } => "surface",
@@ -2386,13 +2161,6 @@ fn store_directional_goal(
         ]),
         scope,
     );
-}
-
-fn forward_client_follow(client: &mut dyn ClientHost, args: &[String]) {
-    if args.is_empty() {
-        return;
-    }
-    let _ = client.send_chat(&format!("/sextant follow {}", args.join(" ")));
 }
 
 fn forward_client_server_command(client: &mut dyn ClientHost, name: &str, args: &[String]) {
@@ -2736,89 +2504,6 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
         server,
         Text::translate("sextant.rendered", vec![Text::literal(&resent.to_string())]),
     );
-}
-
-fn apply_server_follow(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
-    if args == ["players"] {
-        begin_task_for_scope(
-            ActiveTask::FollowPlayers {
-                target: None,
-                allowed: None,
-            },
-            Some(player.uuid()),
-        );
-        return;
-    }
-    if args == ["entities"] {
-        begin_task_for_scope(
-            ActiveTask::FollowEntities {
-                selectors: Vec::new(),
-                target: None,
-            },
-            Some(player.uuid()),
-        );
-        return;
-    }
-    if args.len() >= 2 && args[0] == "entity" {
-        let selectors = args[1..]
-            .iter()
-            .filter(|selector| !selector.is_empty())
-            .cloned()
-            .collect::<Vec<_>>();
-        if !selectors.is_empty() {
-            begin_task_for_scope(
-                ActiveTask::FollowEntities {
-                    selectors,
-                    target: None,
-                },
-                Some(player.uuid()),
-            );
-            return;
-        }
-    }
-    let Some(level) = player.level(server) else {
-        return;
-    };
-    let (multiple, targets) = if args.first().is_some_and(|kind| kind == "player") {
-        (true, &args[1..])
-    } else if args.len() == 1 {
-        (false, args)
-    } else {
-        return;
-    };
-    let mut wanted = targets
-        .iter()
-        .filter_map(|target| target.parse::<u128>().ok())
-        .collect::<Vec<_>>();
-    let names = targets
-        .iter()
-        .filter(|target| target.parse::<u128>().is_err())
-        .collect::<Vec<_>>();
-    let _ = level.visit_online_players(server, &mut |candidate| {
-        if names.iter().any(|target| {
-            candidate
-                .name(server)
-                .is_some_and(|name| name.eq_ignore_ascii_case(target))
-        }) {
-            wanted.push(candidate.uuid());
-        }
-        ControlFlow::Continue(())
-    });
-    wanted.sort_unstable();
-    wanted.dedup();
-    if multiple {
-        if !wanted.is_empty() {
-            begin_task_for_scope(
-                ActiveTask::FollowPlayers {
-                    target: None,
-                    allowed: Some(wanted),
-                },
-                Some(player.uuid()),
-            );
-        }
-    } else if let Some(uuid) = wanted.first().copied() {
-        begin_task_for_scope(ActiveTask::Follow { player: uuid }, Some(player.uuid()));
-    }
 }
 
 fn apply_server_look(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
@@ -3271,11 +2956,10 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         "explorefilter" if args.len() == 1 || args.len() == 2 => {
             apply_explore_filter(args, scope);
         }
-        "follow" if args.len() == 1 => {
-            let Some(player) = args[0].parse().ok() else {
-                return;
-            };
-            begin_task_for_scope(ActiveTask::Follow { player }, scope);
+        "follow" => {
+            if let Some(selector) = follow::Selector::parse(args) {
+                begin_task_for_scope(ActiveTask::Follow(selector), scope);
+            }
         }
         "tunnel" if args.is_empty() => begin_task_for_scope(
             ActiveTask::Tunnel {
@@ -5149,15 +4833,6 @@ mod tests {
         assert!((offset[0] - 14.0).abs() < 1e-9);
         assert_eq!(offset[1], 90.0);
         assert!((offset[2] + 4.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn follow_target_max_distance_zero_disables_the_limit() {
-        let current = [0.0, 64.0, 0.0];
-        let target = [100.0, 64.0, 0.0];
-        assert!(within_follow_max_distance(current, target, 0));
-        assert!(within_follow_max_distance(current, target, 100));
-        assert!(!within_follow_max_distance(current, target, 99));
     }
 
     #[test]

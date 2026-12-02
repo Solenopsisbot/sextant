@@ -15,6 +15,30 @@ impl Hooks for SextantMod {
         }
     }
 
+    fn entity_tick_listened(
+        &self,
+        side: HostSide<'_>,
+        event: &mut mod_api::EntityTickListenedEvent,
+    ) {
+        if matches!(side, HostSide::Client(_)) && follow::listening() {
+            event.listened = true;
+        }
+    }
+
+    fn entity_tick_pre(&self, side: HostSide<'_>, event: &mut mod_api::EntityTickPreEvent<'_>) {
+        if let HostSide::Client(client) = side {
+            follow::observe(client, event.entities, event.kinds);
+        }
+    }
+
+    fn client_level_unload(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut mod_api::ClientLevelUnloadEvent<'_>,
+    ) {
+        follow::listen(false);
+    }
+
     fn register_client_commands(
         &self,
         _host: &mut dyn ClientHost,

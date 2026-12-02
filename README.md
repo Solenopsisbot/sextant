@@ -53,7 +53,7 @@ or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint l
 for the current process. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
 and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints persist atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
-case-insensitive name and refreshes its target each tick. The explicit `follow player <name> [name ...]` and
+case-insensitive name and refreshes its target each tick. The client edition follows entities the server sends it. UUID selection on a client uses the profiles in its Tab list. A follow task waits when its target disappears and resumes when a matching target enters range. The explicit `follow player <name> [name ...]` and
 `follow players` forms are also accepted, with the latter tracking the nearest other player. Following stops within
 the configured horizontal `followRadius` (default `3`), matching Baritone's nearby-follow behavior. The optional
 `followOffsetDistance` and degree-valued `followOffsetDirection` settings keep a follow target at a deterministic
