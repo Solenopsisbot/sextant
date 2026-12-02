@@ -1,4 +1,4 @@
-use crate::planner::{Coordinates, Grid, PlanError, Planner, Position, Route};
+use crate::planner::{Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route};
 use crate::settings::NavigationSettings;
 
 pub use crate::planner::Goal;
@@ -46,7 +46,8 @@ pub struct NavigationEngine {
     goal: Option<Goal>,
     route: Option<Route>,
     cursor: usize,
-    escape_retry: Option<(Position, u8)>,
+    search_retry: Option<(Position, u8)>,
+    highway_line: Option<HighwayLine>,
 }
 
 impl NavigationEngine {
@@ -56,7 +57,8 @@ impl NavigationEngine {
             goal: None,
             route: None,
             cursor: 0,
-            escape_retry: None,
+            search_retry: None,
+            highway_line: None,
         }
     }
 
@@ -83,7 +85,8 @@ impl NavigationEngine {
     pub fn replan(&mut self) {
         self.route = None;
         self.cursor = 0;
-        self.escape_retry = None;
+        self.highway_line = None;
+        self.search_retry = None;
     }
 
     pub fn state(&self) -> NavigationState {
@@ -98,18 +101,18 @@ impl NavigationEngine {
     }
 
     pub fn tick(&mut self, grid: &Grid, current: Position) -> (NavigationState, NavigationStep) {
-        self.tick_window(grid, current, false)
+        self.tick_window(grid, current, None)
     }
 
     pub(crate) fn tick_window(
         &mut self,
         grid: &Grid,
         current: Position,
-        partial: bool,
+        window_radius: Option<u32>,
     ) -> (NavigationState, NavigationStep) {
         self.advance(
             current,
-            |planner, goal| planner.search(grid, current, goal, partial),
+            |planner, goal, line| planner.search(grid, current, goal, window_radius, line),
             |next| grid.is_open(next),
         )
     }
@@ -119,7 +122,7 @@ impl NavigationEngine {
     pub(crate) fn advance(
         &mut self,
         current: Position,
-        plan: impl FnOnce(&Planner, Goal) -> Result<Route, PlanError>,
+        plan: impl FnOnce(&Planner, Goal, &mut Option<HighwayLine>) -> Result<Route, PlanError>,
         is_open: impl Fn(Position) -> bool,
     ) -> (NavigationState, NavigationStep) {
         let Some(goal) = self.goal else {
@@ -134,23 +137,28 @@ impl NavigationEngine {
         }
 
         if self.route.is_none() {
-            if let Some((blocked_at, ticks)) = self.escape_retry.as_mut()
+            if let Some((blocked_at, ticks)) = self.search_retry.as_mut()
                 && *blocked_at == current
                 && *ticks > 0
             {
                 *ticks -= 1;
                 return (self.state(), NavigationStep::Hold);
             }
-            self.escape_retry = None;
-            match plan(&self.planner, goal) {
+            self.search_retry = None;
+            match plan(&self.planner, goal, &mut self.highway_line) {
                 Ok(route) => {
                     self.cursor = 0;
                     self.route = Some(route);
                 }
-                Err(_) if matches!(goal, Goal::Away { .. }) => {
+                Err(_)
+                    if matches!(
+                        goal,
+                        Goal::Away { .. } | Goal::Toward(Coordinates::Axis { .. })
+                    ) =>
+                {
                     // Retry after one second of player ticks at a dead end. Moving
                     // or explicitly replanning makes newly reachable terrain usable immediately.
-                    self.escape_retry = Some((current, 19));
+                    self.search_retry = Some((current, 19));
                     return (self.state(), NavigationStep::Hold);
                 }
                 Err(error) => {
@@ -213,6 +221,31 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn axis_follows_an_accessible_diagonal_across_successive_windows() {
+        // The z-axis is initially only four blocks away but has no floor.
+        // Going east first increases distance to the nearest line. Turning back
+        // at the next window would keep the player from reaching the diagonal.
+        for z in [-31, 31] {
+            let mut engine = NavigationEngine::new(&NavigationSettings::default());
+            let mut pos = Position { x: 4, y: 90, z };
+            engine.set_goal(Coordinates::Axis { axis_height: 90 }.into());
+            for _ in 0..40 {
+                let mut window = Grid::new();
+                for x in (pos.x - 8).max(4)..=(pos.x + 8).min(31) {
+                    window.set(Position { x, ..pos }, Tile::Open);
+                }
+                match engine.tick_window(&window, pos, Some(8)).1 {
+                    NavigationStep::MoveTo(next) => pos = next,
+                    NavigationStep::Hold => continue,
+                    NavigationStep::Arrived => break,
+                }
+            }
+            assert_eq!(pos, Position { x: 31, y: 90, z });
+            assert_eq!(engine.goal(), None);
+        }
     }
 
     #[test]
@@ -281,12 +314,15 @@ mod tests {
         for x in 0..=2 {
             let next = Position { x, z: 1, ..start };
             assert_eq!(
-                engine.tick_window(&grid, pos, true).1,
+                engine.tick_window(&grid, pos, Some(2)).1,
                 NavigationStep::MoveTo(next)
             );
             pos = next;
         }
-        assert_eq!(engine.tick_window(&grid, pos, true).1, NavigationStep::Hold);
+        assert_eq!(
+            engine.tick_window(&grid, pos, Some(2)).1,
+            NavigationStep::Hold
+        );
         assert_eq!(engine.goal(), Some(goal.into()));
         for x in 2..=4 {
             grid.set(Position { x, ..start }, Tile::Open);

@@ -1905,19 +1905,13 @@ fn planned_step(
         return ([0.0; 3], false, false);
     };
     let radius = LOCAL_PLAN_RADIUS as u32;
-    let distant = match target {
-        Goal::Away { .. } => true,
-        Goal::Toward(coords) => {
-            let projected = coords.project(current_block);
-            projected.x.abs_diff(current_block.x) > radius
-                || projected.y.abs_diff(current_block.y) > radius
-                || projected.z.abs_diff(current_block.z) > radius
-        }
-    };
+    let window_radius = target
+        .needs_segments(current_block, radius)
+        .then_some(radius);
     let settings = navigation_settings();
     let (_, step) = engine.advance(
         current_block,
-        |planner, goal| {
+        |planner, goal, line| {
             let grid = observation::observe_walk_grid(
                 host,
                 level,
@@ -1926,7 +1920,7 @@ fn planned_step(
                 LOCAL_PLAN_RADIUS,
                 &settings,
             );
-            planner.search(&grid, current_block, goal, distant)
+            planner.search(&grid, current_block, goal, window_radius, line)
         },
         |next| observation::walk_tile(host, level, next, &settings) == Tile::Open,
     );
@@ -2839,12 +2833,11 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             }
         }
         "path" if args.is_empty() => start_path(scope),
-        "axis" if args.is_empty() => {
-            let Some(current) = remembered_position(scope) else {
-                return;
-            };
+        "axis" | "highway" if args.is_empty() => {
             begin_goal_for_scope(
-                nearest_axis_goal(current, navigation_settings().axis_height),
+                Coordinates::Axis {
+                    axis_height: navigation_settings().axis_height,
+                },
                 scope,
             );
         }
@@ -3789,28 +3782,6 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
         "up" | "+y" => Some([0, 32, 0]),
         "down" | "-y" => Some([0, -32, 0]),
         _ => None,
-    }
-}
-
-fn nearest_axis_goal(current: Position, axis_height: i32) -> Position {
-    let x = i64::from(current.x);
-    let z = i64::from(current.z);
-    let candidates = [
-        (0, z),
-        (x, 0),
-        ((x + z) / 2, (x + z) / 2),
-        ((x - z) / 2, -(x - z) / 2),
-    ];
-    let (x, z) = candidates
-        .into_iter()
-        .min_by_key(|(candidate_x, candidate_z)| {
-            (x - candidate_x).unsigned_abs() + (z - candidate_z).unsigned_abs()
-        })
-        .expect("axis candidate list is non-empty");
-    Position {
-        x: x as i32,
-        y: axis_height,
-        z: z as i32,
     }
 }
 
@@ -4824,51 +4795,6 @@ mod tests {
         );
         assert_eq!(farm_range_arguments(&["0".to_owned()]), None);
         assert_eq!(farm_range_arguments(&["129".to_owned()]), None);
-    }
-
-    #[test]
-    fn bare_axis_selects_the_nearest_cardinal_or_diagonal_axis() {
-        assert_eq!(
-            nearest_axis_goal(
-                Position {
-                    x: 20,
-                    y: 64,
-                    z: 10
-                },
-                120
-            ),
-            Position {
-                x: 20,
-                y: 120,
-                z: 0
-            }
-        );
-        assert_eq!(
-            nearest_axis_goal(
-                Position {
-                    x: 9,
-                    y: 64,
-                    z: -10
-                },
-                90
-            ),
-            Position { x: 9, y: 90, z: -9 }
-        );
-        assert_eq!(
-            nearest_axis_goal(
-                Position {
-                    x: 12,
-                    y: 64,
-                    z: 12
-                },
-                120
-            ),
-            Position {
-                x: 12,
-                y: 120,
-                z: 12
-            }
-        );
     }
 
     #[test]

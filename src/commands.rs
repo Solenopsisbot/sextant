@@ -339,6 +339,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant top",
     "sextant axis <direction:word>",
     "sextant axis",
+    "sextant highway",
+    "sextant highway <direction:word>",
     "sextant find <block:word>",
     "sextant blacklist <block:word>",
     "sextant blacklist",

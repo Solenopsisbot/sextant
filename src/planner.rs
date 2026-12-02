@@ -22,10 +22,12 @@ impl Position {
         })
     }
 
-    fn manhattan(self, other: Self) -> u64 {
-        u64::from(self.x.abs_diff(other.x))
-            + u64::from(self.y.abs_diff(other.y))
-            + u64::from(self.z.abs_diff(other.z))
+    fn differences(self, other: Self) -> [u32; 3] {
+        [
+            self.x.abs_diff(other.x),
+            self.y.abs_diff(other.y),
+            self.z.abs_diff(other.z),
+        ]
     }
 }
 
@@ -36,19 +38,29 @@ pub enum Coordinates {
     Position(Position),
     Column { x: i32, z: i32 },
     Height { y: i32 },
+    Axis { axis_height: i32 },
 }
 
 impl Coordinates {
-    pub(crate) fn project(self, position: Position) -> Position {
+    fn differences(self, position: Position) -> [u32; 3] {
         match self {
-            Self::Position(target) => target,
-            Self::Column { x, z } => Position { x, z, ..position },
-            Self::Height { y } => Position { y, ..position },
+            Self::Position(target) => position.differences(target),
+            Self::Column { x, z } => [position.x.abs_diff(x), 0, position.z.abs_diff(z)],
+            Self::Height { y } => [0, position.y.abs_diff(y), 0],
+            Self::Axis { axis_height } => {
+                let x = position.x.unsigned_abs();
+                let z = position.z.unsigned_abs();
+                [
+                    x.min(z).min(x.abs_diff(z)),
+                    position.y.abs_diff(axis_height),
+                    0,
+                ]
+            }
         }
     }
 
     fn distance(self, position: Position) -> u64 {
-        position.manhattan(self.project(position))
+        self.differences(position).into_iter().map(u64::from).sum()
     }
 }
 
@@ -58,6 +70,7 @@ impl std::fmt::Display for Coordinates {
             Self::Position(p) => write!(f, "{} {} {}", p.x, p.y, p.z),
             Self::Column { x, z } => write!(f, "{x} * {z}"),
             Self::Height { y } => write!(f, "* {y} *"),
+            Self::Axis { axis_height } => write!(f, "axis {axis_height}"),
         }
     }
 }
@@ -97,8 +110,15 @@ impl Goal {
         }
     }
 
+    pub(crate) fn needs_segments(self, start: Position, radius: u32) -> bool {
+        match self {
+            Self::Away { .. } | Self::Toward(Coordinates::Axis { .. }) => true,
+            Self::Toward(coords) => coords.differences(start).into_iter().any(|d| d > radius),
+        }
+    }
+
     pub(crate) fn contains(self, position: Position) -> bool {
-        matches!(self, Self::Toward(coords) if coords.project(position) == position)
+        matches!(self, Self::Toward(coords) if coords.distance(position) == 0)
     }
 }
 
@@ -178,6 +198,74 @@ pub enum PlanError {
     SearchBudgetExceeded,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum HighwayLine {
+    X,
+    Z,
+    Diagonal,
+    AntiDiagonal,
+}
+
+impl HighwayLine {
+    const ALL: [Self; 4] = [Self::X, Self::Z, Self::Diagonal, Self::AntiDiagonal];
+
+    fn distance(self, p: Position, height: i32) -> u64 {
+        let x = i64::from(p.x);
+        let z = i64::from(p.z);
+        let horizontal = match self {
+            Self::X => z,
+            Self::Z => x,
+            Self::Diagonal => x - z,
+            Self::AntiDiagonal => x + z,
+        };
+        horizontal.unsigned_abs() + u64::from(p.y.abs_diff(height))
+    }
+}
+
+/// A highway can be close but inaccessible. At the edge of the observed area,
+/// retain progress toward any reachable direction, preferring the line pursued
+/// by the previous segment. A complete landing on any line always wins.
+struct HighwayFrontier {
+    height: i32,
+    radius: u32,
+    preferred: Option<HighwayLine>,
+    initial: [u64; 4],
+    best: Option<(bool, u64, u32, Position, HighwayLine)>,
+}
+
+impl HighwayFrontier {
+    fn new(start: Position, height: i32, radius: u32, preferred: Option<HighwayLine>) -> Self {
+        Self {
+            height,
+            radius,
+            preferred,
+            initial: HighwayLine::ALL.map(|line| line.distance(start, height)),
+            best: None,
+        }
+    }
+
+    fn visit(&mut self, start: Position, position: Position, cost: u32) {
+        if !start.differences(position).contains(&self.radius) {
+            return;
+        }
+        for (line, initial) in HighwayLine::ALL.into_iter().zip(self.initial) {
+            let remaining = line.distance(position, self.height);
+            if remaining < initial {
+                let candidate = (
+                    self.preferred != Some(line),
+                    remaining,
+                    cost,
+                    position,
+                    line,
+                );
+                if self.best.is_none_or(|best| candidate < best) {
+                    self.best = Some(candidate);
+                }
+            }
+        }
+    }
+}
+
 pub struct Planner {
     max_nodes: usize,
     allow_jump: bool,
@@ -225,7 +313,7 @@ impl Planner {
         start: Position,
         goal: impl Into<Goal>,
     ) -> Result<Route, PlanError> {
-        self.search(grid, start, goal.into(), false)
+        self.search(grid, start, goal.into(), None, &mut None)
     }
 
     /// Search the loaded window for a route that gets closer to a distant goal.
@@ -235,9 +323,16 @@ impl Planner {
         grid: &Grid,
         start: Position,
         goal: Goal,
-        partial: bool,
+        window_radius: Option<u32>,
+        highway_line: &mut Option<HighwayLine>,
     ) -> Result<Route, PlanError> {
-        let partial = partial || matches!(goal, Goal::Away { .. });
+        let partial = window_radius.is_some() || matches!(goal, Goal::Away { .. });
+        let mut highways = match (goal, window_radius) {
+            (Goal::Toward(Coordinates::Axis { axis_height }), Some(radius)) => Some(
+                HighwayFrontier::new(start, axis_height, radius, *highway_line),
+            ),
+            _ => None,
+        };
         if !grid.is_open(start)
             || (!partial
                 && matches!(goal, Goal::Toward(Coordinates::Position(target)) if !grid.is_open(target)))
@@ -261,7 +356,9 @@ impl Planner {
                     positions: reconstruct(&came_from, start, position),
                 });
             }
-            if partial {
+            if let Some(highways) = highways.as_mut() {
+                highways.visit(start, position, cost[&position]);
+            } else if partial {
                 best = best.min((goal.score(position), cost[&position], position));
             }
             if cost.len() >= self.max_nodes {
@@ -287,6 +384,13 @@ impl Planner {
             self.visit_neighbors(grid, position, &mut consider);
         }
 
+        if let Some(highways) = highways {
+            let (_, _, _, end, line) = highways.best.ok_or(error)?;
+            *highway_line = Some(line);
+            return Ok(Route {
+                positions: reconstruct(&came_from, start, end),
+            });
+        }
         if partial && best.2 != start {
             Ok(Route {
                 positions: reconstruct(&came_from, start, best.2),
@@ -408,6 +512,18 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn highway_goal_accepts_cardinal_and_diagonal_coordinates_at_its_height() {
+        let goal = Goal::from(Coordinates::Axis { axis_height: 120 });
+        for (x, z) in [(0, 79), (-93, 0), (-17, 17), (18, 18), (i32::MIN, i32::MIN)] {
+            assert!(goal.contains(Position { x, y: 120, z }));
+            assert!(!goal.contains(Position { x, y: 119, z }));
+        }
+        for (x, z) in [(5, 6), (-5, 6), (i32::MIN, i32::MAX)] {
+            assert!(!goal.contains(Position { x, y: 120, z }));
+        }
     }
 
     #[test]

@@ -42,7 +42,7 @@ non-air blocks within the requested radius. `goto <block>` is an alias for the s
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, `sel get` reports the normalized bounds, and
 `come` routes the player to the client camera's current block position, which supports freecam-style navigation.
 `look <yaw> <pitch>` turns the local client, or the selected player for a server-targeted request. `thisway <distance>` stores a goal along the player’s current horizontal heading. Use `path` to start walking.
-`cleararea selection` clears loaded non-air blocks inside the completed selection. Bare `axis` routes to the nearest cardinal or diagonal world axis at `axisHeight` (default `120`). `axis <direction>` advances in a fixed directional segment, and `explore`
+`cleararea selection` clears loaded non-air blocks inside the completed selection. Bare `axis` or `highway` routes to a reachable cardinal or diagonal world highway at `axisHeight` (default `120`). Any supported landing where X or Z is zero or their absolute values match qualifies. `axis <direction>` advances in a fixed directional segment, and `explore`
 selects the nearest unloaded chunk in deterministic rings around its origin, and `surface` selects the highest walkable position in the
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
@@ -123,7 +123,7 @@ Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status
 server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
 steps after the current block. It is `null` while a goal has not been planned or is no longer active.
-For a `go` request, supply `x`, `y`, and `z` for a block, just `x` and `z` for a column, or just `y` for a height. Wrap the coordinates in `away_from` to start an escape directly, for example `"target":{"away_from":{"y":64}}`. The `goal` in state responses uses the same representation. For example, a targeted navigation request is
+For a `go` request, supply `x`, `y`, and `z` for a block, just `x` and `z` for a column, or just `y` for a height. Use `"target":{"axis_height":120}` to request any highway at Y=120. Wrap the coordinates in `away_from` to start an escape directly, for example `"target":{"away_from":{"y":64}}`. The `goal` in state responses uses the same representation. For example, a targeted navigation request is
 
 ```json
 {"request_id":"r1","player":123,"type":"go","target":{"x":10,"y":64,"z":-4}}
