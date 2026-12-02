@@ -81,6 +81,8 @@ pub struct NavigationSettings {
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
     pub allow_inventory: bool,
+    #[serde(rename = "ticksBetweenInventoryMoves")]
+    pub ticks_between_inventory_moves: u32,
     #[serde(rename = "allowSprint")]
     pub allow_sprint: bool,
     #[serde(rename = "sprintAscends")]
@@ -153,7 +155,8 @@ impl Default for NavigationSettings {
             )
             .unwrap(),
             allow_place: true,
-            allow_inventory: true,
+            allow_inventory: false,
+            ticks_between_inventory_moves: 1,
             allow_sprint: true,
             sprint_ascends: true,
             sprint_jumping: false,
@@ -291,6 +294,9 @@ impl NavigationSettings {
             )),
             "blockPlacementPenalty" => Some(SettingValue::Number(self.block_placement_penalty)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
+            "ticksBetweenInventoryMoves" => Some(SettingValue::Number(
+                self.ticks_between_inventory_moves as f64,
+            )),
             "allowInventory" => Some(SettingValue::Bool(self.allow_inventory)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
             "sprintAscends" => Some(SettingValue::Bool(self.sprint_ascends)),
@@ -353,6 +359,11 @@ impl NavigationSettings {
                 self.block_placement_penalty = n
             }
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
+            ("ticksBetweenInventoryMoves", SettingValue::Number(value))
+                if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.ticks_between_inventory_moves = value as u32;
+            }
             ("allowInventory", SettingValue::Bool(value)) => self.allow_inventory = value,
             ("allowSprint", SettingValue::Bool(value)) => self.allow_sprint = value,
             ("sprintAscends", SettingValue::Bool(value)) => self.sprint_ascends = value,
@@ -451,6 +462,7 @@ const SETTING_NAMES: &[&str] = &[
     "blockPlacementPenalty",
     "allowPlace",
     "allowInventory",
+    "ticksBetweenInventoryMoves",
     "allowSprint",
     "sprintAscends",
     "sprintJumping",
@@ -561,7 +573,7 @@ mod tests {
         assert_eq!(settings.get("allowWater"), Some(SettingValue::Bool(false)));
         assert_eq!(
             settings.get("allowInventory"),
-            Some(SettingValue::Bool(true))
+            Some(SettingValue::Bool(false))
         );
         assert_eq!(settings.get("legitMine"), Some(SettingValue::Bool(false)));
         assert_eq!(

@@ -2,7 +2,10 @@
 use std::cell::Cell;
 
 use crate::{NavigationSettings, Position};
-use mod_api::{ClientHost, CrosshairTarget, Host, HostBlockStates, ItemKey, LevelRef, PlayerRef};
+use mod_api::{
+    ClientHost, CrosshairTarget, Host, HostBlockStates, ItemKey, LevelRef, MenuClick, PlayerRef,
+    SwapWith,
+};
 
 fn material(host: &dyn Host, item: ItemKey, settings: &NavigationSettings) -> bool {
     let Some(id) = item.id(host) else {
@@ -34,39 +37,100 @@ fn material(host: &dyn Host, item: ItemKey, settings: &NavigationSettings) -> bo
         == Some(true)
 }
 
+#[derive(Clone, Copy)]
+enum Supply {
+    Hotbar(u8),
+    Backpack { source: u32, hotbar: u8 },
+}
+
 fn supplies(
     host: &dyn Host,
     player: PlayerRef,
     settings: &NavigationSettings,
-) -> (u32, Option<u8>) {
+) -> (u32, Option<Supply>) {
     if !settings.allow_place {
         return (0, None);
     }
     let selected = player.selected_slot(host);
-    let (count, slot) = player
+    let (count, supply) = player
         .with_inventory(host, |inventory| {
-            let mut total = 0u32;
-            let mut best = None;
-            for (slot, stack) in inventory.iter().take_while(|(slot, _)| *slot < 9) {
-                if material(host, stack.item(), settings) {
-                    total = total.saturating_add(stack.count());
-                    if best.is_none() || selected == Some(slot as usize) {
-                        best = Some(slot as u8);
+            let mut count = 0u32;
+            let mut hotbar = None;
+            let mut backpack = None;
+            // Main storage ends at 35. Equipment and the offhand stay with the player.
+            let end = if settings.allow_inventory { 36 } else { 9 };
+            for (slot, stack) in inventory.iter().take_while(|(slot, _)| *slot < end) {
+                if !material(host, stack.item(), settings) {
+                    continue;
+                }
+                count = count.saturating_add(stack.count());
+                if slot < 9 {
+                    if hotbar.is_none() || selected == Some(slot as usize) {
+                        hotbar = Some(slot as u8);
                     }
+                } else if backpack.is_none() {
+                    backpack = Some(slot);
                 }
             }
-            (total, best)
+            let supply = hotbar.map(Supply::Hotbar).or_else(|| {
+                let source = backpack?;
+                let empty = (0..9).find(|&slot| inventory.get(slot).is_none());
+                // Swap with the held slot if full. The displaced stack goes to the source slot.
+                let hotbar = empty
+                    .map(|slot| slot as u8)
+                    .or(selected.map(|slot| slot as u8))?;
+                Some(Supply::Backpack { source, hotbar })
+            });
+            (count, supply)
         })
         .unwrap_or_default();
     if count != 0 && player.is_creative(host) == Some(true) {
-        (u32::MAX, slot)
+        (u32::MAX, supply)
     } else {
-        (count, slot)
+        (count, supply)
     }
 }
 
 pub(crate) fn budget(host: &dyn Host, player: PlayerRef, settings: &NavigationSettings) -> u32 {
     supplies(host, player, settings).0
+}
+
+thread_local! {
+    static LAST_TRANSFER: Cell<Option<(PlayerRef, i32)>> = const { Cell::new(None) };
+}
+
+fn restock(client: &mut dyn ClientHost, player: PlayerRef, source: u32, hotbar: u8, delay: u32) {
+    let Some(tick) = player.entity().tick_count(client) else {
+        return;
+    };
+    if LAST_TRANSFER
+        .get()
+        .is_some_and(|(who, last)| who == player && tick >= last && tick.abs_diff(last) <= delay)
+    {
+        return;
+    }
+    let Some(menu) = player.container_menu(client) else {
+        return;
+    };
+    // The inventory menu stays live while playing. Its main slots have the same
+    // indices (9..=35) as player storage. Never send that index to another menu
+    // or interrupt a player interacting with an open inventory screen.
+    if menu.kind(client) != Some(None)
+        || menu.slot_count(client) != Some(46)
+        || menu.slot_kinds(client).is_some()
+    {
+        return;
+    }
+    let slot = source as usize;
+    if menu.click(
+        client,
+        &[MenuClick::Swap {
+            slot,
+            with: SwapWith::Hotbar(hotbar),
+        }],
+    ) {
+        LAST_TRANSFER.set(Some((player, tick)));
+    }
 }
 
 // A player's center can extend beyond the support while the feet still overlap
@@ -105,13 +169,28 @@ pub(crate) struct Attempt {
     from: Position,
     to: Position,
     ticks: u16,
+    aimed: bool,
 }
 thread_local! {
     pub(crate) static ATTEMPT: Cell<Option<Attempt>> = const { Cell::new(None) };
+    static SNEAK_TICKS: Cell<u8> = const { Cell::new(0) };
     static PRESSED_SNEAK: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(crate) fn sneaking() -> bool {
+    SNEAK_TICKS.get() != 0
+}
+
+pub(crate) fn tick_sneak(client: &mut dyn ClientHost) {
+    let ticks = SNEAK_TICKS.get().saturating_sub(1);
+    SNEAK_TICKS.set(ticks);
+    if ticks == 0 {
+        release_sneak(client);
+    }
+}
+
 pub(crate) fn release_sneak(client: &mut dyn ClientHost) {
+    SNEAK_TICKS.set(0);
     if PRESSED_SNEAK.take() {
         super::set_client_key(client, "key.sneak", false);
     }
@@ -141,13 +220,32 @@ pub(crate) fn place(
     let settings = super::navigation_settings();
     let mut attempt = previous
         .filter(|a| a.from == from && a.to == to)
-        .unwrap_or(Attempt { from, to, ticks: 0 });
-    let Some(slot) = supplies(client, player, &settings).1 else {
+        .unwrap_or(Attempt {
+            from,
+            to,
+            ticks: 0,
+            aimed: false,
+        });
+    let Some(supply) = supplies(client, player, &settings).1 else {
         super::client_navigation()
             .lock()
             .expect("Sextant navigation state poisoned")
             .replan();
         return;
+    };
+    let slot = match supply {
+        Supply::Hotbar(slot) => slot,
+        Supply::Backpack { source, hotbar } => {
+            restock(
+                client,
+                player,
+                source,
+                hotbar,
+                settings.ticks_between_inventory_moves,
+            );
+            // Sample the hotbar again on the next tick before using the item.
+            return;
+        }
     };
     if attempt.ticks >= 80 {
         super::client_navigation()
@@ -157,6 +255,8 @@ pub(crate) fn place(
         return;
     }
     attempt.ticks += 1;
+    let was_aimed = attempt.aimed;
+    attempt.aimed = false;
     ATTEMPT.set(Some(attempt));
     let dir = [to.x - from.x, 0, to.z - from.z];
     let edge = [
@@ -183,6 +283,8 @@ pub(crate) fn place(
         }
         PRESSED_SNEAK.set(true);
     }
+    // Keep secondary use held through the click and its predicted block update.
+    SNEAK_TICKS.set(3);
     let point = [
         f64::from(anchor.x) + 0.5 + 0.5 * f64::from(dir[0]),
         f64::from(anchor.y) + 0.5,
@@ -200,7 +302,11 @@ pub(crate) fn place(
         client.crosshair_target(), Some(CrosshairTarget::Block { pos, hit, .. })
         if [pos.x, pos.y, pos.z] == [anchor.x, anchor.y, anchor.z] && hit.face == dir
     );
-    if on_face
+    // Hold secondary use through a movement update before sending use-on-block.
+    attempt.aimed = on_face;
+    ATTEMPT.set(Some(attempt));
+    if was_aimed
+        && on_face
         && attempt.ticks.is_multiple_of(5)
         && let Ok(mapping) = client.vanilla_key_mapping("key.use")
     {

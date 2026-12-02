@@ -657,7 +657,7 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
-    bridge::release_sneak(client);
+    bridge::tick_sneak(client);
     let previous_bridge = bridge::ATTEMPT.take();
     let previous_dig = CLIENT_DIG_TARGET.take();
     CLIENT_NAVIGATION_JUMP.set(false);
@@ -692,9 +692,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 forward_client_server_command(client, &name, &args);
             }
             RequestKind::Command { name, args } if name == "inventory" && args.is_empty() => {
-                if navigation_settings().allow_inventory {
-                    click_client_key(client, "key.inventory");
-                }
+                click_client_key(client, "key.inventory");
             }
             RequestKind::Command { name, args } if name == "click" && args.is_empty() => {
                 apply_client_crosshair_click(client);
@@ -1081,9 +1079,6 @@ fn select_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, w
 }
 
 fn apply_client_item(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
-    if !navigation_settings().allow_inventory {
-        return;
-    }
     if let Some(item) = args.first() {
         select_client_item(client, player, item);
     }
@@ -2803,9 +2798,6 @@ fn status_text(position: Option<[f64; 3]>) -> Text {
 }
 
 fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
-    if !navigation_settings().allow_inventory {
-        return;
-    }
     let Some(item) = args.first() else {
         return;
     };
@@ -2821,9 +2813,6 @@ fn apply_client_craft(client: &mut dyn ClientHost, args: &[String]) {
 }
 
 fn apply_client_click(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
-    if !navigation_settings().allow_inventory {
-        return;
-    }
     let Some(menu) = player.container_menu(client) else {
         return;
     };
@@ -5256,12 +5245,11 @@ mod tests {
 
     #[test]
     fn waypoint_scopes_are_isolated_by_player() {
-        waypoints().lock().unwrap().clear();
         save_waypoint(Some(1), "home", Position { x: 1, y: 2, z: 3 });
         save_waypoint(Some(2), "home", Position { x: 4, y: 5, z: 6 });
         save_waypoint(None, "home", Position { x: 7, y: 8, z: 9 });
 
-        let store = waypoints().lock().unwrap();
+        let mut store = waypoints().lock().unwrap();
         assert_eq!(
             store
                 .get(&Some(1))
@@ -5278,8 +5266,9 @@ mod tests {
             store.get(&None).and_then(|waypoints| waypoints.get("home")),
             Some(&Position { x: 7, y: 8, z: 9 })
         );
-        drop(store);
-        waypoints().lock().unwrap().clear();
+        for scope in [None, Some(1), Some(2)] {
+            store.get_mut(&scope).unwrap().remove("home");
+        }
     }
 
     #[test]

@@ -55,16 +55,40 @@ def verify(game, path, host_path=None):
     x += 6
     command(f"setblock {x} {y - 1} {z} crafting_table")
     command(f"setblock {x} {y - 1} {z - 3} stone")
-    command("item replace entity @s hotbar.3 with oak_planks 2")
+    # Every hotbar slot is occupied. Check that swapping the held stack keeps it intact.
+    for slot in range(9):
+        if slot != 6:
+            command(f"item replace entity @s hotbar.{slot} with stick 3")
+    command("item replace entity @s hotbar.3 with iron_pickaxe[damage=101]")
+    wait_for(game, lambda: ctl("inventory")["counts"].get("minecraft:iron_pickaxe") == 1,
+             "The test pickaxe did not reach the client inventory")
+    chat("item iron_pickaxe")
+    wait_for(game, lambda: ctl("inventory")["selected"] == 4, "Direct item selection did not select the pickaxe")
+    command("item replace entity @s inventory.0 with oak_planks")
+    command("item replace entity @s inventory.26 with oak_planks")
     chat(f"goto {x} {y} {z - 3}")
     time.sleep(0.7)
     assert ctl(f"block {x} {y - 1} {z - 1}")["block"] == "minecraft:air"
     chat("set acceptableThrowawayItems oak_planks")
+    time.sleep(0.7)
+    assert ctl(f"block {x} {y - 1} {z - 1}")["block"] == "minecraft:air", "Restocking must be opt-in"
+    assert ctl("inventory")["counts"]["minecraft:oak_planks"] == 2
+    chat("set ticksBetweenInventoryMoves 10000")
+    chat("set allowInventory true")
+    wait_for(game, lambda: ctl(f"block {x} {y - 1} {z - 1}")["block"] == "minecraft:oak_planks",
+             "The first backpack stack did not reach the bridge")
+    time.sleep(0.8)
+    assert ctl(f"block {x} {y - 1} {z - 2}")["block"] == "minecraft:air", "The second swap ignored its delay"
+    chat("set ticksBetweenInventoryMoves 1")
     wait_for(game, lambda: ctl("state")["player"]["block_pos"] == [x, y, z - 3],
              "The player did not cross using the updated material list")
     for dz in (1, 2):
         assert ctl(f"block {x} {y - 1} {z - dz}")["block"] == "minecraft:oak_planks"
     assert ctl("state")["player"]["on_ground"]
+    inventory = ctl("inventory")["counts"]
+    assert inventory.get("minecraft:oak_planks", 0) == 0 and inventory["minecraft:stick"] == 21
+    assert inventory["minecraft:chest"] == 5 and inventory["minecraft:iron_pickaxe"] == 1
+    command("execute if items entity @s inventory.0 minecraft:iron_pickaxe[damage=101]")
     if host_path:
         assert control(host_path, f"block {x} {y - 1} {z - 1}")["block"] == "minecraft:oak_planks"
 

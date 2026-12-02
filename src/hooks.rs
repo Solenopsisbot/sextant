@@ -26,6 +26,7 @@ impl Hooks for SextantMod {
         event: &mut mod_api::MovementInputUpdateEvent<'_>,
     ) {
         event.input.key_presses.jump |= CLIENT_NAVIGATION_JUMP.get();
+        event.input.key_presses.sneak |= bridge::sneaking();
     }
 
     fn entity_tick_listened(
