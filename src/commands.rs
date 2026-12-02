@@ -240,6 +240,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "repack",
     },
     CommandSpec {
+        name: "gc",
+        aliases: &[],
+        usage: "gc",
+    },
+    CommandSpec {
         name: "reloadall",
         aliases: &[],
         usage: "reloadall",
@@ -400,6 +405,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant modified",
     "sextant reload",
     "sextant repack",
+    "sextant gc",
     "sextant reloadall",
     "sextant saveall",
     "sextant render",
@@ -480,6 +486,7 @@ mod tests {
             find_command("blacklist").map(|command| command.usage),
             Some("blacklist [block]|add <block>|remove <block>|clear")
         );
+        assert_eq!(find_command("gc").map(|command| command.usage), Some("gc"));
         assert_eq!(
             find_command("build").map(|command| command.usage),
             Some("build <blueprint> [x y z]")

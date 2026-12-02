@@ -3586,6 +3586,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
         "repack" if args.is_empty() => {
             replan_navigation_for_scope(scope);
         }
+        "gc" if args.is_empty() => {
+            replan_navigation_for_scope(scope);
+        }
         "reloadall" if args.is_empty() => {
             reload_navigation_settings();
             replan_navigation_for_scope(scope);
@@ -5210,6 +5213,13 @@ mod tests {
             parse_baritone_chat("#blacklist").unwrap().kind,
             RequestKind::Command {
                 name: "blacklist".to_owned(),
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_baritone_chat("#gc").unwrap().kind,
+            RequestKind::Command {
+                name: "gc".to_owned(),
                 args: Vec::new(),
             }
         );
