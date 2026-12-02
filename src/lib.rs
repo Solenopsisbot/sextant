@@ -8,6 +8,7 @@ pub mod commands;
 pub mod config;
 pub mod control;
 mod follow;
+mod mining;
 pub mod navigation;
 pub mod observation;
 pub mod planner;
@@ -155,6 +156,8 @@ struct DigProgress {
     target: Position,
     level: LevelRef,
     state: mod_api::BlockState,
+    slot: u8,
+    item: Option<mod_api::ItemKey>,
     progress: f32,
 }
 
@@ -800,7 +803,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     };
-    let (delta, jump, arrived) = match client_step(client, level, current, target) {
+    let (delta, jump, arrived) = match client_step(client, level, current, target, event.player) {
         PlayerStep::Motion {
             delta,
             jump,
@@ -955,13 +958,16 @@ fn dig_client_block(
     block: Position,
     previous: Option<Position>,
 ) {
+    let settings = navigation_settings();
     if aim_at_block(client, player, block)
         && matches!(client.crosshair_target(), Some(mod_api::CrosshairTarget::Block { pos, .. })
             if [pos.x, pos.y, pos.z] == [block.x, block.y, block.z])
-        && player
-            .level(client)
-            .and_then(|level| block_id_at(client, level, block))
-            .is_some_and(|id| navigation_settings().can_break(id))
+        && let Some(level) = player.level(client)
+        && block_id_at(client, level, block).is_some_and(|id| settings.can_break(id))
+        && let Some(state) = level.block_state(client, [block.x, block.y, block.z])
+        && let Some(slot) = mining::tool_slot(client, player, level, block, state, &settings)
+        && (player.selected_slot(client) == Some(usize::from(slot))
+            || client.select_hotbar_slot(slot).is_ok())
         && let Ok(attack) = client.vanilla_key_mapping("key.attack")
     {
         if previous != Some(block) {
@@ -1308,7 +1314,7 @@ fn tick_server_player_inner(
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     };
-    let (delta, jump, arrived) = match server_step(server, level, current, target, player_id) {
+    let (delta, jump, arrived) = match server_step(server, level, current, target, event.player) {
         PlayerStep::Motion {
             delta,
             jump,
@@ -1318,7 +1324,20 @@ fn tick_server_player_inner(
             set_server_jumping(server, entity, false);
             let _ = entity.set_sprinting(server, false);
             if let Some(level) = level {
-                *excavation = excavate_block(server, event.player, level, block, previous_dig);
+                if matches!(
+                    dig_server_block(
+                        server,
+                        event.player,
+                        level,
+                        block,
+                        false,
+                        previous_dig,
+                        excavation
+                    ),
+                    BreakResult::Denied
+                ) {
+                    with_server_navigation(player_id, |engine| engine.refuse_break(block));
+                }
             }
             update_agent_state(current, [0.0; 3], Some(player_id));
             return;
@@ -1344,16 +1363,25 @@ fn tick_server_player_inner(
         let farm = active_farm_target();
         let build = active_build_target();
         let complete = if let Some(block) = mine {
-            if !level
-                .and_then(|level| block_id_at(server, level, block))
-                .is_some_and(|id| navigation_settings().can_break(id))
-            {
-                skip_denied_target();
-                false
+            if let Some(level) = level {
+                match dig_server_block(
+                    server,
+                    event.player,
+                    level,
+                    block,
+                    farm.is_some(),
+                    previous_dig,
+                    excavation,
+                ) {
+                    BreakResult::Broken => true,
+                    BreakResult::Waiting => false,
+                    BreakResult::Denied => {
+                        skip_denied_target();
+                        false
+                    }
+                }
             } else {
-                event
-                    .player
-                    .destroy_block(server, [block.x, block.y, block.z], farm.is_some())
+                false
             }
         } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
             if !navigation_settings().allow_place {
@@ -1483,11 +1511,7 @@ fn resolve_find_task(
             let Some(found) = *target else {
                 return;
             };
-            Position {
-                x: found.x,
-                y: found.y + 1,
-                z: found.z,
-            }
+            observation::mining_stance(host, level, current_block, found, &settings)
         }
         ActiveTask::Farm {
             crop,
@@ -1525,11 +1549,7 @@ fn resolve_find_task(
             let Some(found) = *target else {
                 return;
             };
-            Position {
-                x: found.x,
-                y: found.y + 1,
-                z: found.z,
-            }
+            observation::mining_stance(host, level, current_block, found, &settings)
         }
         ActiveTask::ClearArea {
             radius,
@@ -1549,11 +1569,7 @@ fn resolve_find_task(
             let Some(found) = *target else {
                 return;
             };
-            Position {
-                x: found.x,
-                y: found.y + 1,
-                z: found.z,
-            }
+            observation::mining_stance(host, level, current_block, found, &settings)
         }
         ActiveTask::ClearSelection {
             min,
@@ -1573,11 +1589,7 @@ fn resolve_find_task(
             let Some(found) = *target else {
                 return;
             };
-            Position {
-                x: found.x,
-                y: found.y + 1,
-                z: found.z,
-            }
+            observation::mining_stance(host, level, current_block, found, &settings)
         }
         ActiveTask::Axis { step } => Position {
             x: current_block.x.saturating_add(step[0]),
@@ -2000,42 +2012,78 @@ fn within_follow_radius(current: [f64; 3], target: [f64; 3], radius: u32) -> boo
     dx.is_finite() && dz.is_finite() && dx.mul_add(dx, dz * dz) <= f64::from(radius).powi(2)
 }
 
-fn excavate_block(
+enum BreakResult {
+    Waiting,
+    Broken,
+    Denied,
+}
+
+fn dig_server_block(
     server: &mut dyn ServerHost,
     player: mod_api::PlayerRef,
     level: LevelRef,
     target: Position,
+    collect_drops: bool,
     previous: Option<DigProgress>,
-) -> Option<DigProgress> {
+    excavation: &mut Option<DigProgress>,
+) -> BreakResult {
     let pos = [target.x, target.y, target.z];
-    let state = level.block_state(server, pos)?;
-    if !navigation_settings().can_break(block_id_at(server, level, target)?) {
-        return None;
+    let Some(state) = level.block_state(server, pos) else {
+        return BreakResult::Waiting;
+    };
+    let settings = navigation_settings();
+    if !block_id_at(server, level, target).is_some_and(|id| settings.can_break(id)) {
+        return BreakResult::Denied;
     }
+    let Some(slot) = mining::tool_slot(server, player, level, target, state, &settings) else {
+        return BreakResult::Waiting;
+    };
+    if player.selected_slot(server) != Some(usize::from(slot))
+        && !player.set_selected_slot(server, usize::from(slot))
+    {
+        return BreakResult::Waiting;
+    }
+    let item = player
+        .with_inventory(server, |inv| {
+            inv.get(u32::from(slot)).map(|stack| stack.item())
+        })
+        .flatten();
     let rate = if player.is_creative(server) == Some(true) {
         1.0
     } else {
-        player.destroy_progress(server, level, pos, state)?
+        let Some(rate) = player.destroy_progress(server, level, pos, state) else {
+            return BreakResult::Waiting;
+        };
+        rate
     };
-    if rate.is_finite() && rate > 0.0 {
-        let progress = rate
-            + previous
-                .filter(|dig| dig.target == target && dig.level == level && dig.state == state)
-                .map_or(0.0, |dig| dig.progress);
-        if progress < 1.0 {
-            return Some(DigProgress {
-                target,
-                level,
-                state,
-                progress,
-            });
-        }
-        if player.destroy_block(server, pos, false) {
-            return None;
-        }
+    if !rate.is_finite() || rate <= 0.0 {
+        return BreakResult::Denied;
     }
-    with_server_navigation(player.uuid(), |engine| engine.refuse_break(target));
-    None
+    let progress = rate
+        + previous
+            .filter(|dig| {
+                dig.target == target
+                    && dig.level == level
+                    && dig.state == state
+                    && dig.slot == slot
+                    && dig.item == item
+            })
+            .map_or(0.0, |dig| dig.progress);
+    if progress < 1.0 {
+        *excavation = Some(DigProgress {
+            target,
+            level,
+            state,
+            slot,
+            item,
+            progress,
+        });
+        BreakResult::Waiting
+    } else if player.destroy_block(server, pos, collect_drops) {
+        BreakResult::Broken
+    } else {
+        BreakResult::Denied
+    }
 }
 
 enum PlayerStep {
@@ -2052,11 +2100,12 @@ fn client_step(
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Goal,
+    player: mod_api::PlayerRef,
 ) -> PlayerStep {
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
-    planned_step(host, level, current, target, &mut engine)
+    planned_step(host, level, current, target, player, &mut engine)
 }
 
 fn server_step(
@@ -2064,10 +2113,10 @@ fn server_step(
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Goal,
-    player: u128,
+    player: mod_api::PlayerRef,
 ) -> PlayerStep {
-    with_server_navigation(player, |engine| {
-        planned_step(host, level, current, target, engine)
+    with_server_navigation(player.uuid(), |engine| {
+        planned_step(host, level, current, target, player, engine)
     })
 }
 
@@ -2076,6 +2125,7 @@ fn planned_step(
     level: Option<LevelRef>,
     current: [f64; 3],
     target: Goal,
+    player: mod_api::PlayerRef,
     engine: &mut NavigationEngine,
 ) -> PlayerStep {
     let current_block = Position {
@@ -2098,20 +2148,14 @@ fn planned_step(
         .needs_segments(current_block, radius)
         .then_some(radius);
     let settings = navigation_settings();
+    let terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
     let (_, step) = engine.advance(
         current_block,
         |planner, goal, line| {
-            let grid = observation::observe_walk_grid(
-                host,
-                level,
-                current_block,
-                LOCAL_PLAN_RADIUS,
-                LOCAL_PLAN_RADIUS,
-                &settings,
-            );
+            let grid = terrain.grid(current_block, LOCAL_PLAN_RADIUS, LOCAL_PLAN_RADIUS);
             planner.search(&grid, current_block, goal, window_radius, line)
         },
-        |next| observation::walk_tile(host, level, next, &settings),
+        |next| terrain.tile(next),
     );
     match step {
         NavigationStep::Break(block) => PlayerStep::Break(block),

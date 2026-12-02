@@ -25,6 +25,9 @@ collision-aware goal stepping on both logical sides. Distant goals use successiv
 With `allowBreak` enabled, a route can clear head and feet obstructions on supported, level cardinal steps. The planner weighs block hardness against the cost of walking around. With `allowBreak` off, `allowBreakAnyway` lists the exceptions. For example, `#set allowBreakAnyway dirt,sand` lets Sextant clear either block. Use `#set blocksToDisallowBreaking chest,trapped_chest` to protect blocks even when a task targets them. The disallow list takes precedence over exceptions.
 
 `blocksToAvoidBreaking` makes routes prefer preserving crafting tables, furnaces, chests, and trapped chests by default. `avoidBreakingMultiplier` scales their estimated mining speed (default 0.1). Use comma-separated block IDs in chat and JSON arrays in the settings API. `[]` clears a list and `#set reset <name>` restores its default.
+
+With `autoTool` enabled (the default), Sextant checks the hotbar before mining. It prefers tools that can harvest the block, compares mining speed and Efficiency, and keeps the held slot on a tie. Route costs use the same tool estimates. `#set autoTool false` leaves the held slot selected. Use `assumeExternalAutoTool` when another mod selects tools and Sextant should plan for the best hotbar tool. `itemSaver` reserves `itemSaverThreshold` durability (default 10) and `useSwordToMine` controls whether swords can be used. Mining waits when every permitted slot would violate these settings. For targets that cannot support the player, Sextant looks for a nearby standing position with a clear view of the block.
+
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
 position and also waits for `path`. Use `goal x z` or `goto x z` to reach a column at any walkable height.
 Use `goal y` or `goto y` to reach a walkable block at a height in any column. `goto x y z` stores
@@ -162,6 +165,12 @@ cargo test --locked
 
 The build fetches the pinned SDK, compiles the native library, and writes the local package to
 `target/sunrise-mod/sextant.smod`. Release signing is a separate step.
+
+To exercise mining in a fresh survival world on Linux, point the regression test at a client installation with the combined mod loaded and at its prepared game resources.
+
+```sh
+python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
+```
 
 ## Multiplayer packages
 

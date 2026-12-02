@@ -63,6 +63,16 @@ pub struct NavigationSettings {
     pub blocks_to_avoid_breaking: BlockList,
     #[serde(rename = "avoidBreakingMultiplier")]
     pub avoid_breaking_multiplier: f64,
+    #[serde(rename = "assumeExternalAutoTool")]
+    pub assume_external_auto_tool: bool,
+    #[serde(rename = "autoTool")]
+    pub auto_tool: bool,
+    #[serde(rename = "useSwordToMine")]
+    pub use_sword_to_mine: bool,
+    #[serde(rename = "itemSaver")]
+    pub item_saver: bool,
+    #[serde(rename = "itemSaverThreshold")]
+    pub item_saver_threshold: u32,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
@@ -126,6 +136,11 @@ impl Default for NavigationSettings {
             )
             .expect("valid default block ids"),
             avoid_breaking_multiplier: 0.1,
+            assume_external_auto_tool: false,
+            auto_tool: true,
+            use_sword_to_mine: true,
+            item_saver: false,
+            item_saver_threshold: 10,
             allow_place: true,
             allow_inventory: true,
             allow_sprint: true,
@@ -250,6 +265,11 @@ impl NavigationSettings {
                 self.blocks_to_disallow_breaking.clone(),
             )),
             "avoidBreakingMultiplier" => Some(SettingValue::Number(self.avoid_breaking_multiplier)),
+            "assumeExternalAutoTool" => Some(SettingValue::Bool(self.assume_external_auto_tool)),
+            "autoTool" => Some(SettingValue::Bool(self.auto_tool)),
+            "useSwordToMine" => Some(SettingValue::Bool(self.use_sword_to_mine)),
+            "itemSaver" => Some(SettingValue::Bool(self.item_saver)),
+            "itemSaverThreshold" => Some(SettingValue::Number(self.item_saver_threshold as f64)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowInventory" => Some(SettingValue::Bool(self.allow_inventory)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
@@ -296,6 +316,15 @@ impl NavigationSettings {
             }
             ("avoidBreakingMultiplier", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
                 self.avoid_breaking_multiplier = n
+            }
+            ("assumeExternalAutoTool", SettingValue::Bool(v)) => self.assume_external_auto_tool = v,
+            ("autoTool", SettingValue::Bool(value)) => self.auto_tool = value,
+            ("useSwordToMine", SettingValue::Bool(value)) => self.use_sword_to_mine = value,
+            ("itemSaver", SettingValue::Bool(value)) => self.item_saver = value,
+            ("itemSaverThreshold", SettingValue::Number(value))
+                if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.item_saver_threshold = value as u32
             }
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowInventory", SettingValue::Bool(value)) => self.allow_inventory = value,
@@ -387,6 +416,11 @@ const SETTING_NAMES: &[&str] = &[
     "blocksToAvoidBreaking",
     "blocksToDisallowBreaking",
     "avoidBreakingMultiplier",
+    "assumeExternalAutoTool",
+    "autoTool",
+    "useSwordToMine",
+    "itemSaver",
+    "itemSaverThreshold",
     "allowPlace",
     "allowInventory",
     "allowSprint",

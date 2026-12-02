@@ -14,7 +14,7 @@ pub struct Position {
 }
 
 impl Position {
-    fn offset(self, x: i32, y: i32, z: i32) -> Option<Self> {
+    pub(crate) fn offset(self, x: i32, y: i32, z: i32) -> Option<Self> {
         Some(Self {
             x: self.x.checked_add(x)?,
             y: self.y.checked_add(y)?,

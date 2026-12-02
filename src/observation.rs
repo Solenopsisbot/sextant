@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use mod_api::HostBlockStates;
 use mod_api::{Host, LevelRef};
@@ -19,19 +20,7 @@ pub fn observe_walk_grid(
     vertical_radius: i32,
     settings: &NavigationSettings,
 ) -> Grid {
-    let mut grid = Grid::new();
-    for x in center.x - horizontal_radius..=center.x + horizontal_radius {
-        for y in center.y - vertical_radius..=center.y + vertical_radius {
-            for z in center.z - horizontal_radius..=center.z + horizontal_radius {
-                let position = Position { x, y, z };
-                let tile = walk_tile(host, level, position, settings);
-                if tile != Tile::Blocked {
-                    grid.set(position, tile);
-                }
-            }
-        }
-    }
-    grid
+    WalkTerrain::new(host, level, settings, None).grid(center, horizontal_radius, vertical_radius)
 }
 
 /// Finds the nearest loaded block whose registry id matches `wanted_id`.
@@ -343,77 +332,216 @@ fn is_traversable(
         || (id == "minecraft:lava" && settings.allow_lava)
 }
 
+/// Prefer the top of a solid mining target for pickup. Blocks such as crops and
+/// cobwebs need a supported neighboring stance with a clear ray to the target.
+pub(crate) fn mining_stance(
+    host: &dyn Host,
+    level: LevelRef,
+    current: Position,
+    target: Position,
+    settings: &NavigationSettings,
+) -> Position {
+    let above = Position {
+        y: target.y.saturating_add(1),
+        ..target
+    };
+    let terrain = WalkTerrain::new(host, level, settings, None);
+    if terrain.tile(above) == Tile::Open {
+        return above;
+    }
+    let block = [target.x, target.y, target.z];
+    let center = block.map(|v| f64::from(v) + 0.5);
+    let mut best = None;
+    for dy in [0, 1, -1] {
+        for (dx, dz) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            let Some(pos) = target.offset(dx, dy, dz) else {
+                continue;
+            };
+            let distance = u64::from(pos.x.abs_diff(current.x))
+                + u64::from(pos.y.abs_diff(current.y))
+                + u64::from(pos.z.abs_diff(current.z));
+            if best.is_some_and(|(d, _)| d <= distance) || terrain.tile(pos) != Tile::Open {
+                continue;
+            }
+            let eye = [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 1.62,
+                f64::from(pos.z) + 0.5,
+            ];
+            if level
+                .clip(
+                    host,
+                    eye,
+                    center,
+                    mod_api::ClipBlock::Outline,
+                    mod_api::ClipFluid::None,
+                )
+                .is_some_and(|hit| !hit.miss && hit.block == block)
+            {
+                best = Some((distance, pos));
+            }
+        }
+    }
+    best.map_or(above, |(_, pos)| pos)
+}
+
 pub(crate) fn walk_tile(
     host: &dyn Host,
     level: LevelRef,
     position: Position,
     settings: &NavigationSettings,
 ) -> Tile {
-    let head = Position {
-        y: position.y.saturating_add(1),
-        ..position
-    };
-    let feet_clear = is_traversable(host, level, position, settings);
-    let head_clear = is_traversable(host, level, head, settings);
-    if !feet_clear || !head_clear {
-        if !settings.may_excavate() {
-            return Tile::Blocked;
-        }
-        let Some(below) = position.y.checked_sub(1) else {
-            return Tile::Blocked;
-        };
-        if level.block_floor_height(host, [position.x, below, position.z]) != Some(1.0) {
-            return Tile::Blocked;
-        }
-        let mut cost = 0u32;
-        for (pos, clear) in [(position, feet_clear), (head, head_clear)] {
-            if !clear {
-                let Some(penalty) = break_cost(host, level, pos, settings) else {
-                    return Tile::Blocked;
-                };
-                cost = cost.saturating_add(penalty);
-            }
-        }
-        return Tile::Excavate {
-            head_first: !head_clear,
-            cost,
-        };
-    }
-    match level.block_floor_height(host, [position.x, position.y, position.z]) {
-        Some(0.0) => Tile::Open,
-        Some(f64::NEG_INFINITY) => Tile::Air,
-        _ => Tile::Blocked,
-    }
+    WalkTerrain::new(host, level, settings, None).tile(position)
 }
 
-// Use native hardness to rank routes before the player's held tool is known.
-fn break_cost(
-    host: &dyn Host,
+// A planning window ranks each distinct block state once using this player's
+// current hotbar. The next player tick takes a fresh view for revalidation.
+pub(crate) struct WalkTerrain<'a> {
+    host: &'a dyn Host,
     level: LevelRef,
-    pos: Position,
-    settings: &NavigationSettings,
-) -> Option<u32> {
-    let at = [pos.x, pos.y, pos.z];
-    let id = level.block(host, at)?.id(host)?;
-    if !settings.can_break(id) {
-        return None;
+    settings: &'a NavigationSettings,
+    actor: Option<mod_api::PlayerRef>,
+    costs: RefCell<HashMap<mod_api::BlockState, Option<u32>>>,
+}
+
+impl<'a> WalkTerrain<'a> {
+    pub(crate) fn new(
+        host: &'a dyn Host,
+        level: LevelRef,
+        settings: &'a NavigationSettings,
+        actor: Option<mod_api::PlayerRef>,
+    ) -> Self {
+        Self {
+            host,
+            level,
+            settings,
+            actor,
+            costs: RefCell::default(),
+        }
     }
-    let multiplier = settings.break_speed_multiplier(id);
-    if multiplier == 0.0 {
-        return None;
+
+    pub(crate) fn grid(
+        &self,
+        center: Position,
+        horizontal_radius: i32,
+        vertical_radius: i32,
+    ) -> Grid {
+        let mut grid = Grid::new();
+        for x in center.x - horizontal_radius..=center.x + horizontal_radius {
+            for y in center.y - vertical_radius..=center.y + vertical_radius {
+                for z in center.z - horizontal_radius..=center.z + horizontal_radius {
+                    let position = Position { x, y, z };
+                    let tile = self.tile(position);
+                    if tile != Tile::Blocked {
+                        grid.set(position, tile);
+                    }
+                }
+            }
+        }
+        grid
     }
-    let fluid = level.fluid_state(host, at)?;
-    if fluid.fluid.id(host)? != "minecraft:empty" {
-        return None;
+    pub(crate) fn tile(&self, position: Position) -> Tile {
+        let (host, level, settings) = (self.host, self.level, self.settings);
+        let head = Position {
+            y: position.y.saturating_add(1),
+            ..position
+        };
+        let feet_clear = is_traversable(host, level, position, settings);
+        let head_clear = is_traversable(host, level, head, settings);
+        if !feet_clear || !head_clear {
+            if !settings.may_excavate() {
+                return Tile::Blocked;
+            }
+            let Some(below) = position.y.checked_sub(1) else {
+                return Tile::Blocked;
+            };
+            if level.block_floor_height(host, [position.x, below, position.z]) != Some(1.0) {
+                return Tile::Blocked;
+            }
+            let mut cost = 0u32;
+            for (pos, clear) in [(position, feet_clear), (head, head_clear)] {
+                if !clear {
+                    let Some(penalty) = self.break_cost(pos) else {
+                        return Tile::Blocked;
+                    };
+                    cost = cost.saturating_add(penalty);
+                }
+            }
+            return Tile::Excavate {
+                head_first: !head_clear,
+                cost,
+            };
+        }
+        match level.block_floor_height(host, [position.x, position.y, position.z]) {
+            Some(0.0) => Tile::Open,
+            Some(f64::NEG_INFINITY) => Tile::Air,
+            _ => Tile::Blocked,
+        }
     }
-    let state = level.block_state(host, at)?;
-    let hardness = host.block_states().destroy_speed(state)?;
-    if !hardness.is_finite() || hardness < 0.0 {
-        return None;
+
+    fn break_cost(&self, pos: Position) -> Option<u32> {
+        let state = self.level.block_state(self.host, [pos.x, pos.y, pos.z])?;
+        if let Some(cost) = self.costs.borrow().get(&state) {
+            return *cost;
+        }
+        let cost = self.estimate(pos, state);
+        self.costs.borrow_mut().insert(state, cost);
+        cost
     }
-    // One block of walking costs 1000. A positive base cost favors open ground;
-    // harder blocks make a longer walking detour worthwhile.
-    Some(1000u32.saturating_add((f64::from(hardness) * 6_000.0 / multiplier).ceil() as u32))
+    fn estimate(&self, pos: Position, state: mod_api::BlockState) -> Option<u32> {
+        let (host, level, settings) = (self.host, self.level, self.settings);
+        let at = [pos.x, pos.y, pos.z];
+        let id = level.block(host, at)?.id(host)?;
+        if !settings.can_break(id) {
+            return None;
+        }
+        let multiplier = settings.break_speed_multiplier(id);
+        if multiplier == 0.0 {
+            return None;
+        }
+        let fluid = level.fluid_state(host, at)?;
+        if fluid.fluid.id(host)? != "minecraft:empty" {
+            return None;
+        }
+
+        let hardness = host.block_states().destroy_speed(state)?;
+        if !hardness.is_finite() || hardness < 0.0 {
+            return None;
+        }
+        // One block of walking costs 1000. A positive base cost favors open ground;
+        // harder blocks make a longer walking detour worthwhile.
+        let speed = match self.actor {
+            Some(player) => crate::mining::tool_choice(
+                host,
+                player,
+                level,
+                pos,
+                state,
+                settings,
+                settings.auto_tool || settings.assume_external_auto_tool,
+            )?
+            .1
+            .relative_break_speed(),
+            None => 1.0,
+        };
+        if speed == 0.0 {
+            return None;
+        }
+        Some(
+            1000u32.saturating_add(
+                (f64::from(hardness) * 6_000.0 / (multiplier * speed)).ceil() as u32,
+            ),
+        )
+    }
 }
 
 pub(crate) fn is_air_id(id: &str) -> bool {
