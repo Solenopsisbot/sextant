@@ -36,7 +36,7 @@ impl TryFrom<Vec<String>> for BlockList {
 }
 
 impl BlockList {
-    fn contains(&self, id: &str) -> bool {
+    pub(crate) fn contains(&self, id: &str) -> bool {
         let key = id.strip_prefix("minecraft:").unwrap_or(id);
         self.0
             .binary_search_by(|entry| entry.as_str().cmp(key))
@@ -73,6 +73,10 @@ pub struct NavigationSettings {
     pub item_saver: bool,
     #[serde(rename = "itemSaverThreshold")]
     pub item_saver_threshold: u32,
+    #[serde(rename = "acceptableThrowawayItems")]
+    pub acceptable_throwaway_items: BlockList,
+    #[serde(rename = "blockPlacementPenalty")]
+    pub block_placement_penalty: f64,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
@@ -141,6 +145,13 @@ impl Default for NavigationSettings {
             use_sword_to_mine: true,
             item_saver: false,
             item_saver_threshold: 10,
+            block_placement_penalty: 20.0,
+            acceptable_throwaway_items: BlockList::try_from(
+                ["dirt", "cobblestone", "netherrack", "stone"]
+                    .map(String::from)
+                    .to_vec(),
+            )
+            .unwrap(),
             allow_place: true,
             allow_inventory: true,
             allow_sprint: true,
@@ -212,7 +223,10 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
-            "allowBreakAnyway" | "blocksToDisallowBreaking" | "blocksToAvoidBreaking" => {
+            "acceptableThrowawayItems"
+            | "allowBreakAnyway"
+            | "blocksToDisallowBreaking"
+            | "blocksToAvoidBreaking" => {
                 let ids = if text.is_empty() || text == "[]" {
                     Vec::new()
                 } else {
@@ -227,7 +241,9 @@ impl NavigationSettings {
     }
 
     pub fn validate(&self) -> Result<(), SettingError> {
-        if !self.avoid_breaking_multiplier.is_finite()
+        if !self.block_placement_penalty.is_finite()
+            || self.block_placement_penalty < 0.0
+            || !self.avoid_breaking_multiplier.is_finite()
             || self.avoid_breaking_multiplier < 0.0
             || self.max_search_nodes == 0
             || !self.follow_offset_distance.is_finite()
@@ -270,6 +286,10 @@ impl NavigationSettings {
             "useSwordToMine" => Some(SettingValue::Bool(self.use_sword_to_mine)),
             "itemSaver" => Some(SettingValue::Bool(self.item_saver)),
             "itemSaverThreshold" => Some(SettingValue::Number(self.item_saver_threshold as f64)),
+            "acceptableThrowawayItems" => Some(SettingValue::Blocks(
+                self.acceptable_throwaway_items.clone(),
+            )),
+            "blockPlacementPenalty" => Some(SettingValue::Number(self.block_placement_penalty)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "allowInventory" => Some(SettingValue::Bool(self.allow_inventory)),
             "allowSprint" => Some(SettingValue::Bool(self.allow_sprint)),
@@ -325,6 +345,12 @@ impl NavigationSettings {
                 if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
             {
                 self.item_saver_threshold = value as u32
+            }
+            ("acceptableThrowawayItems", SettingValue::Blocks(ids)) => {
+                self.acceptable_throwaway_items = ids
+            }
+            ("blockPlacementPenalty", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
+                self.block_placement_penalty = n
             }
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("allowInventory", SettingValue::Bool(value)) => self.allow_inventory = value,
@@ -421,6 +447,8 @@ const SETTING_NAMES: &[&str] = &[
     "useSwordToMine",
     "itemSaver",
     "itemSaverThreshold",
+    "acceptableThrowawayItems",
+    "blockPlacementPenalty",
     "allowPlace",
     "allowInventory",
     "allowSprint",

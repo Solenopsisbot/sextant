@@ -26,6 +26,8 @@ With `allowBreak` enabled, a route can clear head and feet obstructions on suppo
 
 `blocksToAvoidBreaking` makes routes prefer preserving crafting tables, furnaces, chests, and trapped chests by default. `avoidBreakingMultiplier` scales their estimated mining speed (default 0.1). Use comma-separated block IDs in chat and JSON arrays in the settings API. `[]` clears a list and `#set reset <name>` restores its default.
 
+With `allowPlace` enabled, client-directed routes can bridge level gaps one block at a time in the four cardinal directions. The planner counts eligible hotbar blocks for the route segment and weighs each placement using `blockPlacementPenalty` (default 20 ticks). The player places against the adjacent support and waits for the new floor before walking onto it. The default materials are dirt, cobblestone, netherrack and stone. Use `#set acceptableThrowawayItems oak_planks,cobblestone` to choose other solid, opaque building blocks. Server-directed routes require existing footing for these crossings.
+
 With `autoTool` enabled (the default), Sextant checks the hotbar before mining. It prefers tools that can harvest the block, compares mining speed and Efficiency, and keeps the held slot on a tie. Route costs use the same tool estimates. `#set autoTool false` leaves the held slot selected. Use `assumeExternalAutoTool` when another mod selects tools and Sextant should plan for the best hotbar tool. `itemSaver` reserves `itemSaverThreshold` durability (default 10) and `useSwordToMine` controls whether swords can be used. Mining waits when every permitted slot would violate these settings. For targets that cannot support the player, Sextant looks for a nearby standing position with a clear view of the block.
 
 `goal x y z` stores a goal, while `path` starts walking toward it. Bare `goal` stores the player's current feet
@@ -166,10 +168,11 @@ cargo test --locked
 The build fetches the pinned SDK, compiles the native library, and writes the local package to
 `target/sunrise-mod/sextant.smod`. Release signing is a separate step.
 
-To exercise mining in a fresh survival world on Linux, point the regression test at a client installation with the combined mod loaded and at its prepared game resources.
+To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
 ```
 
 ## Multiplayer packages

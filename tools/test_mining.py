@@ -1,6 +1,7 @@
 """Exercise mining through chat in a disposable world using a Sextant-enabled Sunrise client."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -89,32 +90,26 @@ def verify(game, path):
              "Disabling itemSaver did not make the worn diamond pickaxe available")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--client", type=Path, required=True, help="Sunrise executable with the combined mod loaded")
-    parser.add_argument("--resources", type=Path, required=True, help="prepared Sunrise 26.3 resources")
-    args = parser.parse_args()
-    client = args.client.resolve(strict=True)
-    resources = args.resources.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="sextant-mining-") as temporary:
+@contextmanager
+def game_session(client, resources, arguments):
+    with tempfile.TemporaryDirectory(prefix="sextant-survival-") as temporary:
         root = Path(temporary)
         env = {k: v for k, v in os.environ.items() if not k.startswith("SEXTANT_")}
         for key in ("SUNRISE_HOME", "SUNRISE_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
             folder = root / key
             folder.mkdir(mode=0o700)
             env[key] = str(folder)
-        env.update(SUNRISE_NO_AUDIO="1", SUNRISE_LAUNCHER_NO_SELF_UPDATE="1")
+        env.update(SUNRISE_NO_AUDIO="1", SUNRISE_LAUNCHER_NO_SELF_UPDATE="1", SUNRISE_TEST_LOOPBACK="1")
         env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(client.parent), env.get("LD_LIBRARY_PATH"))))
         game_dir = root / "game"
         game_dir.mkdir()
         ctl_path = root / "ctl.sock"
         with (root / "game.log").open("w+") as log:
-            game = subprocess.Popen([str(client), "--world", "SextantMining", "--creative", "--test-terrain",
-                                     "--seed", "87", "--render-distance", "2", "--control-socket", str(ctl_path),
+            game = subprocess.Popen([str(client), *arguments, "--render-distance", "2", "--control-socket", str(ctl_path),
                                      "--game-dir", str(game_dir), "--resources", str(resources)],
                                     cwd=game_dir, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
-                verify(game, ctl_path)
+                yield game, ctl_path
             except Exception:
                 log.seek(0)
                 print("".join(log.readlines()[-20:]), end="")
@@ -126,8 +121,24 @@ def main():
                 except subprocess.TimeoutExpired:
                     game.kill()
                     game.wait()
-    print("Verified ore drops, hotbar choice, durability protection and cobweb mining.")
+
+
+def run_world(verify_case, description, world, verify_lan=None):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--client", type=Path, required=True, help="Sunrise executable with the combined mod loaded")
+    parser.add_argument("--resources", type=Path, required=True, help="prepared Sunrise 26.3 resources")
+    if verify_lan:
+        parser.add_argument("--lan", action="store_true", help="run the crossing as a guest on an integrated server")
+    args = parser.parse_args()
+    client = args.client.resolve(strict=True)
+    resources = args.resources.resolve(strict=True)
+    with game_session(client, resources, ["--world", world, "--creative", "--test-terrain", "--seed", "87"]) as (game, path):
+        if verify_lan and args.lan:
+            verify_lan(client, resources, game, path)
+        else:
+            verify_case(game, path)
 
 
 if __name__ == "__main__":
-    main()
+    run_world(verify, __doc__, "SextantMining")
+    print("Verified ore drops, hotbar choice, durability protection and cobweb mining.")

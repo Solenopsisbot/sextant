@@ -1,0 +1,209 @@
+//! Level bridge placements driven by the local player's ordinary use input.
+use std::cell::Cell;
+
+use crate::{NavigationSettings, Position};
+use mod_api::{ClientHost, CrosshairTarget, Host, HostBlockStates, ItemKey, LevelRef, PlayerRef};
+
+fn material(host: &dyn Host, item: ItemKey, settings: &NavigationSettings) -> bool {
+    let Some(id) = item.id(host) else {
+        return false;
+    };
+    if !settings.acceptable_throwaway_items.contains(id) {
+        return false;
+    }
+    // Gravity blocks cannot provide a stable floor across an unsupported span.
+    if matches!(
+        id,
+        "minecraft:sand"
+            | "minecraft:red_sand"
+            | "minecraft:gravel"
+            | "minecraft:suspicious_sand"
+            | "minecraft:suspicious_gravel"
+            | "minecraft:dragon_egg"
+    ) || id.ends_with("_concrete_powder")
+    {
+        return false;
+    }
+    let Some(block) = mod_api::prelude::BlockStatesHost::item_block(host, item) else {
+        return false;
+    };
+    block
+        .id(host)
+        .and_then(|id| mod_api::prelude::BlockStatesHost::block_state_id(host, id))
+        .and_then(|state| host.block_states().is_solid_render(state))
+        == Some(true)
+}
+
+fn supplies(
+    host: &dyn Host,
+    player: PlayerRef,
+    settings: &NavigationSettings,
+) -> (u32, Option<u8>) {
+    if !settings.allow_place {
+        return (0, None);
+    }
+    let selected = player.selected_slot(host);
+    let (count, slot) = player
+        .with_inventory(host, |inventory| {
+            let mut total = 0u32;
+            let mut best = None;
+            for (slot, stack) in inventory.iter().take_while(|(slot, _)| *slot < 9) {
+                if material(host, stack.item(), settings) {
+                    total = total.saturating_add(stack.count());
+                    if best.is_none() || selected == Some(slot as usize) {
+                        best = Some(slot as u8);
+                    }
+                }
+            }
+            (total, best)
+        })
+        .unwrap_or_default();
+    if count != 0 && player.is_creative(host) == Some(true) {
+        (u32::MAX, slot)
+    } else {
+        (count, slot)
+    }
+}
+
+pub(crate) fn budget(host: &dyn Host, player: PlayerRef, settings: &NavigationSettings) -> u32 {
+    supplies(host, player, settings).0
+}
+
+// A player's center can extend beyond the support while the feet still overlap
+// its top. Keep this edge approach on its actual supporting route node.
+pub(crate) fn supported_origin(
+    host: &dyn Host,
+    level: LevelRef,
+    player: PlayerRef,
+    current: [f64; 3],
+    mut pos: Position,
+) -> Position {
+    if player.entity().on_ground(host) != Some(true)
+        || level.block_floor_height(host, [pos.x, pos.y, pos.z]) != Some(f64::NEG_INFINITY)
+    {
+        return pos;
+    }
+    for (dx, dz, overhang) in [
+        (-1, 0, current[0] - f64::from(pos.x)),
+        (1, 0, f64::from(pos.x) + 1.0 - current[0]),
+        (0, -1, current[2] - f64::from(pos.z)),
+        (0, 1, f64::from(pos.z) + 1.0 - current[2]),
+    ] {
+        if overhang <= 0.3
+            && let Some(adjacent) = pos.offset(dx, 0, dz)
+            && level.block_floor_height(host, [adjacent.x, adjacent.y, adjacent.z]) == Some(0.0)
+        {
+            pos = adjacent;
+            break;
+        }
+    }
+    pos
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Attempt {
+    from: Position,
+    to: Position,
+    ticks: u16,
+}
+thread_local! {
+    pub(crate) static ATTEMPT: Cell<Option<Attempt>> = const { Cell::new(None) };
+    static PRESSED_SNEAK: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn release_sneak(client: &mut dyn ClientHost) {
+    if PRESSED_SNEAK.take() {
+        super::set_client_key(client, "key.sneak", false);
+    }
+}
+
+pub(crate) fn place(
+    client: &mut dyn ClientHost,
+    player: PlayerRef,
+    from: Position,
+    to: Position,
+    previous: Option<Attempt>,
+) {
+    let Some(anchor) = from.offset(0, -1, 0) else {
+        return;
+    };
+    let Some(floor) = to.offset(0, -1, 0) else {
+        return;
+    };
+    let Some(level) = player.level(client) else {
+        return;
+    };
+    if player.entity().on_ground(client) != Some(true)
+        || !super::block_id_at(client, level, floor).is_some_and(crate::observation::is_air_id)
+    {
+        return;
+    }
+    let settings = super::navigation_settings();
+    let mut attempt = previous
+        .filter(|a| a.from == from && a.to == to)
+        .unwrap_or(Attempt { from, to, ticks: 0 });
+    let Some(slot) = supplies(client, player, &settings).1 else {
+        super::client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .replan();
+        return;
+    };
+    if attempt.ticks >= 80 {
+        super::client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .refuse_block(floor);
+        return;
+    }
+    attempt.ticks += 1;
+    ATTEMPT.set(Some(attempt));
+    let dir = [to.x - from.x, 0, to.z - from.z];
+    let edge = [
+        f64::from(from.x) + 0.5 + 0.63 * f64::from(dir[0]),
+        f64::from(from.z) + 0.5 + 0.63 * f64::from(dir[2]),
+    ];
+    let Some(pos) = player.entity().position(client) else {
+        return;
+    };
+    let offset = [edge[0] - pos[0], edge[1] - pos[2]];
+    let distance = offset[0].hypot(offset[1]);
+    if distance > 0.015 {
+        let scale = (0.18 / distance).min(1.0);
+        let _ = client.move_local_player_by([offset[0] * scale, 0.0, offset[1] * scale]);
+        return;
+    }
+    // Use the held block even when the support has its own interaction.
+    let Ok(sneak) = client.vanilla_key_mapping("key.sneak") else {
+        return;
+    };
+    if sneak.is_down(client) == Ok(false) {
+        if sneak.set_down(client, true).is_err() {
+            return;
+        }
+        PRESSED_SNEAK.set(true);
+    }
+    let point = [
+        f64::from(anchor.x) + 0.5 + 0.5 * f64::from(dir[0]),
+        f64::from(anchor.y) + 0.5,
+        f64::from(anchor.z) + 0.5 + 0.5 * f64::from(dir[2]),
+    ];
+    if !super::aim_at_point(client, player, point) {
+        return;
+    }
+    if player.selected_slot(client) != Some(usize::from(slot))
+        && client.select_hotbar_slot(slot).is_err()
+    {
+        return;
+    }
+    let on_face = matches!(
+        client.crosshair_target(), Some(CrosshairTarget::Block { pos, hit, .. })
+        if [pos.x, pos.y, pos.z] == [anchor.x, anchor.y, anchor.z] && hit.face == dir
+    );
+    if on_face
+        && attempt.ticks.is_multiple_of(5)
+        && let Ok(mapping) = client.vanilla_key_mapping("key.use")
+    {
+        let _ = mapping.click(client);
+    }
+}

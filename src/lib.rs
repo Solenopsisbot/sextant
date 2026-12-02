@@ -4,6 +4,7 @@
 //! stay engine-independent so they can be tested without booting a game.
 
 pub mod blueprint;
+mod bridge;
 pub mod commands;
 pub mod config;
 pub mod control;
@@ -623,6 +624,10 @@ fn apply_client_command(host: &mut dyn ClientHost, name: &str, args: &[String]) 
 }
 
 fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    // Remote players also fire this hook when they tick in the client level.
+    if client.local_player() != Some(event.player) {
+        return;
+    }
     load_client_player_state();
     tick_client_player_inner(client, event);
     follow::listen(
@@ -652,6 +657,8 @@ fn save_client_player_state() {
 }
 
 fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTickPreEvent) {
+    bridge::release_sneak(client);
+    let previous_bridge = bridge::ATTEMPT.take();
     let previous_dig = CLIENT_DIG_TARGET.take();
     CLIENT_NAVIGATION_JUMP.set(false);
     release_client_actions(client);
@@ -809,6 +816,12 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             jump,
             arrived,
         } => (delta, jump, arrived),
+        PlayerStep::Bridge { from, to } => {
+            set_client_sprint(client, false);
+            bridge::place(client, event.player, from, to, previous_bridge);
+            update_agent_state(current, [0.0; 3], None);
+            return;
+        }
         PlayerStep::Break(block) => {
             set_client_sprint(client, false);
             dig_client_block(client, event.player, block, previous_dig);
@@ -1027,12 +1040,20 @@ fn client_use_block(
 }
 
 fn aim_at_block(client: &mut dyn ClientHost, player: mod_api::PlayerRef, target: Position) -> bool {
-    let Some(current) = player.entity().position(client) else {
+    aim_at_point(
+        client,
+        player,
+        [target.x, target.y, target.z].map(|v| f64::from(v) + 0.5),
+    )
+}
+
+fn aim_at_point(client: &mut dyn ClientHost, player: mod_api::PlayerRef, target: [f64; 3]) -> bool {
+    let Some(current) = player.entity().eye_position(client) else {
         return false;
     };
-    let dx = f64::from(target.x) + 0.5 - current[0];
-    let dy = f64::from(target.y) + 0.5 - (current[1] + 1.62);
-    let dz = f64::from(target.z) + 0.5 - current[2];
+    let dx = target[0] - current[0];
+    let dy = target[1] - current[1];
+    let dz = target[2] - current[2];
     let horizontal = dx.hypot(dz);
     if !horizontal.is_finite() || !dx.is_finite() || !dy.is_finite() || !dz.is_finite() {
         return false;
@@ -1320,6 +1341,7 @@ fn tick_server_player_inner(
             jump,
             arrived,
         } => (delta, jump, arrived),
+        PlayerStep::Bridge { .. } => ([0.0; 3], false, false),
         PlayerStep::Break(block) => {
             set_server_jumping(server, entity, false);
             let _ = entity.set_sprinting(server, false);
@@ -1336,7 +1358,7 @@ fn tick_server_player_inner(
                     ),
                     BreakResult::Denied
                 ) {
-                    with_server_navigation(player_id, |engine| engine.refuse_break(block));
+                    with_server_navigation(player_id, |engine| engine.refuse_block(block));
                 }
             }
             update_agent_state(current, [0.0; 3], Some(player_id));
@@ -2093,6 +2115,10 @@ enum PlayerStep {
         arrived: bool,
     },
     Break(Position),
+    Bridge {
+        from: Position,
+        to: Position,
+    },
 }
 
 fn client_step(
@@ -2105,7 +2131,7 @@ fn client_step(
     let mut engine = client_navigation()
         .lock()
         .expect("Sextant navigation state poisoned");
-    planned_step(host, level, current, target, player, &mut engine)
+    planned_step(host, level, current, target, player, &mut engine, true)
 }
 
 fn server_step(
@@ -2116,7 +2142,7 @@ fn server_step(
     player: mod_api::PlayerRef,
 ) -> PlayerStep {
     with_server_navigation(player.uuid(), |engine| {
-        planned_step(host, level, current, target, player, engine)
+        planned_step(host, level, current, target, player, engine, false)
     })
 }
 
@@ -2127,6 +2153,7 @@ fn planned_step(
     target: Goal,
     player: mod_api::PlayerRef,
     engine: &mut NavigationEngine,
+    client_placement: bool,
 ) -> PlayerStep {
     let current_block = Position {
         x: current[0].floor() as i32,
@@ -2143,21 +2170,31 @@ fn planned_step(
             arrived: false,
         };
     };
+    let current_block = if client_placement {
+        bridge::supported_origin(host, level, player, current, current_block)
+    } else {
+        current_block
+    };
     let radius = LOCAL_PLAN_RADIUS as u32;
     let window_radius = target
         .needs_segments(current_block, radius)
         .then_some(radius);
     let settings = navigation_settings();
-    let terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
+    let mut terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
+    terrain.bridges = client_placement && settings.allow_place;
     let (_, step) = engine.advance(
         current_block,
         |planner, goal, line| {
-            let grid = terrain.grid(current_block, LOCAL_PLAN_RADIUS, LOCAL_PLAN_RADIUS);
+            let mut grid = terrain.grid(current_block, LOCAL_PLAN_RADIUS, LOCAL_PLAN_RADIUS);
+            if terrain.bridges {
+                grid.placement_budget = bridge::budget(host, player, &settings);
+            }
             planner.search(&grid, current_block, goal, window_radius, line)
         },
         |next| terrain.tile(next),
     );
     match step {
+        NavigationStep::Bridge { from, to } => PlayerStep::Bridge { from, to },
         NavigationStep::Break(block) => PlayerStep::Break(block),
         NavigationStep::MoveTo(next) => PlayerStep::Motion {
             delta: navigation::direct_step(current, next),

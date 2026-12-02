@@ -410,6 +410,7 @@ pub(crate) struct WalkTerrain<'a> {
     level: LevelRef,
     settings: &'a NavigationSettings,
     actor: Option<mod_api::PlayerRef>,
+    pub(crate) bridges: bool,
     costs: RefCell<HashMap<mod_api::BlockState, Option<u32>>>,
 }
 
@@ -425,6 +426,7 @@ impl<'a> WalkTerrain<'a> {
             level,
             settings,
             actor,
+            bridges: false,
             costs: RefCell::default(),
         }
     }
@@ -483,6 +485,14 @@ impl<'a> WalkTerrain<'a> {
         }
         match level.block_floor_height(host, [position.x, position.y, position.z]) {
             Some(0.0) => Tile::Open,
+            Some(f64::NEG_INFINITY)
+                if self.bridges
+                    && position
+                        .offset(0, -1, 0)
+                        .is_some_and(|below| is_air(host, level, below)) =>
+            {
+                Tile::Bridgeable
+            }
             Some(f64::NEG_INFINITY) => Tile::Air,
             _ => Tile::Blocked,
         }

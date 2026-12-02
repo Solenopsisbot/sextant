@@ -46,9 +46,11 @@ impl Hooks for SextantMod {
 
     fn client_level_unload(
         &self,
-        _host: &mut dyn ClientHost,
+        host: &mut dyn ClientHost,
         _event: &mut mod_api::ClientLevelUnloadEvent<'_>,
     ) {
+        bridge::release_sneak(host);
+        bridge::ATTEMPT.set(None);
         CLIENT_NAVIGATION_JUMP.set(false);
         follow::listen(false);
     }

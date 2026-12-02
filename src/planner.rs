@@ -152,6 +152,8 @@ impl std::fmt::Display for Goal {
 pub enum Tile {
     Open,
     Air,
+    /// Clear body space with a known empty cell for a new supporting block.
+    Bridgeable,
     /// Supported after excavation. Remove head obstructions first so the player
     /// has a clear line of sight when aiming down at the feet block.
     Excavate {
@@ -170,19 +172,26 @@ pub(crate) fn level_diagonal_clear(
     from.y != to.y
         || from.x == to.x
         || from.z == to.z
-        || (matches!(tile(Position { x: to.x, ..from }), Tile::Air | Tile::Open)
-            && matches!(tile(Position { z: to.z, ..from }), Tile::Air | Tile::Open))
+        || (matches!(
+            tile(Position { x: to.x, ..from }),
+            Tile::Air | Tile::Bridgeable | Tile::Open
+        ) && matches!(
+            tile(Position { z: to.z, ..from }),
+            Tile::Air | Tile::Bridgeable | Tile::Open
+        ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grid {
     tiles: HashMap<Position, Tile>,
+    pub(crate) placement_budget: u32,
 }
 
 impl Grid {
     pub fn new() -> Self {
         Self {
             tiles: HashMap::new(),
+            placement_budget: 0,
         }
     }
 
@@ -199,7 +208,7 @@ impl Grid {
     }
 
     fn is_air(&self, position: Position) -> bool {
-        self.tile(position) == Tile::Air
+        matches!(self.tile(position), Tile::Air | Tile::Bridgeable)
     }
 
     fn fall_target(&self, position: Position, max_fall_height: u32) -> Option<Position> {
@@ -226,6 +235,7 @@ impl Default for Grid {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub positions: Vec<Position>,
+    pub(crate) bridges: HashSet<Position>,
     pub(crate) excavation_costs: HashMap<Position, u32>,
 }
 
@@ -273,7 +283,7 @@ struct HighwayFrontier {
     radius: u32,
     preferred: Option<HighwayLine>,
     initial: [i64; 4],
-    best: Option<(bool, i64, i64, Position, HighwayLine)>,
+    best: Option<(bool, i64, i64, SearchPoint, HighwayLine)>,
 }
 
 impl HighwayFrontier {
@@ -287,20 +297,15 @@ impl HighwayFrontier {
         }
     }
 
-    fn visit(&mut self, start: Position, position: Position, cost: i64) {
+    fn visit(&mut self, start: Position, point: SearchPoint, cost: i64) {
+        let position = point.position;
         if !start.differences(position).contains(&self.radius) {
             return;
         }
         for (line, initial) in HighwayLine::ALL.into_iter().zip(self.initial) {
             let remaining = line.distance(position, self.height);
             if remaining < initial {
-                let candidate = (
-                    self.preferred != Some(line),
-                    remaining,
-                    cost,
-                    position,
-                    line,
-                );
+                let candidate = (self.preferred != Some(line), remaining, cost, point, line);
                 if self.best.is_none_or(|best| candidate < best) {
                     self.best = Some(candidate);
                 }
@@ -310,6 +315,8 @@ impl HighwayFrontier {
 }
 
 pub struct Planner {
+    allow_place: bool,
+    placement_penalty: i64,
     allow_break: bool,
     refused: HashSet<Position>,
     max_nodes: usize,
@@ -326,6 +333,8 @@ pub struct Planner {
 impl Planner {
     pub fn new(max_nodes: usize) -> Self {
         Self {
+            allow_place: true,
+            placement_penalty: 6_000,
             allow_break: true,
             refused: HashSet::new(),
             max_nodes,
@@ -342,6 +351,10 @@ impl Planner {
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
         Self {
+            allow_place: settings.allow_place,
+            placement_penalty: (settings.block_placement_penalty * 300.0)
+                .round()
+                .min(i32::MAX as f64) as i64,
             allow_break: settings.may_excavate(),
             refused: HashSet::new(),
             max_nodes: settings.max_search_nodes,
@@ -371,6 +384,16 @@ impl Planner {
     fn entry_cost(&self, tile: Tile, from: Position, to: Position) -> Option<i64> {
         match tile {
             Tile::Open => Some(0),
+            Tile::Bridgeable
+                if self.allow_place
+                    && from.y == to.y
+                    && matches!(
+                        (from.x.abs_diff(to.x), from.z.abs_diff(to.z)),
+                        (1, 0) | (0, 1)
+                    ) =>
+            {
+                (!self.refused.contains(&to.offset(0, -1, 0)?)).then_some(self.placement_penalty)
+            }
             Tile::Excavate { head_first, cost }
                 if self.allow_break
                     && from.y == to.y
@@ -412,31 +435,48 @@ impl Planner {
             ),
             _ => None,
         };
-        if !grid.is_open(start)
-            || (!partial
-                && matches!(goal, Goal::Toward(Coordinates::Position(target)) if !grid.is_open(target) && !(self.allow_break && matches!(grid.tile(target), Tile::Excavate { .. }))))
-        {
+        if !grid.is_open(start) {
             return Err(PlanError::BlockedEndpoint);
         }
+        if !partial && let Goal::Toward(Coordinates::Position(target)) = goal {
+            let reachable = match grid.tile(target) {
+                Tile::Open => true,
+                Tile::Excavate { .. } => self.allow_break,
+                Tile::Bridgeable => self.allow_place && grid.placement_budget > 0,
+                _ => false,
+            };
+            if !reachable {
+                return Err(PlanError::BlockedEndpoint);
+            }
+        }
 
+        let origin = SearchPoint {
+            position: start,
+            placed: 0,
+        };
         let mut frontier = BinaryHeap::new();
         let mut came_from = HashMap::new();
-        let mut cost = HashMap::from([(start, 0_i64)]);
+        let mut cost = HashMap::from([(origin, 0_i64)]);
         frontier.push(Node {
-            position: start,
+            point: origin,
             priority: goal.score(start),
         });
 
-        let mut best = (goal.score(start), 0, start);
+        let mut best = (goal.score(start), 0, origin);
         let mut error = PlanError::Unreachable;
-        while let Some(Node { position, .. }) = frontier.pop() {
+        while let Some(Node { point, priority }) = frontier.pop() {
+            let position = point.position;
+            let walked = cost[&point];
+            if priority != walked + goal.score(position) {
+                continue;
+            }
             if goal.contains(position) {
-                return Ok(reconstruct(grid, &came_from, start, position));
+                return Ok(reconstruct(grid, &came_from, origin, point));
             }
             if let Some(highways) = highways.as_mut() {
-                highways.visit(start, position, cost[&position]);
+                highways.visit(start, point, walked);
             } else if partial {
-                best = best.min((goal.score(position), cost[&position], position));
+                best = best.min((goal.score(position), walked, point));
             }
             if cost.len() >= self.max_nodes {
                 error = PlanError::SearchBudgetExceeded;
@@ -444,16 +484,31 @@ impl Planner {
             }
 
             let mut consider = |next: Position| {
-                let Some(excavation) = self.entry_cost(grid.tile(next), position, next) else {
+                let tile = grid.tile(next);
+                let placed = point.placed + u32::from(tile == Tile::Bridgeable);
+                if placed > grid.placement_budget {
+                    return;
+                }
+                let Some(action_cost) = self.entry_cost(tile, position, next) else {
                     return;
                 };
-                let next_cost =
-                    cost[&position] + movement_cost(position.differences(next)) + excavation;
-                if next_cost < cost.get(&next).copied().unwrap_or(i64::MAX) {
-                    cost.insert(next, next_cost);
-                    came_from.insert(next, position);
-                    frontier.push(Node {
+                let next_cost = walked + movement_cost(position.differences(next)) + action_cost;
+                let label = SearchPoint {
+                    position: next,
+                    placed,
+                };
+                // A cheaper route to the same block can have too few materials left.
+                if !(0..=placed).any(|used| {
+                    cost.get(&SearchPoint {
                         position: next,
+                        placed: used,
+                    })
+                    .is_some_and(|&earlier| earlier <= next_cost)
+                }) {
+                    cost.insert(label, next_cost);
+                    came_from.insert(label, point);
+                    frontier.push(Node {
+                        point: label,
                         priority: next_cost + goal.score(next),
                     });
                 }
@@ -465,10 +520,10 @@ impl Planner {
         if let Some(highways) = highways {
             let (_, _, _, end, line) = highways.best.ok_or(error)?;
             *highway_line = Some(line);
-            return Ok(reconstruct(grid, &came_from, start, end));
+            return Ok(reconstruct(grid, &came_from, origin, end));
         }
-        if partial && best.2 != start {
-            Ok(reconstruct(grid, &came_from, start, best.2))
+        if partial && best.2.position != start {
+            Ok(reconstruct(grid, &came_from, origin, best.2))
         } else {
             Err(error)
         }
@@ -543,9 +598,15 @@ impl Planner {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, Eq, PartialEq)]
+struct SearchPoint {
+    position: Position,
+    placed: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Node {
-    position: Position,
+    point: SearchPoint,
     priority: i64,
 }
 
@@ -554,7 +615,7 @@ impl Ord for Node {
         other
             .priority
             .cmp(&self.priority)
-            .then_with(|| other.position.cmp(&self.position))
+            .then_with(|| other.point.cmp(&self.point))
     }
 }
 
@@ -566,15 +627,15 @@ impl PartialOrd for Node {
 
 fn reconstruct(
     grid: &Grid,
-    came_from: &HashMap<Position, Position>,
-    start: Position,
-    goal: Position,
+    came_from: &HashMap<SearchPoint, SearchPoint>,
+    start: SearchPoint,
+    goal: SearchPoint,
 ) -> Route {
-    let mut path = vec![goal];
+    let mut path = vec![goal.position];
     let mut current = goal;
     while current != start {
         current = came_from[&current];
-        path.push(current);
+        path.push(current.position);
     }
     path.reverse();
     let excavation_costs = path
@@ -585,6 +646,11 @@ fn reconstruct(
         })
         .collect();
     Route {
+        bridges: path
+            .iter()
+            .copied()
+            .filter(|p| grid.tile(*p) == Tile::Bridgeable)
+            .collect(),
         positions: path,
         excavation_costs,
     }
@@ -602,6 +668,47 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn preserves_material_for_a_required_gap_after_a_dry_detour() {
+        let start = Position { x: 0, y: 60, z: 0 };
+        let goal = Position { x: 4, ..start };
+        let at = |x, z| Position { x, z, ..start };
+        let mut grid = Grid::new();
+        for (x, z) in [
+            (0, 0),
+            (2, 0),
+            (4, 0),
+            (0, 1),
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (2, 1),
+        ] {
+            grid.set(at(x, z), Tile::Open);
+        }
+        grid.set(at(1, 0), Tile::Bridgeable);
+        grid.set(at(3, 0), Tile::Bridgeable);
+        let settings = NavigationSettings {
+            block_placement_penalty: 0.0,
+            ..Default::default()
+        };
+        let planner = Planner::from_settings(&settings);
+        grid.placement_budget = 2;
+        assert_eq!(planner.plan(&grid, start, goal).unwrap().bridges.len(), 2);
+        grid.placement_budget = 1;
+        let route = planner.plan(&grid, start, goal).unwrap();
+        assert_eq!(route.bridges, HashSet::from([at(3, 0)]));
+        assert!(route.positions.contains(&at(1, 2)));
+        assert!(
+            Planner::from_settings(&NavigationSettings {
+                allow_place: false,
+                ..settings
+            })
+            .plan(&grid, start, goal)
+            .is_err()
+        );
     }
 
     #[test]

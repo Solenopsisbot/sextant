@@ -18,6 +18,7 @@ pub enum NavigationStep {
     Hold,
     MoveTo(Position),
     Break(Position),
+    Bridge { from: Position, to: Position },
     Arrived,
 }
 
@@ -93,7 +94,7 @@ impl NavigationEngine {
         self.search_retry = None;
     }
 
-    pub(crate) fn refuse_break(&mut self, target: Position) {
+    pub(crate) fn refuse_block(&mut self, target: Position) {
         self.planner.refuse(target);
         self.replan();
     }
@@ -207,9 +208,22 @@ impl NavigationEngine {
         let next = route.positions.get(self.cursor + 1).copied();
         match next.map(|pos| (pos, tile(pos))) {
             Some((next, Tile::Open))
-                if level_diagonal_clear(route.positions[self.cursor], next, tile) =>
+                if level_diagonal_clear(route.positions[self.cursor], next, &tile) =>
             {
                 (self.state(), NavigationStep::MoveTo(next))
+            }
+            Some((next, Tile::Bridgeable))
+                if current == route.positions[self.cursor]
+                    && route.bridges.contains(&next)
+                    && tile(current) == Tile::Open =>
+            {
+                (
+                    self.state(),
+                    NavigationStep::Bridge {
+                        from: current,
+                        to: next,
+                    },
+                )
             }
             Some((next, Tile::Excavate { head_first, cost }))
                 if route
@@ -249,6 +263,44 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_each_bridge_support_before_walking_on_it() {
+        let start = Position { x: 0, y: 72, z: 0 };
+        let goal = Position { x: 4, ..start };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(goal, Tile::Open);
+        for x in 1..4 {
+            grid.set(Position { x, ..start }, Tile::Bridgeable);
+        }
+        let settings = NavigationSettings::default();
+        grid.placement_budget = 2;
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, goal)
+                .is_err()
+        );
+        grid.placement_budget = 3;
+        let mut engine = NavigationEngine::new(&settings);
+        engine.set_goal(goal.into());
+        let mut current = start;
+        for x in 1..4 {
+            let next = Position { x, ..start };
+            assert_eq!(
+                engine.tick(&grid, current).1,
+                NavigationStep::Bridge {
+                    from: current,
+                    to: next
+                }
+            );
+            grid.set(next, Tile::Open);
+            grid.placement_budget -= 1;
+            assert_eq!(engine.tick(&grid, current).1, NavigationStep::MoveTo(next));
+            current = next;
+        }
+        assert_eq!(engine.tick(&grid, current).1, NavigationStep::MoveTo(goal));
+    }
+
+    #[test]
     fn excavates_only_the_planned_passage_and_waits_for_clearance() {
         let (mut grid, start, goal) = line();
         let feet = Position { x: 1, ..start };
@@ -280,7 +332,7 @@ mod tests {
             },
         );
         assert_eq!(engine.tick(&grid, start).1, NavigationStep::Break(feet));
-        engine.refuse_break(feet);
+        engine.refuse_block(feet);
         for _ in 0..24 {
             assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
             assert_eq!(engine.goal(), Some(goal.into()));
@@ -330,7 +382,9 @@ mod tests {
                 match engine.tick_window(&window, pos, Some(8)).1 {
                     NavigationStep::MoveTo(next) => pos = next,
                     NavigationStep::Hold => continue,
-                    NavigationStep::Break(_) => panic!("empty highway needs no excavation"),
+                    NavigationStep::Bridge { .. } | NavigationStep::Break(_) => {
+                        panic!("empty highway needs no excavation")
+                    }
                     NavigationStep::Arrived => break,
                 }
             }
