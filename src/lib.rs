@@ -3302,7 +3302,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>) {
                 scope,
             );
         }
-        "build" if args.len() == 1 || args.len() == 4 => {
+        "build" | "litematica" | "schematica" if args.len() == 1 || args.len() == 4 => {
             let blueprint = args[0]
                 .strip_prefix('@')
                 .map_or_else(|| Blueprint::parse(&args[0]), Blueprint::load);
@@ -5093,6 +5093,15 @@ mod tests {
                     if (name == "leftclick" || name == "rightclick") && args.is_empty()
             ));
         }
+        assert_eq!(
+            parse_baritone_chat("#schematica @house.schem")
+                .unwrap()
+                .kind,
+            RequestKind::Command {
+                name: "litematica".to_owned(),
+                args: vec!["@house.schem".to_owned()],
+            }
+        );
         assert_eq!(
             parse_client_command("sextant item minecraft:diamond_pickaxe")
                 .unwrap()

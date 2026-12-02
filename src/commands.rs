@@ -95,6 +95,11 @@ const COMMANDS: &[CommandSpec] = &[
         usage: "build <blueprint> [x y z]",
     },
     CommandSpec {
+        name: "litematica",
+        aliases: &["schematica"],
+        usage: "litematica <blueprint>",
+    },
+    CommandSpec {
         name: "explore",
         aliases: &[],
         usage: "explore [x z]",
@@ -304,6 +309,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant cleararea selection",
     "sextant build <blueprint:text>",
     "sextant build <x:number> <y:number> <z:number> <blueprint:text>",
+    "sextant litematica <blueprint:word>",
+    "sextant schematica <blueprint:word>",
     "sextant explore",
     "sextant explore <x:number> <z:number>",
     "sextant explorefilter <path:word>",
@@ -471,6 +478,10 @@ mod tests {
         assert_eq!(
             find_command("build").map(|command| command.usage),
             Some("build <blueprint> [x y z]")
+        );
+        assert_eq!(
+            find_command("schematica").map(|command| command.name),
+            Some("litematica")
         );
         assert_eq!(
             find_command("follow").map(|command| command.usage),

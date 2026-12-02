@@ -75,6 +75,7 @@ path. `tunnel <height> <width> <length>` clears a finite volume in deterministic
 and places its validated blocks in deterministic support-first order on the server.
 Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
 Append `x y z` to choose an explicit blueprint origin. Without coordinates, the current player position is used.
+`litematica` and `schematica` accept the same JSON and Sponge schematic files through their compatibility spellings.
 `farm [crop] [count]` finds a mature supported vanilla crop, discovering the nearest supported crop when the crop is omitted. `farm range <blocks> [crop]` bounds that scan to the requested loaded-world radius. It includes overworld crops, nether wart, stems, torchflowers,
 pitcher crops, and sweet berries, harvests it through the player destroy path, collects the drop into inventory, and
 replants it from a matching seed or crop item when available. An omitted count repeats
