@@ -232,6 +232,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inverted_goal_keeps_its_original_axes_over_the_wire() {
+        for origin in [
+            serde_json::json!({"x":9,"z":3}),
+            serde_json::json!({"y":64}),
+            serde_json::json!({"x":9,"y":64,"z":3}),
+        ] {
+            let goal: Goal = serde_json::from_value(origin.clone()).unwrap();
+            let request = serde_json::json!({"type":"go", "target":{"away_from":origin}});
+            let decoded: RequestKind = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(
+                decoded,
+                RequestKind::Go {
+                    target: goal.inverted()
+                }
+            );
+            assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+        }
+    }
+
+    #[test]
     fn go_preserves_the_constrained_axes_over_json() {
         for coords in [
             serde_json::json!({"x":5,"z":-7}),

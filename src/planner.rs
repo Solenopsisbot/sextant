@@ -32,19 +32,13 @@ impl Position {
 /// The supplied coordinates are the constraints on the route's landing block.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum Goal {
+pub enum Coordinates {
     Position(Position),
     Column { x: i32, z: i32 },
     Height { y: i32 },
 }
 
-impl From<Position> for Goal {
-    fn from(position: Position) -> Self {
-        Self::Position(position)
-    }
-}
-
-impl Goal {
+impl Coordinates {
     pub(crate) fn project(self, position: Position) -> Position {
         match self {
             Self::Position(target) => target,
@@ -58,12 +52,61 @@ impl Goal {
     }
 }
 
-impl std::fmt::Display for Goal {
+impl std::fmt::Display for Coordinates {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Position(p) => write!(f, "{} {} {}", p.x, p.y, p.z),
             Self::Column { x, z } => write!(f, "{x} * {z}"),
             Self::Height { y } => write!(f, "* {y} *"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Goal {
+    Away { away_from: Coordinates },
+    Toward(Coordinates),
+}
+
+impl From<Position> for Goal {
+    fn from(position: Position) -> Self {
+        Self::Toward(Coordinates::Position(position))
+    }
+}
+
+impl From<Coordinates> for Goal {
+    fn from(coordinates: Coordinates) -> Self {
+        Self::Toward(coordinates)
+    }
+}
+
+impl Goal {
+    pub fn inverted(self) -> Self {
+        match self {
+            Self::Toward(origin) => Self::Away { away_from: origin },
+            Self::Away { away_from } => Self::Toward(away_from),
+        }
+    }
+
+    fn score(self, position: Position) -> i64 {
+        // Three differences of i32 coordinates fit in i64, including at world extremes.
+        match self {
+            Self::Toward(coords) => coords.distance(position) as i64,
+            Self::Away { away_from } => -(away_from.distance(position) as i64),
+        }
+    }
+
+    pub(crate) fn contains(self, position: Position) -> bool {
+        matches!(self, Self::Toward(coords) if coords.project(position) == position)
+    }
+}
+
+impl std::fmt::Display for Goal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Toward(coords) => coords.fmt(f),
+            Self::Away { away_from } => write!(f, "!({away_from})"),
         }
     }
 }
@@ -176,7 +219,12 @@ impl Planner {
         }
     }
 
-    pub fn plan(&self, grid: &Grid, start: Position, goal: Position) -> Result<Route, PlanError> {
+    pub fn plan(
+        &self,
+        grid: &Grid,
+        start: Position,
+        goal: impl Into<Goal>,
+    ) -> Result<Route, PlanError> {
         self.search(grid, start, goal.into(), false)
     }
 
@@ -189,8 +237,10 @@ impl Planner {
         goal: Goal,
         partial: bool,
     ) -> Result<Route, PlanError> {
+        let partial = partial || matches!(goal, Goal::Away { .. });
         if !grid.is_open(start)
-            || (!partial && matches!(goal, Goal::Position(target) if !grid.is_open(target)))
+            || (!partial
+                && matches!(goal, Goal::Toward(Coordinates::Position(target)) if !grid.is_open(target)))
         {
             return Err(PlanError::BlockedEndpoint);
         }
@@ -200,19 +250,19 @@ impl Planner {
         let mut cost = HashMap::from([(start, 0_u32)]);
         frontier.push(Node {
             position: start,
-            priority: goal.distance(start),
+            priority: goal.score(start),
         });
 
-        let mut best = (goal.distance(start), 0, start);
+        let mut best = (goal.score(start), 0, start);
         let mut error = PlanError::Unreachable;
         while let Some(Node { position, .. }) = frontier.pop() {
-            if goal.project(position) == position {
+            if goal.contains(position) {
                 return Ok(Route {
                     positions: reconstruct(&came_from, start, position),
                 });
             }
             if partial {
-                best = best.min((goal.distance(position), cost[&position], position));
+                best = best.min((goal.score(position), cost[&position], position));
             }
             if cost.len() >= self.max_nodes {
                 error = PlanError::SearchBudgetExceeded;
@@ -229,7 +279,7 @@ impl Planner {
                     came_from.insert(next, position);
                     frontier.push(Node {
                         position: next,
-                        priority: u64::from(next_cost) + goal.distance(next),
+                        priority: i64::from(next_cost) + goal.score(next),
                     });
                 }
             };
@@ -313,7 +363,7 @@ impl Planner {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Node {
     position: Position,
-    priority: u64,
+    priority: i64,
 }
 
 impl Ord for Node {

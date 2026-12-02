@@ -19,7 +19,7 @@ pub use commands::{CLIENT_USAGES, CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
 pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
-pub use planner::{Grid, PlanError, Planner, Position, Route, Tile};
+pub use planner::{Coordinates, Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::cell::{Cell, RefCell};
@@ -652,6 +652,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Go { target } => begin_goal_for_scope(target, None),
             RequestKind::Status => apply_client_status(client, event.player),
+            RequestKind::Command { name, args } if name == "invert" && args.is_empty() => {
+                let _ = client.chat_line(invert_goal(None));
+            }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
             {
@@ -1079,6 +1082,9 @@ fn tick_server_player_inner(server: &mut dyn ServerHost, event: &mut mod_api::Pl
             }
             RequestKind::Go { target } => begin_goal_for_scope(target, Some(player_id)),
             RequestKind::Status => apply_server_status(server, event.player),
+            RequestKind::Command { name, args } if name == "invert" && args.is_empty() => {
+                let _ = event.player.tell(server, invert_goal(Some(player_id)));
+            }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "thisway" | "forward") && args.len() == 1 =>
             {
@@ -1333,7 +1339,7 @@ fn resolve_find_task(
             })
             .filter(|pos| !within_follow_radius(current, *pos, settings.follow_radius))
             .map(block_position);
-        if ACTIVE_GOAL.replace(next.map(Goal::Position)).is_some() && next.is_none() {
+        if ACTIVE_GOAL.replace(next.map(Goal::from)).is_some() && next.is_none() {
             stop_navigation_for_scope(scope);
         }
         return;
@@ -1899,10 +1905,15 @@ fn planned_step(
         return ([0.0; 3], false, false);
     };
     let radius = LOCAL_PLAN_RADIUS as u32;
-    let projected = target.project(current_block);
-    let distant = projected.x.abs_diff(current_block.x) > radius
-        || projected.y.abs_diff(current_block.y) > radius
-        || projected.z.abs_diff(current_block.z) > radius;
+    let distant = match target {
+        Goal::Away { .. } => true,
+        Goal::Toward(coords) => {
+            let projected = coords.project(current_block);
+            projected.x.abs_diff(current_block.x) > radius
+                || projected.y.abs_diff(current_block.y) > radius
+                || projected.z.abs_diff(current_block.z) > radius
+        }
+    };
     let settings = navigation_settings();
     let (_, step) = engine.advance(
         current_block,
@@ -1926,10 +1937,10 @@ fn planned_step(
             false,
         ),
         NavigationStep::Arrived => {
-            if let Goal::Height { y } = target {
+            if let Goal::Toward(Coordinates::Height { y }) = target {
                 return ([0.0; 3], false, (current[1] - f64::from(y)).abs() <= 0.05);
             }
-            let delta = navigation::direct_step(current, projected);
+            let delta = navigation::direct_step(current, current_block);
             (delta, false, delta == [0.0; 3])
         }
         NavigationStep::Hold => ([0.0; 3], false, false),
@@ -2129,7 +2140,7 @@ fn store_directional_goal(
     }
     let angle = f64::from(yaw).to_radians();
     set_goal_only_for_scope(
-        Goal::Column {
+        Coordinates::Column {
             x: (position[0] - angle.sin() * distance).floor() as i32,
             z: (position[2] + angle.cos() * distance).floor() as i32,
         },
@@ -2828,7 +2839,6 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             }
         }
         "path" if args.is_empty() => start_path(scope),
-        "invert" if args.is_empty() => invert_goal(scope),
         "axis" if args.is_empty() => {
             let Some(current) = remembered_position(scope) else {
                 return;
@@ -3701,29 +3711,16 @@ fn start_path(scope: Option<u128>) {
     }
 }
 
-fn invert_goal(scope: Option<u128>) {
-    let Some(current) = remembered_position(scope) else {
-        return;
-    };
+fn invert_goal(scope: Option<u128>) -> Text {
     let Some(goal) = ACTIVE_GOAL.get() else {
-        return;
+        return Text::translate("sextant.goal.none", Vec::new());
     };
-    let goal = goal.project(current);
-    let x_direction = current.x.cmp(&goal.x) as i32;
-    let z_direction = current.z.cmp(&goal.z) as i32;
-    let (x_direction, z_direction) = if x_direction == 0 && z_direction == 0 {
-        (1, 0)
-    } else {
-        (x_direction, z_direction)
-    };
-    begin_goal_for_scope(
-        Position {
-            x: current.x.saturating_add(x_direction.saturating_mul(64)),
-            y: current.y,
-            z: current.z.saturating_add(z_direction.saturating_mul(64)),
-        },
-        scope,
-    );
+    let goal = goal.inverted();
+    begin_goal_for_scope(goal, scope);
+    Text::translate(
+        "sextant.goal.changed",
+        vec![Text::literal(&goal.to_string())],
+    )
 }
 
 fn parse_position(args: &[String]) -> Option<Position> {
@@ -3765,14 +3762,20 @@ fn parse_relative_position(args: &[String], base: Option<Position>) -> Option<Po
 
 fn parse_coordinate_goal(args: &[String], base: Option<Position>) -> Option<Goal> {
     match args {
-        [y] => Some(Goal::Height {
-            y: parse_coordinate_or_absolute(y, base.map(|p| p.y))?,
-        }),
-        [x, z] => Some(Goal::Column {
-            x: parse_coordinate_or_absolute(x, base.map(|p| p.x))?,
-            z: parse_coordinate_or_absolute(z, base.map(|p| p.z))?,
-        }),
-        [_, _, _] => parse_relative_position(args, base).map(Goal::Position),
+        [y] => Some(
+            Coordinates::Height {
+                y: parse_coordinate_or_absolute(y, base.map(|p| p.y))?,
+            }
+            .into(),
+        ),
+        [x, z] => Some(
+            Coordinates::Column {
+                x: parse_coordinate_or_absolute(x, base.map(|p| p.x))?,
+                z: parse_coordinate_or_absolute(z, base.map(|p| p.z))?,
+            }
+            .into(),
+        ),
+        [_, _, _] => parse_relative_position(args, base).map(Goal::from),
         _ => None,
     }
 }
@@ -4954,7 +4957,7 @@ mod tests {
                 &["~5".to_owned(), "~-2".to_owned()],
                 Some(Position { x: 4, y: 70, z: 9 }),
             ),
-            Some(Goal::Column { x: 9, z: 7 })
+            Some(Coordinates::Column { x: 9, z: 7 }.into())
         );
         assert!(parse_baritone_chat("hello world").is_none());
         assert!(parse_chat_request("goto 1 2 3").is_none());
@@ -5023,8 +5026,8 @@ mod tests {
     #[test]
     fn server_navigation_routes_are_isolated_by_player() {
         server_navigations().lock().unwrap().clear();
-        let first_goal = Goal::Position(Position { x: 1, y: 64, z: 2 });
-        let second_goal = Goal::Position(Position { x: 8, y: 70, z: -4 });
+        let first_goal = Goal::from(Position { x: 1, y: 64, z: 2 });
+        let second_goal = Goal::from(Position { x: 8, y: 70, z: -4 });
         with_server_navigation(11, |navigation| navigation.set_goal(first_goal));
         with_server_navigation(22, |navigation| navigation.set_goal(second_goal));
         assert_eq!(
@@ -5230,7 +5233,10 @@ mod tests {
             scope,
             remembered_position(scope),
         );
-        assert_eq!(ACTIVE_GOAL.get(), Some(Goal::Height { y: 120 }));
+        assert_eq!(
+            ACTIVE_GOAL.get(),
+            Some(Coordinates::Height { y: 120 }.into())
+        );
         assert!(active_task().borrow().is_none());
 
         save_waypoint(

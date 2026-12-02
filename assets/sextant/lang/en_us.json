@@ -4,6 +4,8 @@
   "sextant.version": "Sextant 2.0.0",
   "sextant.setting.value": "Sextant setting {0} = {1}",
   "sextant.status": "Sextant position {0}, goal {1}, task {2}",
+  "sextant.goal.none": "Set a goal before using invert.",
+  "sextant.goal.changed": "Sextant goal {0}",
   "sextant.eta": "Sextant route has {0} planned steps remaining.",
   "sextant.eta.none": "Sextant has no planned route.",
   "sextant.settings.reloaded": "Sextant settings reloaded.",
