@@ -397,6 +397,8 @@ pub struct NavigationSettings {
     pub follow_radius: u32,
     #[serde(rename = "followOffsetDistance")]
     pub follow_offset_distance: f64,
+    #[serde(rename = "elytraAutoJump")]
+    pub elytra_auto_jump: bool,
     #[serde(rename = "elytraFireworkSpeed")]
     pub elytra_firework_speed: f64,
     #[serde(rename = "elytraMinFireworksBeforeLanding")]
@@ -511,6 +513,7 @@ impl Default for NavigationSettings {
             max_search_nodes: 100_000,
             follow_radius: 3,
             follow_offset_distance: 0.0,
+            elytra_auto_jump: false,
             elytra_firework_speed: 1.2,
             elytra_min_fireworks: 5,
             follow_offset_direction: 0.0,
@@ -881,6 +884,7 @@ impl NavigationSettings {
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
             "followOffsetDistance" => Some(SettingValue::Number(self.follow_offset_distance)),
+            "elytraAutoJump" => Some(SettingValue::Bool(self.elytra_auto_jump)),
             "elytraFireworkSpeed" => Some(SettingValue::Number(self.elytra_firework_speed)),
             "elytraMinFireworksBeforeLanding" => {
                 Some(SettingValue::Number(self.elytra_min_fireworks as f64))
@@ -1151,6 +1155,7 @@ impl NavigationSettings {
             {
                 self.follow_radius = value as u32
             }
+            ("elytraAutoJump", SettingValue::Bool(value)) => self.elytra_auto_jump = value,
             ("elytraFireworkSpeed", SettingValue::Number(value))
                 if value.is_finite() && value >= 0.0 =>
             {
@@ -1341,6 +1346,7 @@ const SETTING_NAMES: &[&str] = &[
     "maxSearchNodes",
     "followRadius",
     "followOffsetDistance",
+    "elytraAutoJump",
     "elytraFireworkSpeed",
     "elytraMinFireworksBeforeLanding",
     "followOffsetDirection",

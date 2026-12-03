@@ -845,11 +845,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     }
-    if elytra::tick(client, event.player, level, current) {
-        set_client_sprint(client, false);
-        update_agent_state(current, [0.0; 3], None);
-        return;
-    }
+    let launch_ledge = match elytra::tick(client, event.player, level, current) {
+        elytra::FlightTick::Control => {
+            set_client_sprint(client, false);
+            update_agent_state(current, [0.0; 3], None);
+            return;
+        }
+        elytra::FlightTick::Walk(ledge) => Some(Goal::from(ledge)),
+        elytra::FlightTick::Inactive => None,
+    };
     let collecting = match tick_client_planting(client, event.player, level) {
         Some(farm::PlantStep::Wait) => {
             set_client_sprint(client, false);
@@ -871,7 +875,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         current,
         rotation,
     );
-    let Some(target) = ACTIVE_GOAL.get() else {
+    let Some(target) = launch_ledge.or(ACTIVE_GOAL.get()) else {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
@@ -934,7 +938,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 .flatten()
                 .unwrap_or([0.0; 3])
         };
-    if arrived && !collecting {
+    if arrived && !collecting && launch_ledge.is_none() {
         if let (Some(level), Some((pos, crop))) = (level, active_farm_target()) {
             if farm_target_ready(client, level, pos, crop) {
                 dig_client_block(client, event.player, pos, previous_dig);

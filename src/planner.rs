@@ -520,9 +520,34 @@ impl Planner {
         window_radius: Option<u32>,
         highway_line: &mut Option<HighwayLine>,
     ) -> Result<Route, PlanError> {
-        let partial = window_radius.is_some() || matches!(goal, Goal::Away { .. });
+        self.search_grid(grid, start, Some(goal), window_radius, highway_line, |p| {
+            goal.contains(p)
+        })
+    }
+
+    /// Find the least-cost reachable footing satisfying a terrain-dependent goal.
+    pub(crate) fn nearest_route(
+        &self,
+        grid: &Grid,
+        start: Position,
+        reached: impl FnMut(Position) -> bool,
+    ) -> Result<Route, PlanError> {
+        self.search_grid(grid, start, None, None, &mut None, reached)
+    }
+
+    fn search_grid(
+        &self,
+        grid: &Grid,
+        start: Position,
+        goal: Option<Goal>,
+        window_radius: Option<u32>,
+        highway_line: &mut Option<HighwayLine>,
+        mut reached: impl FnMut(Position) -> bool,
+    ) -> Result<Route, PlanError> {
+        let score = |position| goal.map_or(0, |g| g.score(position));
+        let partial = window_radius.is_some() || matches!(goal, Some(Goal::Away { .. }));
         let mut highways = match (goal, window_radius) {
-            (Goal::Toward(Coordinates::Axis { axis_height }), Some(radius)) => Some(
+            (Some(Goal::Toward(Coordinates::Axis { axis_height })), Some(radius)) => Some(
                 HighwayFrontier::new(start, axis_height, radius, *highway_line),
             ),
             _ => None,
@@ -530,7 +555,7 @@ impl Planner {
         if !grid.is_open(start) {
             return Err(PlanError::BlockedEndpoint);
         }
-        if !partial && let Goal::Toward(Coordinates::Position(target)) = goal {
+        if !partial && let Some(Goal::Toward(Coordinates::Position(target))) = goal {
             let reachable = match grid.tile(target) {
                 Tile::Open | Tile::LowStep => true,
                 Tile::Excavate { .. } => self.settings.may_excavate(),
@@ -551,24 +576,24 @@ impl Planner {
         let mut cost = HashMap::from([(origin, 0_i64)]);
         frontier.push(Node {
             point: origin,
-            priority: goal.score(start),
+            priority: score(start),
         });
 
-        let mut best = (goal.score(start), 0, origin);
+        let mut best = (score(start), 0, origin);
         let mut error = PlanError::Unreachable;
         while let Some(Node { point, priority }) = frontier.pop() {
             let position = point.position;
             let walked = cost[&point];
-            if priority != walked + goal.score(position) {
+            if priority != walked + score(position) {
                 continue;
             }
-            if goal.contains(position) {
+            if reached(position) {
                 return Ok(reconstruct(grid, &came_from, origin, point));
             }
             if let Some(highways) = highways.as_mut() {
                 highways.visit(start, point, walked);
             } else if partial {
-                best = best.min((goal.score(position), walked, point));
+                best = best.min((score(position), walked, point));
             }
             if cost.len() >= self.settings.max_search_nodes {
                 error = PlanError::SearchBudgetExceeded;
@@ -628,7 +653,7 @@ impl Planner {
                     came_from.insert(label, (point, edge_cost));
                     frontier.push(Node {
                         point: label,
-                        priority: next_cost + goal.score(next),
+                        priority: next_cost + score(next),
                     });
                 }
             };

@@ -89,6 +89,13 @@ impl NavigationEngine {
         self.replan();
     }
 
+    pub(crate) fn follow_route(&mut self, route: Route) {
+        if let Some(&end) = route.positions.last() {
+            self.set_goal(end.into());
+            self.route = Some(route);
+        }
+    }
+
     /// Applies updated planner settings while preserving the current goal.
     pub fn update_settings(&mut self, settings: &NavigationSettings) {
         self.planner = Planner::from_settings(settings);

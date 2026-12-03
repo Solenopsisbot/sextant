@@ -1,4 +1,6 @@
 //! Client flight uses the gliding player's ordinary rotation and item-use input.
+mod takeoff;
+
 use std::sync::LazyLock;
 
 use mod_api::{
@@ -20,6 +22,7 @@ pub(crate) struct Flight {
     airborne: bool,
     landing: Option<Position>,
     rocket_wait: u8,
+    takeoff: takeoff::Takeoff,
 }
 
 fn equipped(host: &dyn Host, player: PlayerRef) -> bool {
@@ -133,6 +136,7 @@ fn arm(client: &dyn ClientHost, player: PlayerRef) -> &'static str {
             airborne: false,
             landing: None,
             rocket_wait: 0,
+            takeoff: takeoff::Takeoff::default(),
         }),
         None,
     );
@@ -243,16 +247,22 @@ fn landing_below(host: &dyn Host, level: LevelRef, pos: Position) -> Option<Posi
     None
 }
 
+pub(crate) enum FlightTick {
+    Control,
+    Walk(Position),
+    Inactive,
+}
+
 pub(crate) fn tick(
     client: &mut dyn ClientHost,
     player: PlayerRef,
     level: Option<LevelRef>,
     pos: [f64; 3],
-) -> bool {
+) -> FlightTick {
     let tasks = active_task();
     let mut task = tasks.borrow_mut();
     let Some(ActiveTask::Elytra(f)) = task.as_mut() else {
-        return false;
+        return FlightTick::Inactive;
     };
     if level != Some(f.level)
         || client
@@ -263,14 +273,22 @@ pub(crate) fn tick(
         *task = None;
         crate::ACTIVE_PATHING.set(false);
         crate::ACTIVE_GOAL.set(None);
-        return true;
+        return FlightTick::Control;
     }
     if !gliding(client, player) {
         if f.airborne && player.entity().on_ground(client) == Some(true) {
             *task = None; // The walking planner takes the original goal from here.
-            return false;
+            return FlightTick::Inactive;
         }
-        return true;
+        return if f.airborne {
+            FlightTick::Control
+        } else {
+            f.approach(client, player, pos)
+        };
+    }
+    if !f.airborne {
+        crate::stop_navigation_for_scope(None);
+        f.takeoff = takeoff::Takeoff::default();
     }
     f.airborne = true;
     let settings = crate::navigation_settings();
@@ -310,7 +328,7 @@ pub(crate) fn tick(
         clearance(client, f.level, pos, y, p, f.landing)
     });
     if client.set_local_rotation(yaw as f32, pitch as f32).is_err() {
-        return true;
+        return FlightTick::Control;
     }
     f.rocket_wait = f.rocket_wait.saturating_sub(1);
     if f.landing.is_none()
@@ -324,5 +342,5 @@ pub(crate) fn tick(
     {
         f.rocket_wait = 30;
     }
-    true
+    FlightTick::Control
 }

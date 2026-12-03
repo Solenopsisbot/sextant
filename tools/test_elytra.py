@@ -26,6 +26,13 @@ def check_flight(ctl, command, send, wait):
     wait(lambda: player()["on_ground"] and player()["block_pos"] == [0, 83, 0], "stand on the platform")
     wait(lambda: rockets() == 24, "receive the rockets")
 
+    # A dedicated server can acknowledge fill before the client has received
+    # all of the changed chunks. Check the runway from the flying player's view.
+    def runway_ready():
+        wall = ctl("block 29 79 0")
+        return wall["loaded"] and wall["block"] == "minecraft:stone" and not ctl("blocks 4 72 -6 28 83 6")["blocks"]
+
+    wait(runway_ready, "receive the cleared runway and obstacle")
     send("goal 70 69 0")
     send("elytra")
     send("elytra reset")
@@ -43,6 +50,43 @@ def check_flight(ctl, command, send, wait):
         return state["block_pos"] == [70, 69, 0] and state["on_ground"] and not state["fall_flying"]
 
     wait(arrived, "land and reach the original goal on foot")
+    send("stop")
+
+    # Start a second flight on an enclosed platform. Opening the east wall
+    # creates the only launch lip; the player must walk to it unaided.
+    command("fill -6 82 -3 5 82 3 stone")
+    command("fill -6 83 -3 -6 87 3 stone")
+    command("fill -6 83 -3 5 87 -3 stone")
+    command("fill -6 83 3 5 87 3 stone")
+    command("fill 5 83 -3 5 87 3 stone")
+    command("tp @s -3.5 83 0.5 180 0")
+    wait(lambda: player()["on_ground"] and player()["block_pos"] == [-4, 83, 0], "stand inside the launch platform")
+    send("set allowBreak false")
+    send("set allowPlace false")
+    send("goal 70 69 0")
+    send("elytra")
+    before = rockets()
+
+    def stay_on_platform():
+        tick = ctl("simulation")["game_time"]
+        wait(lambda: ctl("simulation")["game_time"] >= tick + 35, "wait on the launch platform")
+        assert player()["block_pos"] == [-4, 83, 0] and rockets() == before
+
+    send("set elytraAutoJump true")
+    stay_on_platform()
+    send("set elytraAutoJump false")
+    command("fill 5 83 -1 5 87 1 air")
+    stay_on_platform()
+    send("set allowJump false")
+    send("set elytraAutoJump true")
+    stay_on_platform()
+    send("pause")
+    send("set allowJump true")
+    stay_on_platform()
+    send("resume")
+    wait(lambda: player()["fall_flying"] and player()["position"][0] > 5, "walk to the opening and automatically deploy")
+    wait(lambda: rockets() < before, "boost after automatic takeoff")
+    wait(arrived, "land after automatic launch and finish the stored goal")
     send("stop")
 
 
@@ -73,4 +117,4 @@ def verify(game, path, host_path=None):
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantFlight")
-    print("Verified flight past a wall, rocket consumption, touchdown and arrival at the goal.")
+    print("Verified manual and automatic takeoff, flight past a wall, rocket use and arrival at the goal.")
