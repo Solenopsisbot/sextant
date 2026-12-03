@@ -836,16 +836,16 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         };
     if arrived && !collecting {
         if let (Some(level), Some((pos, crop))) = (level, active_farm_target()) {
-            if observation::is_mature_crop(client, level, pos, crop, |_| true) {
-                if navigation_settings().can_break(crop) {
-                    dig_client_block(client, event.player, pos, previous_dig);
-                } else {
-                    skip_denied_target();
-                }
+            if farm_target_ready(client, level, pos, crop) {
+                dig_client_block(client, event.player, pos, previous_dig);
             } else if previous_dig == Some(pos)
                 && block_id_at(client, level, pos).is_some_and(observation::is_air_id)
             {
-                if let Some(ActiveTask::Farm { planting, .. }) = active_task().borrow_mut().as_mut()
+                if farm::Column::from_id(crop).is_some() {
+                    ACTIVE_GOAL.set(None);
+                    finish_block_task();
+                } else if let Some(ActiveTask::Farm { planting, .. }) =
+                    active_task().borrow_mut().as_mut()
                 {
                     *planting = Some(farm::Planting::new(level, pos, crop));
                 }
@@ -1379,9 +1379,7 @@ fn tick_server_player_inner(
         let farm = active_farm_target();
         let build = active_build_target();
         let stale_crop = farm.is_some_and(|(pos, crop)| {
-            level.is_none_or(|level| {
-                !observation::is_mature_crop(server, level, pos, crop, |_| true)
-            })
+            level.is_none_or(|level| !farm_target_ready(server, level, pos, crop))
         });
         let complete = if stale_crop {
             skip_denied_target();
@@ -1453,7 +1451,9 @@ fn tick_server_player_inner(
         if complete {
             let _ = entity.set_sprinting(server, false);
             set_server_jumping(server, entity, false);
-            if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
+            if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level)
+                && farm::Column::from_id(crop).is_none()
+            {
                 farm::replant_server(server, level, event.player, *position, crop);
             }
             ACTIVE_GOAL.set(None);
@@ -1669,7 +1669,7 @@ fn resolve_find_task(
                         current_block,
                         FIND_RADIUS,
                         crop,
-                        |id| settings.can_break(id),
+                        &settings,
                     );
                 }
                 if matches!(crop.as_str(), "*" | "all") {
@@ -1999,6 +1999,27 @@ fn active_mine_target() -> Option<Position> {
     }
 }
 
+fn farm_target_ready(
+    host: &dyn mod_api::Host,
+    level: LevelRef,
+    position: Position,
+    crop: &str,
+) -> bool {
+    let slot = active_task();
+    let task = slot.borrow();
+    let Some(ActiveTask::Farm { field, .. }) = task.as_ref() else {
+        return false;
+    };
+    observation::harvestable_crop(
+        host,
+        level,
+        position,
+        crop,
+        &navigation_settings(),
+        field.as_ref(),
+    )
+}
+
 fn active_farm_target() -> Option<(Position, &'static str)> {
     match &*active_task().borrow() {
         Some(ActiveTask::Farm {
@@ -2008,7 +2029,7 @@ fn active_farm_target() -> Option<(Position, &'static str)> {
             ..
         }) => Some((
             *target,
-            observation::crop_spec(target_crop.as_deref().unwrap_or(crop))?.0,
+            observation::farm_crop_name(target_crop.as_deref().unwrap_or(crop))?,
         )),
         _ => None,
     }
@@ -2354,6 +2375,7 @@ fn planned_step(
         && settings.allow_parkour
         && (player.has_enough_food(host) == Some(true) || player.may_fly(host) == Some(true));
     let mut terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
+    terrain.farming = matches!(*active_task().borrow(), Some(ActiveTask::Farm { .. }));
     terrain.bridges = client_placement && settings.allow_place;
     let mut unreachable = false;
     let (_, step) = engine.advance(
@@ -4079,12 +4101,14 @@ fn farm_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
     match args {
         [] => Some(("*".into(), None)),
         [crop]
-            if matches!(crop.as_str(), "*" | "all") || observation::crop_spec(crop).is_some() =>
+            if matches!(crop.as_str(), "*" | "all")
+                || observation::farm_crop_name(crop).is_some() =>
         {
             Some((crop.clone(), None))
         }
         [crop, count]
-            if matches!(crop.as_str(), "*" | "all") || observation::crop_spec(crop).is_some() =>
+            if matches!(crop.as_str(), "*" | "all")
+                || observation::farm_crop_name(crop).is_some() =>
         {
             Some((
                 crop.clone(),
@@ -4122,8 +4146,9 @@ fn farm_radius(value: &str) -> Option<i32> {
 fn farm_range_arguments(args: &[String]) -> Option<(String, i32)> {
     let range = farm_radius(args.first()?)?;
     let crop = args.get(1).cloned().unwrap_or_else(|| "*".to_owned());
-    (args.len() <= 2 && (crop == "*" || crop == "all" || observation::crop_spec(&crop).is_some()))
-        .then_some((crop, range))
+    (args.len() <= 2
+        && (crop == "*" || crop == "all" || observation::farm_crop_name(&crop).is_some()))
+    .then_some((crop, range))
 }
 
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {

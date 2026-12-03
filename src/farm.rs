@@ -6,6 +6,84 @@ use std::sync::Arc;
 
 use crate::{Position, observation, settings::NavigationSettings};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Column {
+    Cane,
+    Cactus,
+}
+
+impl Column {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match observation::block_key(id) {
+            "sugar_cane" => Some(Self::Cane),
+            "cactus" => Some(Self::Cactus),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cane => "sugar_cane",
+            Self::Cactus => "cactus",
+        }
+    }
+
+    pub fn can_cut(
+        self,
+        host: &dyn Host,
+        level: LevelRef,
+        pos: Position,
+        settings: &NavigationSettings,
+        field: Option<&Field>,
+    ) -> bool {
+        let Some(below) = pos.offset(0, -1, 0) else {
+            return false;
+        };
+        let soil = if settings.replant_crops {
+            if super::block_id_at(host, level, below).and_then(Self::from_id) != Some(self) {
+                return false;
+            }
+            let Some(soil) = below.offset(0, -1, 0) else {
+                return false;
+            };
+            soil
+        } else {
+            below
+        };
+        let tag = match self {
+            Self::Cane => "minecraft:supports_sugar_cane",
+            Self::Cactus => "minecraft:supports_cactus",
+        };
+        if !level
+            .block(host, [soil.x, soil.y, soil.z])
+            .is_some_and(|b| host.block_in_tag(b, tag) == Some(true))
+        {
+            return false;
+        }
+        // Every segment above a cut can drop through vanilla neighbor updates.
+        // Bound the whole affected portion, including a cactus flower on top.
+        let protect_flower = self == Self::Cactus && !settings.can_break("minecraft:cactus_flower");
+        if field.is_some() || protect_flower {
+            let mut next = pos;
+            while let Some(above) = next.offset(0, 1, 0) {
+                let Some(id) = super::block_id_at(host, level, above) else {
+                    return level.in_world_bounds(host, [above.x, above.y, above.z]) == Some(false);
+                };
+                if Self::from_id(id) != Some(self) {
+                    return self != Self::Cactus
+                        || id != "minecraft:cactus_flower"
+                        || (!protect_flower && field.is_none_or(|f| f.contains(above)));
+                }
+                if field.is_some_and(|f| !f.contains(above)) {
+                    return false;
+                }
+                next = above;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Field {
     pub center: Position,
@@ -83,9 +161,14 @@ impl Field {
                     for z in bounds(sz, self.center.z) {
                         let pos = Position { x, y, z };
                         if !self.contains(pos)
-                            || !observation::is_mature_crop(host, level, pos, crop, |id| {
-                                settings.can_break(id)
-                            })
+                            || !observation::harvestable_crop(
+                                host,
+                                level,
+                                pos,
+                                crop,
+                                settings,
+                                Some(self),
+                            )
                         {
                             continue;
                         }

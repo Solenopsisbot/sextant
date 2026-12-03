@@ -297,7 +297,14 @@ pub fn find_mature_crop(
     radius: i32,
     crop: &str,
 ) -> Option<Position> {
-    find_mature_crop_matching(host, level, center, radius, crop, |_| true)
+    find_mature_crop_matching(
+        host,
+        level,
+        center,
+        radius,
+        crop,
+        &NavigationSettings::default(),
+    )
 }
 
 pub(crate) fn find_mature_crop_matching(
@@ -306,7 +313,7 @@ pub(crate) fn find_mature_crop_matching(
     center: Position,
     radius: i32,
     crop: &str,
-    allowed: impl Fn(&str) -> bool,
+    settings: &NavigationSettings,
 ) -> Option<Position> {
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
@@ -314,7 +321,7 @@ pub(crate) fn find_mature_crop_matching(
         for y in center.y - radius..=center.y + radius {
             for z in center.z - radius..=center.z + radius {
                 let position = Position { x, y, z };
-                if !is_mature_crop(host, level, position, crop, &allowed) {
+                if !harvestable_crop(host, level, position, crop, settings, None) {
                     continue;
                 }
                 let distance = i64::from((x - center.x).abs())
@@ -330,21 +337,27 @@ pub(crate) fn find_mature_crop_matching(
     nearest
 }
 
-pub(super) fn is_mature_crop(
+pub(super) fn harvestable_crop(
     host: &dyn Host,
     level: LevelRef,
     position: Position,
     crop: &str,
-    allowed: impl Fn(&str) -> bool,
+    settings: &NavigationSettings,
+    field: Option<&crate::farm::Field>,
 ) -> bool {
     let pos = [position.x, position.y, position.z];
     let Some(id) = level.block(host, pos).and_then(|block| block.id(host)) else {
         return false;
     };
+    if let Some(column) = crate::farm::Column::from_id(id) {
+        return (matches!(crop, "*" | "all") || crate::farm::Column::from_id(crop) == Some(column))
+            && settings.can_break(id)
+            && column.can_cut(host, level, position, settings, field);
+    }
     let Some((_, age, _)) = mature_crop_spec(crop, id) else {
         return false;
     };
-    allowed(id)
+    settings.can_break(id)
         && level
             .block_property(host, pos, "age")
             .and_then(|value| value.parse::<u8>().ok())
@@ -392,7 +405,16 @@ fn mature_crop_spec(crop: &str, actual: &str) -> Option<(&'static str, u8, &'sta
     block_id_matches(actual, spec.0).then_some(spec)
 }
 
+pub(super) fn farm_crop_name(crop: &str) -> Option<&'static str> {
+    crate::farm::Column::from_id(crop)
+        .map(|column| column.id())
+        .or_else(|| crop_spec(crop).map(|spec| spec.0))
+}
+
 pub fn crop_name_for_block(block: &str) -> Option<&'static str> {
+    if let Some(column) = crate::farm::Column::from_id(block) {
+        return Some(column.id());
+    }
     let block = block.strip_prefix("minecraft:").unwrap_or(block);
     SUPPORTED_CROPS
         .iter()
@@ -557,6 +579,7 @@ pub(crate) struct WalkTerrain<'a> {
     settings: &'a NavigationSettings,
     actor: Option<mod_api::PlayerRef>,
     pub(crate) bridges: bool,
+    pub(crate) farming: bool,
     costs: RefCell<HashMap<mod_api::BlockState, Option<u32>>>,
 }
 
@@ -573,6 +596,7 @@ impl<'a> WalkTerrain<'a> {
             settings,
             actor,
             bridges: false,
+            farming: false,
             costs: RefCell::default(),
         }
     }
@@ -721,6 +745,22 @@ impl<'a> WalkTerrain<'a> {
 
     fn break_cost(&self, pos: Position) -> Option<u32> {
         let state = self.level.block_state(self.host, [pos.x, pos.y, pos.z])?;
+        // Harvest through the farm task. Excavating this cell or the soil beneath
+        // a column during an approach could topple the plant before reaching it.
+        if self.farming
+            && (state
+                .block()
+                .id(self.host)
+                .and_then(crate::farm::Column::from_id)
+                .is_some()
+                || pos
+                    .offset(0, 1, 0)
+                    .and_then(|above| super::block_id_at(self.host, self.level, above))
+                    .and_then(crate::farm::Column::from_id)
+                    .is_some())
+        {
+            return None;
+        }
         if let Some(cost) = self.costs.borrow().get(&state) {
             return *cost;
         }
