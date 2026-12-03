@@ -3,6 +3,7 @@ use crate::landmark_store::{Blocks, Store};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use mod_api::{BlockKey, Host, LevelRef, PlayerRef, Text, text::TextClick};
 
@@ -22,6 +23,7 @@ struct Survey {
     near_layer: usize,
     wide_layer: usize,
     scan_wide: bool,
+    repack: Option<Repack>,
     last_chunk: Option<(i32, i32)>,
 }
 
@@ -85,7 +87,74 @@ fn tracked(id: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
+struct Repack {
+    columns: Vec<(i32, i32)>,
+    heights: Vec<i32>,
+    cursor: usize,
+}
+
+impl Repack {
+    fn new(
+        host: &dyn Host,
+        level: LevelRef,
+        center: Position,
+        radius: i32,
+        bottom: i32,
+        height: i32,
+    ) -> Self {
+        let radius = radius.max(0);
+        let mut columns = Vec::new();
+        let (cx, cz) = (center.x >> 4, center.z >> 4);
+        let mut heights: Vec<_> = (bottom..bottom.saturating_add(height)).collect();
+        heights.sort_unstable_by_key(|y| (y.abs_diff(center.y), *y));
+        if let Some(&y) = heights.first() {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    let x = (cx + dx).saturating_mul(16);
+                    let z = (cz + dz).saturating_mul(16);
+                    if level.block(host, [x, y, z]).is_some() {
+                        columns.push((x, z));
+                    }
+                }
+            }
+        }
+        columns.sort_unstable_by_key(|&(x, z)| {
+            (
+                (x >> 4).abs_diff(cx).pow(2) + (z >> 4).abs_diff(cz).pow(2),
+                x,
+                z,
+            )
+        });
+        Self {
+            columns,
+            heights,
+            cursor: 0,
+        }
+    }
+
+    fn next(&mut self) -> Option<Position> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let y = *self.heights.get(self.cursor / self.columns.len())?;
+        let (x, z) = self.columns[self.cursor % self.columns.len()];
+        self.cursor += 1;
+        Some(Position { x, y, z })
+    }
+}
+
 impl Survey {
+    fn scan_layer(&mut self, host: &dyn Host, level: LevelRef, corner: Position) {
+        if level.block(host, [corner.x, corner.y, corner.z]).is_none() {
+            return;
+        }
+        for x in corner.x..=corner.x.saturating_add(15) {
+            for z in corner.z..=corner.z.saturating_add(15) {
+                self.observe(host, level, Position { x, y: corner.y, z });
+            }
+        }
+    }
+
     fn observe(&mut self, host: &dyn Host, level: LevelRef, pos: Position) {
         let Some(block) = level.block(host, [pos.x, pos.y, pos.z]) else {
             return;
@@ -229,14 +298,71 @@ pub(super) fn tick(
         y,
         z: center.z & !15,
     };
-    if let Some(corner) = origin.offset(cx * 16, 0, cz * 16)
-        && level.block(host, [corner.x, corner.y, corner.z]).is_some()
-    {
-        for x in corner.x..=corner.x.saturating_add(15) {
-            for z in corner.z..=corner.z.saturating_add(15) {
-                cache.observe(host, level, Position { x, y: corner.y, z });
+    if let Some(corner) = origin.offset(cx * 16, 0, cz * 16) {
+        cache.scan_layer(host, level, corner);
+    }
+    if let Some(mut work) = cache.repack.take() {
+        let started = Instant::now();
+        for _ in 0..16 {
+            let Some(corner) = work.next() else { return };
+            cache.scan_layer(host, level, corner);
+            if started.elapsed() >= Duration::from_millis(1) {
+                break;
             }
         }
+        cache.repack = Some(work);
+    }
+}
+
+pub(super) fn maintenance(
+    host: &dyn Host,
+    actor: PlayerRef,
+    scope: Option<u128>,
+    name: &str,
+    distance: i32,
+) -> Text {
+    let Some((level, center)) = actor
+        .level(host)
+        .zip(actor.entity().position(host).map(block_position))
+    else {
+        return localized_text("sextant.cache.unavailable", vec![]);
+    };
+    if !crate::live_settings().chunk_caching {
+        return localized_text("sextant.cache.disabled", vec![]);
+    }
+    let Some(slot) = current((scope, level)) else {
+        return localized_text("sextant.cache.unavailable", vec![]);
+    };
+    let Some(cache) = slot.get() else {
+        return localized_text("sextant.cache.unavailable", vec![]);
+    };
+    let mut cache = cache.lock().unwrap();
+    if name == "repack" {
+        let Some((bottom, height)) = level.height(host) else {
+            return localized_text("sextant.cache.unavailable", vec![]);
+        };
+        let work = Repack::new(host, level, center, distance, bottom, height);
+        let count = work.columns.len();
+        cache.repack = Some(work);
+        return localized_text(
+            "sextant.cache.repacking",
+            vec![Text::literal(count.to_string())],
+        );
+    }
+    let Some(store) = &mut cache.store else {
+        return localized_text("sextant.cache.session", vec![]);
+    };
+    let result = if name == "saveall" {
+        store.flush().map(|()| "sextant.cache.saved")
+    } else {
+        store.reload().map(|blocks| {
+            cache.blocks = blocks;
+            "sextant.cache.reloaded"
+        })
+    };
+    match result {
+        Ok(key) => localized_text(key, vec![]),
+        Err(err) => localized_text("sextant.cache.error", vec![Text::literal(err.to_string())]),
     }
 }
 

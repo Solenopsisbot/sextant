@@ -69,6 +69,16 @@ def check(client, resources):
                     if phase == 2:
                         # The process can list a previously observed coordinate with its source chunk absent.
                         wait(lambda: observed in recent(), "restored observation in the original save")
+                        command("execute in minecraft:the_nether run tp @s 1.5 140 1.5")
+                        wait(lambda: ctl("state").get("dimension") == "minecraft:the_nether", "Nether entry")
+                        find()
+                        wait(lambda: "No matching landmarks observed here." in recent(), "dimension isolation")
+                        hx, hy, hz = home
+                        command(f"execute in minecraft:overworld run tp @s {hx+.5} {hy} {hz+.5}")
+                        wait(lambda: ctl("state").get("dimension") == "minecraft:overworld", "Overworld return")
+                        find()
+                        wait(lambda: observed in recent() and any(line.startswith("minecraft:beacon at ")
+                             for line in ctl("messages 1")["chat"]), "original dimension restored")
                         move(site)
                         command(f"fill {x} -62 {z} {x} -22 {z} stone")
                         wait(lambda: ctl(f"block {x} -62 {z}")["block"]=="minecraft:stone", "column replaced")

@@ -26,7 +26,7 @@ fn read(path: &Path) -> io::Result<Groups> {
     }
 }
 
-fn load(root: &Path) -> io::Result<Blocks> {
+fn load(root: &Path, skip_damaged: bool) -> io::Result<Blocks> {
     let files = match fs::read_dir(root) {
         Ok(files) => files,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Blocks::default()),
@@ -44,7 +44,10 @@ fn load(root: &Path) -> io::Result<Blocks> {
                     blocks.extend(positions.into_iter().map(|pos| (pos, id.clone())));
                 }
             }
-            Err(err) => eprintln!("Sextant: reading landmark region {}: {err}", path.display()),
+            Err(err) if skip_damaged => {
+                eprintln!("Sextant: reading landmark region {}: {err}", path.display())
+            }
+            Err(err) => return Err(err),
         }
     }
     Ok(blocks)
@@ -108,7 +111,7 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn open(root: PathBuf) -> (Self, Blocks) {
-        let blocks = load(&root).unwrap_or_else(|err| {
+        let blocks = load(&root, true).unwrap_or_else(|err| {
             eprintln!("Sextant: reading landmark cache {}: {err}", root.display());
             Blocks::default()
         });
@@ -136,6 +139,21 @@ impl Store {
         }
     }
 
+    pub(super) fn flush(&mut self) -> io::Result<()> {
+        self.collect_writer();
+        self.dirty = save(&self.root, std::mem::take(&mut self.dirty));
+        if self.dirty.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("landmark region write failed"))
+        }
+    }
+
+    pub(super) fn reload(&mut self) -> io::Result<Blocks> {
+        self.flush()?;
+        load(&self.root, false)
+    }
+
     pub(super) fn tick(&mut self) {
         if self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
             return;
@@ -152,10 +170,7 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        self.collect_writer();
-        if !self.dirty.is_empty() {
-            save(&self.root, std::mem::take(&mut self.dirty));
-        }
+        let _ = self.flush();
     }
 }
 
@@ -185,7 +200,7 @@ mod tests {
         c.changed(pos(0), Some("minecraft:hopper".into()));
         drop(c);
         assert_eq!(
-            load(&root).unwrap(),
+            load(&root, false).unwrap(),
             Blocks::from([
                 (pos(0), "minecraft:hopper".into()),
                 (pos(1), "minecraft:furnace".into())

@@ -175,9 +175,7 @@ be toggled directly, for example `#allowBreak`. Use `#followRadius 6` to assign 
 `set list` lists every supported setting, while `modified` and `set modified` list settings that differ from
 their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes the current settings file, and
 `setting` and `settings` are aliases for the settings listing.
-`repack` invalidates active routes for fresh loaded-world planning, `reloadall` reloads settings and replans, and
-`gc` compacts transient route state and replans the current goal,
-`saveall` persists settings and waypoints. `render` resends nearby loaded chunks through Sunrise's authoritative
+`repack` queues the loaded chunks within view distance for a full-height landmark survey and replans the current route. It starts at the player's height and spreads work over game ticks. `saveall` flushes the active player's landmark regions for this dimension and persists settings. `reloadall` flushes pending observations, rereads those regions and the settings file, and replans. `gc` compacts transient route state and replans the current goal. `render` resends nearby loaded chunks through Sunrise's authoritative
 server chunk path, fixing stale client chunk visuals without restarting the world.
 Common Baritone aliases are accepted, including `p`/`paws`, `r`/`unpause`/`unpaws`, `c`, `forward`, `highway`,
 `waypoints`, `wp`, `selection`, `s`, `process`, `default`, `destroy`, `mod`, and `modifiedsettings`. `paused` reports the current pause state.
@@ -219,6 +217,8 @@ python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --res
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmarks.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_landmark_restart.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_cache_commands.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

@@ -749,6 +749,20 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     let _ = client.chat_line(text);
                 }
             }
+            RequestKind::Command { name, args }
+                if args.is_empty()
+                    && matches!(name.as_str(), "repack" | "saveall" | "reloadall") =>
+            {
+                apply_command(&name, &args, None, None);
+                let text = landmarks::maintenance(
+                    client,
+                    event.player,
+                    None,
+                    &name,
+                    client.graphics_options().render_distance,
+                );
+                let _ = client.chat_line(text);
+            }
             RequestKind::Command { name, args } if name == "find" => {
                 let report = landmarks::find(client, event.player, None, &args);
                 for text in landmarks::messages(&report) {
@@ -1310,6 +1324,20 @@ fn tick_server_player_inner(
                 if let Err(text) = replacement::start(server, Some(player_id), &args) {
                     let _ = event.player.tell(server, text);
                 }
+            }
+            RequestKind::Command { name, args }
+                if args.is_empty()
+                    && matches!(name.as_str(), "repack" | "saveall" | "reloadall") =>
+            {
+                apply_command(&name, &args, Some(player_id), None);
+                let text = landmarks::maintenance(
+                    server,
+                    event.player,
+                    Some(player_id),
+                    &name,
+                    server.server_view_distance().unwrap_or(2),
+                );
+                let _ = event.player.tell(server, text);
             }
             RequestKind::Command { name, args } if name == "find" => {
                 let report = landmarks::find(server, event.player, Some(player_id), &args);
