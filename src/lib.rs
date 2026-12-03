@@ -1002,7 +1002,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
 fn active_client_break_target() -> Option<(Position, Option<String>)> {
     match &*active_task().borrow() {
         Some(ActiveTask::Mine { search, .. }) => search
-            .target
+            .confirmed_target()
             .map(|target| (target, Some(search.block.clone()))),
         Some(ActiveTask::ClearArea {
             target: Some(target),
@@ -1740,14 +1740,17 @@ fn resolve_find_task(
                 stop_navigation_for_scope(scope);
             }
             if let Some(target) = search.target {
-                let mined = block_id_at(host, level, target)
-                    .is_some_and(|id| !observation::block_id_matches_any(id, &search.block));
+                let observed = block_id_at(host, level, target);
+                let unconfirmed = search.unconfirmed_id.is_some();
+                let mined = !unconfirmed
+                    && observed
+                        .is_some_and(|id| !observation::block_id_matches_any(id, &search.block));
                 if mined {
                     // A mined floor can disappear before navigation reports arrival again.
                     search.forget_ore(target);
                     *last_mined = Some(mine_quantity::PickupWindow::new(target));
                 }
-                let (heights, distance, undiscovered) = {
+                let (heights, distance, undiscovered, refresh_cache) = {
                     let settings = live_settings();
                     (
                         level
@@ -1756,10 +1759,17 @@ fn resolve_find_task(
                         observation::mining_air_distance(&settings),
                         settings.legit_mine
                             && !search.known_ore(target, settings.legit_mine_include_diagonals),
+                        search.unconfirmed_id.as_deref().is_some_and(|id| {
+                            observed.is_some()
+                                || !settings.chunk_caching
+                                || settings.legit_mine
+                                || !settings.can_break(id)
+                        }),
                     )
                 };
                 if mined
                     || undiscovered
+                    || refresh_cache
                     || heights.is_none_or(|range| !range.contains(&target.y))
                     || distance.is_some_and(|d| {
                         !observation::near_known_air(
@@ -1772,6 +1782,7 @@ fn resolve_find_task(
                     })
                 {
                     search.target = None;
+                    search.unconfirmed_id = None;
                     search.last_scan = None;
                     ACTIVE_GOAL.set(None);
                     stop_navigation_for_scope(scope);
@@ -1861,6 +1872,7 @@ fn resolve_find_task(
             let mut strip_y = None;
             let mut eligible = true;
             if search.target.is_none() {
+                search.unconfirmed_id = None;
                 let mut blacklist = blacklists()
                     .lock()
                     .expect("Sextant blacklist state poisoned")
@@ -1904,16 +1916,31 @@ fn resolve_find_task(
                     SearchMode::Find
                 };
                 search.target =
-                    search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, mode);
-                if !mining
-                    && search.target.is_none()
-                    && !blacklist.contains(observation::block_key(&search.block))
+                    search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, &mode);
+                if search.target.is_none()
+                    && eligible
+                    && settings.chunk_caching
+                    && (!mining || !settings.legit_mine)
                 {
-                    search.target =
-                        landmarks::locations(host, scope, level, current_block, &search.block)
+                    let wanted: Vec<_> = search
+                        .block
+                        .split('\0')
+                        .map(observation::block_key)
+                        .filter(|id| !blacklist.contains(*id))
+                        .collect();
+                    if let Some((pos, id)) =
+                        landmarks::locations(host, scope, level, current_block, &wanted)
                             .into_iter()
-                            .map(|(pos, _)| pos)
-                            .find(|pos| !search.excludes(*pos));
+                            .find(|(pos, _)| {
+                                !search.excludes(*pos)
+                                    && mode.accepts_cached(host, level, *pos, current_block)
+                            })
+                    {
+                        search.target = Some(pos);
+                        if mining && block_id_at(host, level, pos).is_none() {
+                            search.unconfirmed_id = Some(id);
+                        }
+                    }
                 }
             }
             if mining {
@@ -1974,7 +2001,9 @@ fn resolve_find_task(
                 }
                 return;
             };
-            if !mining && block_id_at(host, level, found).is_none() {
+            if search.unconfirmed_id.is_some()
+                || (!mining && block_id_at(host, level, found).is_none())
+            {
                 found
             } else {
                 observation::mining_stance(host, level, current_block, found, &settings)
@@ -2339,7 +2368,7 @@ fn finish_navigation_task() {
 
 fn active_mine_target() -> Option<Position> {
     match *active_task().borrow() {
-        Some(ActiveTask::Mine { ref search, .. }) => search.target,
+        Some(ActiveTask::Mine { ref search, .. }) => search.confirmed_target(),
         Some(ActiveTask::Tunnel {
             target: Some(target),
             ..

@@ -41,7 +41,7 @@ pub fn find_block(
         center,
         radius,
         blacklist,
-        SearchMode::Mine {
+        &SearchMode::Mine {
             sight: legit_mine.then_some(OreSight {
                 eye: Some([
                     center.x as f64 + 0.5,
@@ -76,6 +76,29 @@ pub(crate) enum SearchMode {
     Find,
 }
 
+impl SearchMode {
+    pub(crate) fn accepts_cached(
+        &self,
+        host: &dyn Host,
+        level: LevelRef,
+        pos: Position,
+        center: Position,
+    ) -> bool {
+        match self {
+            Self::Find => true,
+            Self::Mine {
+                heights,
+                air_distance,
+                sight,
+            } => {
+                sight.is_none()
+                    && heights.contains(&pos.y)
+                    && air_distance.is_none_or(|d| near_known_air(host, level, pos, center, d))
+            }
+        }
+    }
+}
+
 pub(crate) fn mining_air_distance(settings: &NavigationSettings) -> Option<i32> {
     settings
         .allow_only_exposed_ores
@@ -95,6 +118,8 @@ pub(crate) fn mining_heights(
 pub(crate) struct BlockSearch {
     pub(crate) block: String,
     pub(crate) target: Option<Position>,
+    // The block must be observed again before a mining action can use this target.
+    pub(crate) unconfirmed_id: Option<Arc<str>>,
     pub(crate) last_scan: Option<Instant>,
     // Tick snapshots share the exclusions until a new failure changes them.
     rejected: Arc<HashSet<Position>>,
@@ -121,6 +146,7 @@ impl BlockSearch {
             .is_some_and(|previous| previous != level)
         {
             self.target = None;
+            self.unconfirmed_id = None;
             self.last_scan = None;
             self.rejected = Default::default();
             self.discovered = Default::default();
@@ -136,6 +162,10 @@ impl BlockSearch {
         self.discovered
             .get(&pos)
             .is_some_and(|how| *how == Discovery::Seen || diagonals)
+    }
+
+    pub(crate) fn confirmed_target(&self) -> Option<Position> {
+        self.target.filter(|_| self.unconfirmed_id.is_none())
     }
 
     pub(crate) fn forget_ore(&mut self, pos: Position) {
@@ -164,7 +194,7 @@ impl BlockSearch {
         failed: Position,
         settings: &NavigationSettings,
     ) -> Option<Position> {
-        let target = self.target?;
+        let target = self.confirmed_target()?;
         Arc::make_mut(&mut self.failed_stances).push(failed);
         select_stance(host, level, current, target, settings, &self.failed_stances)
     }
@@ -176,7 +206,7 @@ impl BlockSearch {
         center: Position,
         radius: i32,
         blacklist: &HashSet<String>,
-        mode: SearchMode,
+        mode: &SearchMode,
     ) -> Option<Position> {
         self.failed_stances = Arc::default();
         let mut vein =
@@ -191,7 +221,7 @@ impl BlockSearch {
         };
         let mut low = center.y.saturating_sub(radius);
         let mut high = center.y.saturating_add(radius);
-        if let SearchMode::Mine { heights, .. } = &mode {
+        if let SearchMode::Mine { heights, .. } = mode {
             low = low.max(*heights.start());
             high = high.min(*heights.end());
         }
@@ -223,14 +253,14 @@ impl BlockSearch {
                         if let SearchMode::Mine {
                             air_distance: Some(distance),
                             ..
-                        } = &mode
+                        } = mode
                             && !near_known_air(host, level, pos, center, *distance)
                         {
                             continue;
                         }
                         if let SearchMode::Mine {
                             sight: Some(sight), ..
-                        } = &mode
+                        } = mode
                         {
                             if self.discovered.get(&pos) != Some(&Discovery::Seen)
                                 && sight.eye.is_some_and(|eye| {

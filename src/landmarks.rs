@@ -57,6 +57,10 @@ fn tracked(id: &str) -> bool {
     let Some(name) = id.strip_prefix("minecraft:") else {
         return false;
     };
+    tracked_key(name)
+}
+
+fn tracked_key(name: &str) -> bool {
     matches!(
         name,
         "ender_chest"
@@ -442,9 +446,9 @@ pub(super) fn locations(
     scope: Option<u128>,
     level: LevelRef,
     center: Position,
-    block: &str,
+    wanted: &[&str],
 ) -> Vec<(Position, Arc<str>)> {
-    if !crate::live_settings().chunk_caching {
+    if !wanted.iter().any(|id| tracked_key(id)) {
         return Vec::new();
     }
     let Some(slot) = current((scope, level)) else {
@@ -453,10 +457,7 @@ pub(super) fn locations(
     let Some(cache) = slot.get() else {
         return Vec::new();
     };
-    cache
-        .lock()
-        .unwrap()
-        .matches(host, level, center, &[block_key(block)])
+    cache.lock().unwrap().matches(host, level, center, wanted)
 }
 
 pub(super) fn find(

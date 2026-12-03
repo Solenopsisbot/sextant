@@ -67,6 +67,29 @@ def check_landmarks(ctl, command, send, wait, origin, container="chest", machine
     send(f"find {container}")
     wait(lambda: "No matching landmarks" in messages(1), "invalidate stale coordinate")
 
+    command(f"setblock {x+5} {y-1} {z} {container}")
+    wait(lambda: block(5)["block"] == f"minecraft:{container}", "restore mining target")
+    send(f"find {container}")
+    wait(lambda: chest in messages(2), "record mining target")
+    move(far)
+    wait(lambda: not block(5)["loaded"], "mining target unloaded")
+    send("set exploreForBlocks false")
+    send(f"blacklist add {machine}")
+    send(f"mine {machine} {container}")
+    wait(lambda: ctl("state")["player"]["position"][0] < x+far-1,
+         "mine approaches its second requested block using the cache")
+
+    def mined():
+        state = block(5)
+        return (state["loaded"] and state["block"] == "minecraft:air"
+                and abs(ctl("state")["player"]["position"][0] - (x+5)) < 7)
+
+    wait(mined, "mine confirmed block after reload")
+    send("stop")
+    assert block(11)["block"] == f"minecraft:{machine}", "mined blacklisted landmark"
+    send(f"blacklist remove {machine}")
+    send("set exploreForBlocks true")
+
 
 def verify(game, path, host_path=None):
     def ctl(line):
@@ -95,4 +118,4 @@ def verify(game, path, host_path=None):
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantLandmarks")
-    print("Verified landmark lookup, unload, return navigation and stale-record removal.")
+    print("Verified landmark lookup, unload, return navigation and cache-guided mining after unload.")
