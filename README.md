@@ -59,8 +59,8 @@ selects the nearest unloaded chunk in deterministic rings around its origin, and
 current loaded column. `explore x z` uses an explicit exploration origin while retaining the current player height.
 `explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
 `[{"x":0,"z":0}]`. Listed chunks are skipped in normal mode, while `invert` restricts exploration to listed chunks.
-`blacklist` stops the current find or mine block type, while `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` scope excluded
-find and mine targets to the submitting player. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
+When a route to a block fails, Sextant tries another standing position with a clear view. If it exhausts those approaches, `mine` skips that block and tries the next matching ore. `goto <block>` and `find` skip its connected vein. These exclusions last for the current job and level. Set `blacklistClosestOnFailure` to false to end the job on a route failure. A search that runs out of its node budget keeps its target.
+Use bare `blacklist` to skip the current target manually. The explicit `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` forms manage the submitting player’s excluded block types. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
 or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint list`
 for the current process. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
 and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints persist atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
@@ -175,6 +175,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_target_recovery.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_shafts.py --client /path/to/sunrise-client --resources /path/to/resources

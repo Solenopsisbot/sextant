@@ -111,6 +111,8 @@ pub struct NavigationSettings {
     pub allow_water: bool,
     #[serde(rename = "allowLava")]
     pub allow_lava: bool,
+    #[serde(rename = "blacklistClosestOnFailure")]
+    pub blacklist_closest_on_failure: bool,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
@@ -173,6 +175,7 @@ impl Default for NavigationSettings {
             allow_diagonal_descend: false,
             allow_water: false,
             allow_lava: false,
+            blacklist_closest_on_failure: true,
             legit_mine: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
@@ -317,6 +320,9 @@ impl NavigationSettings {
             "allowDiagonalDescend" => Some(SettingValue::Bool(self.allow_diagonal_descend)),
             "allowWater" => Some(SettingValue::Bool(self.allow_water)),
             "allowLava" => Some(SettingValue::Bool(self.allow_lava)),
+            "blacklistClosestOnFailure" => {
+                Some(SettingValue::Bool(self.blacklist_closest_on_failure))
+            }
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
@@ -393,6 +399,9 @@ impl NavigationSettings {
             }
             ("allowWater", SettingValue::Bool(value)) => self.allow_water = value,
             ("allowLava", SettingValue::Bool(value)) => self.allow_lava = value,
+            ("blacklistClosestOnFailure", SettingValue::Bool(value)) => {
+                self.blacklist_closest_on_failure = value
+            }
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
             ("maxFallHeightNoWater", SettingValue::Number(value))
                 if value.is_finite()
@@ -486,6 +495,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowDiagonalDescend",
     "allowWater",
     "allowLava",
+    "blacklistClosestOnFailure",
     "legitMine",
     "maxFallHeightNoWater",
     "maxSearchNodes",

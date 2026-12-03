@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
 
 use mod_api::HostBlockStates;
 use mod_api::{Host, LevelRef};
@@ -33,41 +35,131 @@ pub fn find_block(
     blacklist: &HashSet<String>,
     legit_mine: bool,
 ) -> Option<Position> {
-    let mut nearest = None;
-    let mut nearest_distance = i64::MAX;
-    for x in center.x - radius..=center.x + radius {
-        for y in center.y - radius..=center.y + radius {
-            for z in center.z - radius..=center.z + radius {
-                let position = Position { x, y, z };
-                let Some(block) = level.block(host, [x, y, z]) else {
-                    continue;
-                };
-                let Some(id) = block.id(host) else {
-                    continue;
-                };
-                if !block_id_matches_any(id, wanted_id) {
-                    continue;
-                }
-                if blacklist.contains(block_key(id)) {
-                    continue;
-                }
-                if legit_mine && !has_known_air_face(host, level, position) {
-                    continue;
-                }
-                let distance = i64::from((x - center.x).abs())
-                    + i64::from((y - center.y).abs())
-                    + i64::from((z - center.z).abs());
-                if distance < nearest_distance {
-                    nearest = Some(position);
-                    nearest_distance = distance;
+    BlockSearch::new(wanted_id).nearest(
+        host,
+        level,
+        center,
+        radius,
+        blacklist,
+        SearchMode::Mine {
+            exposed: legit_mine,
+        },
+    )
+}
+
+pub(crate) enum SearchMode {
+    Mine { exposed: bool },
+    Find,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BlockSearch {
+    pub(crate) block: String,
+    pub(crate) target: Option<Position>,
+    pub(crate) last_scan: Option<Instant>,
+    // Tick snapshots share the exclusions until a new failure changes them.
+    rejected: Arc<HashSet<Position>>,
+    failed_stances: Arc<Vec<Position>>,
+    level: Option<LevelRef>,
+}
+
+impl BlockSearch {
+    pub(crate) fn new(block: impl Into<String>) -> Self {
+        Self {
+            block: block.into(),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn enter_level(&mut self, level: LevelRef) -> bool {
+        if self
+            .level
+            .replace(level)
+            .is_some_and(|previous| previous != level)
+        {
+            self.target = None;
+            self.last_scan = None;
+            self.rejected = Default::default();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn reject(&mut self) -> bool {
+        let Some(target) = self.target.take() else {
+            return false;
+        };
+        Arc::make_mut(&mut self.rejected).insert(target);
+        true
+    }
+
+    pub(crate) fn alternate_stance(
+        &mut self,
+        host: &dyn Host,
+        level: LevelRef,
+        current: Position,
+        failed: Position,
+        settings: &NavigationSettings,
+    ) -> Option<Position> {
+        let target = self.target?;
+        Arc::make_mut(&mut self.failed_stances).push(failed);
+        select_stance(host, level, current, target, settings, &self.failed_stances)
+    }
+
+    pub(crate) fn nearest(
+        &mut self,
+        host: &dyn Host,
+        level: LevelRef,
+        center: Position,
+        radius: i32,
+        blacklist: &HashSet<String>,
+        mode: SearchMode,
+    ) -> Option<Position> {
+        self.failed_stances = Arc::default();
+        let mut vein =
+            (matches!(mode, SearchMode::Find) && !self.rejected.is_empty()).then(HashSet::new);
+        let rank = |p: Position| {
+            (
+                u64::from(center.x.abs_diff(p.x))
+                    + u64::from(center.y.abs_diff(p.y))
+                    + u64::from(center.z.abs_diff(p.z)),
+                p,
+            )
+        };
+        let mut best = None;
+        for x in center.x.saturating_sub(radius)..=center.x.saturating_add(radius) {
+            for y in center.y.saturating_sub(radius)..=center.y.saturating_add(radius) {
+                for z in center.z.saturating_sub(radius)..=center.z.saturating_add(radius) {
+                    let pos = Position { x, y, z };
+                    let Some(id) = level.block(host, [x, y, z]).and_then(|b| b.id(host)) else {
+                        continue;
+                    };
+                    if !block_id_matches_any(id, &self.block) || blacklist.contains(block_key(id)) {
+                        continue;
+                    }
+                    if let Some(candidates) = &mut vein {
+                        candidates.insert(pos);
+                    } else if !self.rejected.contains(&pos)
+                        && (!matches!(mode, SearchMode::Mine { exposed: true })
+                            || has_known_air_face(host, level, pos))
+                    {
+                        let candidate = rank(pos);
+                        if best.is_none_or(|old| candidate < old) {
+                            best = Some(candidate);
+                        }
+                    }
                 }
             }
         }
+        if let Some(mut candidates) = vein {
+            exclude_connected(&mut candidates, &mut self.rejected);
+            return candidates.into_iter().min_by_key(|pos| rank(*pos));
+        }
+        best.map(|(_, pos)| pos)
     }
-    nearest
 }
 
-fn has_known_air_face(host: &dyn Host, level: LevelRef, position: Position) -> bool {
+fn adjacent(pos: Position) -> impl Iterator<Item = Position> {
     [
         (1, 0, 0),
         (-1, 0, 0),
@@ -77,17 +169,29 @@ fn has_known_air_face(host: &dyn Host, level: LevelRef, position: Position) -> b
         (0, 0, -1),
     ]
     .into_iter()
-    .any(|(x, y, z)| {
-        is_air(
-            host,
-            level,
-            Position {
-                x: position.x.saturating_add(x),
-                y: position.y.saturating_add(y),
-                z: position.z.saturating_add(z),
-            },
-        )
-    })
+    .filter_map(move |(x, y, z)| pos.offset(x, y, z))
+}
+
+// Expand only through matching, loaded blocks. On a later scan, newly visible
+// members touching an excluded vein join it without crossing an air gap.
+fn exclude_connected(candidates: &mut HashSet<Position>, rejected: &mut Arc<HashSet<Position>>) {
+    let mut queue: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|p| rejected.contains(p) || adjacent(*p).any(|n| rejected.contains(&n)))
+        .collect();
+    while let Some(p) = queue.pop() {
+        if candidates.remove(&p) {
+            if !rejected.contains(&p) {
+                Arc::make_mut(rejected).insert(p);
+            }
+            queue.extend(adjacent(p).filter(|n| candidates.contains(n)));
+        }
+    }
+}
+
+fn has_known_air_face(host: &dyn Host, level: LevelRef, position: Position) -> bool {
+    adjacent(position).any(|pos| is_air(host, level, pos))
 }
 
 /// Finds the nearest loaded clearable block in a cubic area around `center`.
@@ -341,13 +445,25 @@ pub(crate) fn mining_stance(
     target: Position,
     settings: &NavigationSettings,
 ) -> Position {
+    select_stance(host, level, current, target, settings, &[])
+        .expect("the unrestricted search includes the block above the target")
+}
+
+fn select_stance(
+    host: &dyn Host,
+    level: LevelRef,
+    current: Position,
+    target: Position,
+    settings: &NavigationSettings,
+    failed: &[Position],
+) -> Option<Position> {
     let above = Position {
         y: target.y.saturating_add(1),
         ..target
     };
     let terrain = WalkTerrain::new(host, level, settings, None);
-    if terrain.tile(above) == Tile::Open {
-        return above;
+    if !failed.contains(&above) && terrain.tile(above) == Tile::Open {
+        return Some(above);
     }
     let block = [target.x, target.y, target.z];
     let center = block.map(|v| f64::from(v) + 0.5);
@@ -369,7 +485,10 @@ pub(crate) fn mining_stance(
             let distance = u64::from(pos.x.abs_diff(current.x))
                 + u64::from(pos.y.abs_diff(current.y))
                 + u64::from(pos.z.abs_diff(current.z));
-            if best.is_some_and(|(d, _)| d <= distance) || terrain.tile(pos) != Tile::Open {
+            if failed.contains(&pos)
+                || best.is_some_and(|(d, _)| d <= distance)
+                || terrain.tile(pos) != Tile::Open
+            {
                 continue;
             }
             let eye = [
@@ -391,7 +510,8 @@ pub(crate) fn mining_stance(
             }
         }
     }
-    best.map_or(above, |(_, pos)| pos)
+    best.map(|(_, pos)| pos)
+        .or_else(|| (!failed.contains(&above)).then_some(above))
 }
 
 pub(crate) fn walk_tile(
@@ -626,6 +746,20 @@ mod tests {
     use super::{
         block_id_matches, block_id_matches_any, crop_name_for_block, crop_spec, is_air_id,
     };
+
+    #[test]
+    fn block_navigation_excludes_connected_matches_as_the_scan_window_moves() {
+        use super::{HashSet, Position, exclude_connected};
+
+        let at = |x, z| Position { x, y: 16, z };
+        let mut skipped = std::sync::Arc::new(HashSet::from([at(1, 2)]));
+        let mut matches = HashSet::from([at(1, 2), at(2, 2), at(2, 3), at(3, 4)]);
+        exclude_connected(&mut matches, &mut skipped);
+        assert_eq!(matches, HashSet::from([at(3, 4)]));
+        let mut next_window = HashSet::from([at(2, 4), at(2, 5), at(6, 2)]);
+        exclude_connected(&mut next_window, &mut skipped);
+        assert_eq!(next_window, HashSet::from([at(6, 2)]));
+    }
 
     #[test]
     fn recognizes_only_vanilla_air_blocks_as_empty() {

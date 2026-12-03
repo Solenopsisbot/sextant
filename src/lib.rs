@@ -10,6 +10,7 @@ pub mod config;
 pub mod control;
 mod follow;
 mod inventory;
+use observation::{BlockSearch, SearchMode};
 use planner::jump_required;
 mod mining;
 pub mod navigation;
@@ -73,15 +74,9 @@ static EXPLORE_FILTERS: OnceLock<Mutex<ExploreFilterScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
-    Find {
-        block: String,
-        target: Option<Position>,
-        last_scan: Option<Instant>,
-    },
+    Find(BlockSearch),
     Mine {
-        block: String,
-        target: Option<Position>,
-        last_scan: Option<Instant>,
+        search: BlockSearch,
         remaining: Option<u32>,
     },
     ClearArea {
@@ -128,6 +123,15 @@ enum ActiveTask {
     Surface {
         target: Option<Position>,
     },
+}
+
+impl ActiveTask {
+    fn block_search(&mut self) -> Option<&mut BlockSearch> {
+        match self {
+            Self::Mine { search, .. } | Self::Find(search) => Some(search),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -363,29 +367,6 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
     );
     event
         .commands
-        .push(
-            Command::new("sextant goto <block:word>").executes(|_host, _source, invocation| {
-                let Some(CommandArgumentValue::String(block)) = invocation.argument("block") else {
-                    return Err(Box::new(Text::translate(
-                        "sextant.command.invalid",
-                        Vec::new(),
-                    )));
-                };
-                let Some(player) = invocation.player() else {
-                    return Err(player_required());
-                };
-                enqueue_server_request(
-                    player.uuid(),
-                    RequestKind::Command {
-                        name: "goto".to_owned(),
-                        args: vec![block.clone()],
-                    },
-                );
-                Ok(0)
-            }),
-        );
-    event
-        .commands
         .push(Command::new("sextant goto <x:number> <z:number>").executes(
             |_host, _source, invocation| {
                 let Some(player) = invocation.player() else {
@@ -543,7 +524,11 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
             }));
     }
     for usage in CLIENT_USAGES.iter().copied().filter(|usage| {
-        !usage.starts_with("sextant goto")
+        (!usage.starts_with("sextant goto")
+            || matches!(
+                *usage,
+                "sextant goto <block:word>" | "sextant goto <registry_name:id>"
+            ))
             && !usage.starts_with("sextant build")
             && *usage != "sextant stop"
             && *usage != "sextant goal clear"
@@ -921,11 +906,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
 
 fn active_client_break_target() -> Option<(Position, Option<String>)> {
     match &*active_task().borrow() {
-        Some(ActiveTask::Mine {
-            block,
-            target: Some(target),
-            ..
-        }) => Some((*target, Some(block.clone()))),
+        Some(ActiveTask::Mine { search, .. }) => search
+            .target
+            .map(|target| (target, Some(search.block.clone()))),
         Some(ActiveTask::Farm {
             crop,
             target_crop,
@@ -1505,10 +1488,19 @@ fn resolve_find_task(
         }
         return;
     }
+    let Some(level) = level else { return };
+    if task_slot
+        .borrow_mut()
+        .as_mut()
+        .and_then(ActiveTask::block_search)
+        .is_some_and(|s| s.enter_level(level))
+    {
+        ACTIVE_GOAL.set(None);
+        stop_navigation_for_scope(scope);
+    }
     if ACTIVE_GOAL.get().is_some() {
         return;
     }
-    let Some(level) = level else { return };
     let current_block = Position {
         x: current[0].floor() as i32,
         y: current[1].floor() as i32,
@@ -1521,47 +1513,39 @@ fn resolve_find_task(
     let settings = navigation_settings();
     let mining = matches!(task, ActiveTask::Mine { .. });
     let goal = match task {
-        ActiveTask::Find {
-            block,
-            target,
-            last_scan,
-        }
-        | ActiveTask::Mine {
-            block,
-            target,
-            last_scan,
-            ..
-        } => {
-            if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+        ActiveTask::Find(search) | ActiveTask::Mine { search, .. } => {
+            if search
+                .last_scan
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(250))
+            {
                 return;
             }
-            *last_scan = Some(Instant::now());
-            if target.is_none() {
+            search.last_scan = Some(Instant::now());
+            if search.target.is_none() {
                 let mut blacklist = blacklists()
                     .lock()
                     .expect("Sextant blacklist state poisoned")
                     .get(&scope)
                     .cloned()
                     .unwrap_or_default();
-                if mining {
+                let mode = if mining {
                     blacklist.extend(
-                        block
+                        search
+                            .block
                             .split('\0')
                             .filter(|id| !settings.can_break(id))
                             .map(|id| observation::block_key(id).to_owned()),
                     );
-                }
-                *target = observation::find_block(
-                    host,
-                    level,
-                    current_block,
-                    FIND_RADIUS,
-                    block,
-                    &blacklist,
-                    mining && settings.legit_mine,
-                );
+                    SearchMode::Mine {
+                        exposed: settings.legit_mine,
+                    }
+                } else {
+                    SearchMode::Find
+                };
+                search.target =
+                    search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, mode);
             }
-            let Some(found) = *target else {
+            let Some(found) = search.target else {
                 return;
             };
             observation::mining_stance(host, level, current_block, found, &settings)
@@ -1737,6 +1721,23 @@ fn resolve_find_task(
     ACTIVE_GOAL.set(Some(goal.into()));
 }
 
+fn reject_search_target(try_another: bool) -> bool {
+    let slot = active_task();
+    let mut task = slot.borrow_mut();
+    let Some(search) = task.as_mut().and_then(ActiveTask::block_search) else {
+        return false;
+    };
+    if !search.reject() {
+        return false;
+    }
+    ACTIVE_GOAL.set(None);
+    if !try_another {
+        *task = None;
+        ACTIVE_PATHING.set(false);
+    }
+    true
+}
+
 // Discard a stale scan without crediting a denied block toward a requested count.
 fn skip_denied_target() {
     ACTIVE_GOAL.set(None);
@@ -1745,7 +1746,10 @@ fn skip_denied_target() {
     match task.as_mut() {
         Some(
             ActiveTask::Mine {
-                target, last_scan, ..
+                search: BlockSearch {
+                    target, last_scan, ..
+                },
+                ..
             }
             | ActiveTask::Farm {
                 target, last_scan, ..
@@ -1773,10 +1777,10 @@ fn finish_block_task() {
     let mut task = task_slot.borrow_mut();
     match task.as_mut() {
         Some(ActiveTask::Mine {
-            target,
-            last_scan,
+            search: BlockSearch {
+                target, last_scan, ..
+            },
             remaining,
-            ..
         }) => {
             if let Some(remaining) = remaining {
                 if *remaining <= 1 {
@@ -1818,7 +1822,7 @@ fn finish_block_task() {
             *target = None;
             *last_scan = None;
         }
-        Some(ActiveTask::Find { .. }) => *task = None,
+        Some(ActiveTask::Find(_)) => *task = None,
         Some(ActiveTask::Tunnel {
             height,
             width,
@@ -1845,7 +1849,7 @@ fn finish_navigation_task() {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
     match task.as_mut() {
-        Some(ActiveTask::Find { .. } | ActiveTask::Surface { .. } | ActiveTask::Build { .. }) => {
+        Some(ActiveTask::Find(_) | ActiveTask::Surface { .. } | ActiveTask::Build { .. }) => {
             *task = None;
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
@@ -1859,10 +1863,7 @@ fn finish_navigation_task() {
 
 fn active_mine_target() -> Option<Position> {
     match *active_task().borrow() {
-        Some(ActiveTask::Mine {
-            target: Some(target),
-            ..
-        }) => Some(target),
+        Some(ActiveTask::Mine { ref search, .. }) => search.target,
         Some(ActiveTask::Tunnel {
             target: Some(target),
             ..
@@ -2277,6 +2278,7 @@ fn planned_step(
         && (player.has_enough_food(host) == Some(true) || player.may_fly(host) == Some(true));
     let mut terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
     terrain.bridges = client_placement && settings.allow_place;
+    let mut unreachable = false;
     let (_, step) = engine.advance(
         current_block,
         grounded,
@@ -2286,11 +2288,33 @@ fn planned_step(
             if terrain.bridges {
                 grid.placement_budget = bridge::budget(host, player, &settings);
             }
-            planner.search(&grid, current_block, goal, window_radius, line)
+            let result = planner.search(&grid, current_block, goal, window_radius, line);
+            unreachable = grounded
+                && grid.is_open(current_block)
+                && matches!(
+                    result,
+                    Err(PlanError::Unreachable | PlanError::BlockedEndpoint)
+                );
+            result
         },
         |next| terrain.tile(next),
         |from| terrain.shaft(from),
     );
+    if unreachable && let Goal::Toward(Coordinates::Position(failed)) = target {
+        let alternate = active_task()
+            .borrow_mut()
+            .as_mut()
+            .and_then(ActiveTask::block_search)
+            .and_then(|search| {
+                search.alternate_stance(host, level, current_block, failed, &settings)
+            });
+        if let Some(stance) = alternate {
+            ACTIVE_GOAL.set(Some(stance.into()));
+            engine.stop();
+        } else if reject_search_target(settings.blacklist_closest_on_failure) {
+            engine.stop();
+        }
+    }
     match step {
         NavigationStep::Bridge { from, to } => PlayerStep::Bridge { from, to },
         NavigationStep::Break(block) => PlayerStep::Break(block),
@@ -2441,7 +2465,7 @@ fn active_task_name() -> Option<String> {
     let task = task_slot.borrow();
     Some(
         match task.as_ref()? {
-            ActiveTask::Find { .. } => "find",
+            ActiveTask::Find(_) => "find",
             ActiveTask::Mine { .. } => "mine",
             ActiveTask::ClearArea { .. } => "cleararea",
             ActiveTask::ClearSelection { .. } => "cleararea",
@@ -3027,14 +3051,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             stop_navigation_for_scope(scope);
         }
         "find" if args.len() == 1 => {
-            begin_task_for_scope(
-                ActiveTask::Find {
-                    block: args[0].clone(),
-                    target: None,
-                    last_scan: None,
-                },
-                scope,
-            );
+            begin_task_for_scope(ActiveTask::Find(BlockSearch::new(args[0].clone())), scope);
         }
         "goto" | "go" if !args.is_empty() => {
             if let Some(goal) = parse_coordinate_goal(args, current) {
@@ -3043,40 +3060,17 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
                 if let Some(target) = waypoint_position(scope, name) {
                     begin_goal_for_scope(target, scope);
                 } else {
-                    begin_task_for_scope(
-                        ActiveTask::Find {
-                            block: name.clone(),
-                            target: None,
-                            last_scan: None,
-                        },
-                        scope,
-                    );
+                    begin_task_for_scope(ActiveTask::Find(BlockSearch::new(name.clone())), scope);
                 }
             }
         }
-        "mine" if !args.is_empty() => {
+        "mine" | "destroy" if !args.is_empty() => {
             let Some((block, remaining)) = mine_arguments(args) else {
                 return;
             };
             begin_task_for_scope(
                 ActiveTask::Mine {
-                    block,
-                    target: None,
-                    last_scan: None,
-                    remaining,
-                },
-                scope,
-            );
-        }
-        "destroy" if !args.is_empty() => {
-            let Some((block, remaining)) = mine_arguments(args) else {
-                return;
-            };
-            begin_task_for_scope(
-                ActiveTask::Mine {
-                    block,
-                    target: None,
-                    last_scan: None,
+                    search: BlockSearch::new(block),
                     remaining,
                 },
                 scope,
@@ -3098,15 +3092,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             );
         }
         "blacklist" if args.is_empty() => {
-            let block = active_task().borrow().as_ref().and_then(|task| match task {
-                ActiveTask::Find { block, .. } | ActiveTask::Mine { block, .. } => {
-                    Some(block.clone())
-                }
-                _ => None,
-            });
-            if let Some(block) = block {
-                apply_blacklist_command(&[block], scope);
-                ACTIVE_GOAL.set(None);
+            if reject_search_target(true) {
                 stop_navigation_for_scope(scope);
             }
         }
@@ -3870,7 +3856,23 @@ fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
         .lock()
         .expect("Sextant blacklist state poisoned");
     if action == "add" {
-        blacklists.entry(scope).or_default().insert(block);
+        let inserted = blacklists.entry(scope).or_default().insert(block.clone());
+        drop(blacklists);
+        if inserted
+            && let Some(search) = active_task()
+                .borrow_mut()
+                .as_mut()
+                .and_then(ActiveTask::block_search)
+            && search
+                .block
+                .split('\0')
+                .any(|id| observation::block_key(id) == block)
+        {
+            search.target = None;
+            search.last_scan = None;
+            ACTIVE_GOAL.set(None);
+            stop_navigation_for_scope(scope);
+        }
     } else {
         let empty = blacklists.get_mut(&scope).is_some_and(|entries| {
             entries.remove(&block);
@@ -4241,6 +4243,10 @@ fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
 }
 
 fn mine_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
+    // Brigadier supplies the block list as one greedy argument. Chat and the
+    // remote API can supply its words separately.
+    let words: Vec<_> = args.iter().flat_map(|arg| arg.split_whitespace()).collect();
+    let args = words.as_slice();
     let first_count = args.first().and_then(|value| value.parse::<u32>().ok());
     let last_count = args.last().and_then(|value| value.parse::<u32>().ok());
     let (blocks, count) = match (first_count, last_count) {
@@ -5111,11 +5117,12 @@ mod tests {
 
     #[test]
     fn denied_mining_target_is_rescanned_without_consuming_a_requested_block() {
+        let mut search = BlockSearch::new("dirt");
+        search.target = Some(Position { x: 1, y: 2, z: 3 });
+        search.last_scan = Some(Instant::now());
         let task = ActiveTask::Mine {
-            block: "dirt".into(),
+            search,
             remaining: Some(1),
-            target: Some(Position { x: 1, y: 2, z: 3 }),
-            last_scan: Some(Instant::now()),
         };
         active_task().replace(Some(task));
         skip_denied_target();
@@ -5123,8 +5130,11 @@ mod tests {
             &*active_task().borrow(),
             Some(ActiveTask::Mine {
                 remaining: Some(1),
-                target: None,
-                last_scan: None,
+                search: BlockSearch {
+                    target: None,
+                    last_scan: None,
+                    ..
+                },
                 ..
             })
         ));
@@ -5429,33 +5439,38 @@ mod tests {
 
     #[test]
     fn repeating_block_tasks_advance_to_a_new_target() {
+        let mut search = BlockSearch::new("minecraft:stone");
+        search.target = Some(Position { x: 1, y: 2, z: 3 });
+        search.last_scan = Some(Instant::now());
         active_task().replace(Some(ActiveTask::Mine {
-            block: "minecraft:stone".to_owned(),
-            target: Some(Position { x: 1, y: 2, z: 3 }),
-            last_scan: Some(Instant::now()),
+            search,
             remaining: None,
         }));
         finish_block_task();
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Mine {
-                target: None,
-                last_scan: None,
+                search: BlockSearch {
+                    target: None,
+                    last_scan: None,
+                    ..
+                },
                 ..
             })
         ));
 
+        let mut search = BlockSearch::new("minecraft:stone");
+        search.target = Some(Position { x: 1, y: 2, z: 3 });
+        search.last_scan = Some(Instant::now());
         active_task().replace(Some(ActiveTask::Mine {
-            block: "minecraft:stone".to_owned(),
-            target: Some(Position { x: 1, y: 2, z: 3 }),
-            last_scan: Some(Instant::now()),
+            search,
             remaining: Some(2),
         }));
         finish_block_task();
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Mine {
-                target: None,
+                search: BlockSearch { target: None, .. },
                 remaining: Some(1),
                 ..
             })
@@ -5604,7 +5619,7 @@ mod tests {
         );
         assert!(matches!(
             *active_task().borrow(),
-            Some(ActiveTask::Find { ref block, .. }) if block == "diamond_ore"
+            Some(ActiveTask::Find(ref search)) if search.block == "diamond_ore"
         ));
 
         waypoints().lock().unwrap().remove(&scope);
