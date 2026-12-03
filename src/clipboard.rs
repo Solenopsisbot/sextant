@@ -52,7 +52,14 @@ pub(super) fn command(
         let Some(copy) = copy else {
             return localized_text("sextant.clipboard.empty", vec![]);
         };
-        return match queue_blueprint(&copy, anchor, scope, &navigation_settings(), |_, _| true) {
+        return match queue_blueprint(
+            &copy,
+            host,
+            anchor,
+            scope,
+            &navigation_settings(),
+            |_, _| true,
+        ) {
             Ok(()) => localized_text("sextant.clipboard.paste", vec![]),
             Err(e) => localized_text("sextant.build.error", vec![Text::literal(e)]),
         };

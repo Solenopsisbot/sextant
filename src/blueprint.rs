@@ -452,22 +452,44 @@ impl Blueprint {
         &self,
         origin: Position,
         high: [bool; 3],
+        transform: crate::transform::Transform,
         include: impl Fn(Position, Position) -> bool,
     ) -> Result<Vec<BuildAction<'_>>, String> {
         let base = self.oriented_origin(origin, high);
-        let coordinate = |i: usize, delta: i32| {
-            i32::try_from(base[i] + i64::from(delta))
+        let bounds = transform.active().then(|| {
+            self.blocks
+                .iter()
+                .fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), cell| {
+                    let p = cell.offset;
+                    (
+                        [lo[0].min(p.x), lo[1].min(p.z)],
+                        [hi[0].max(p.x), hi[1].max(p.z)],
+                    )
+                })
+        });
+        let coordinate = |i: usize, delta: i64| {
+            i32::try_from(base[i] + delta)
                 .map_err(|_| "schematic exceeds the world coordinate range".to_owned())
         };
         let mut actions = Vec::new();
         for cell in &self.blocks {
             let p = cell.offset;
             let position = Position {
-                x: coordinate(0, p.x)?,
-                y: coordinate(1, p.y)?,
-                z: coordinate(2, p.z)?,
+                x: coordinate(0, p.x.into())?,
+                y: coordinate(1, p.y.into())?,
+                z: coordinate(2, p.z.into())?,
             };
             if include(p, position) {
+                let position = if let Some((min, max)) = bounds {
+                    let [x, z] = transform.offset(p, min, max, high);
+                    Position {
+                        x: coordinate(0, x)?,
+                        z: coordinate(2, z)?,
+                        ..position
+                    }
+                } else {
+                    position
+                };
                 actions.push(BuildAction {
                     position,
                     block: &cell.block,
@@ -1003,7 +1025,7 @@ mod tests {
             z: 30,
         };
         let actions = bp
-            .oriented_actions(origin, [true, false, true], |_, _| true)
+            .oriented_actions(origin, [true, false, true], Default::default(), |_, _| true)
             .unwrap();
         assert_eq!(
             actions[0],
@@ -1027,6 +1049,7 @@ mod tests {
                     ..origin
                 },
                 [true, false, false],
+                Default::default(),
                 |_, _| true,
             )
             .is_err()

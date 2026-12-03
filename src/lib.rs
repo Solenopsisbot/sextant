@@ -25,6 +25,7 @@ mod replacement;
 mod selections;
 pub mod server;
 pub mod settings;
+pub mod transform;
 mod waypoints;
 
 pub use blueprint::{Blueprint, BlueprintBlock, BuildAction};
@@ -3154,12 +3155,19 @@ fn start_blueprint(
         .build_only_selection
         .then(|| selections::regions(scope));
     let surface = settings.map_art_mode.then(|| blueprint.map_art_mask());
-    queue_blueprint(&blueprint, origin, scope, &settings, |offset, world| {
-        surface.as_ref().is_none_or(|includes| includes(offset))
-            && regions
-                .as_ref()
-                .is_none_or(|regions| regions.iter().any(|r| r.contains(world)))
-    })
+    queue_blueprint(
+        &blueprint,
+        host,
+        origin,
+        scope,
+        &settings,
+        |offset, world| {
+            surface.as_ref().is_none_or(|includes| includes(offset))
+                && regions
+                    .as_ref()
+                    .is_none_or(|regions| regions.iter().any(|r| r.contains(world)))
+        },
+    )
     .map_err(error)?;
     if regions.as_deref().is_some_and(<[_]>::is_empty) {
         return Err(localized_text("sextant.build.selection_required", vec![]));
@@ -3169,27 +3177,42 @@ fn start_blueprint(
 
 fn queue_blueprint(
     blueprint: &Blueprint,
+    host: &dyn mod_api::Host,
     origin: Position,
     scope: Option<u128>,
     settings: &NavigationSettings,
     include: impl Fn(Position, Position) -> bool,
 ) -> Result<(), String> {
-    let placements: Vec<_> = blueprint
-        .oriented_actions(
-            origin,
-            [
-                settings.schematic_orientation_x,
-                settings.schematic_orientation_y,
-                settings.schematic_orientation_z,
-            ],
-            include,
-        )?
-        .into_iter()
-        .map(|action| BuildPlacement {
+    let transform = transform::Transform::from_settings(settings);
+    let actions = blueprint.oriented_actions(
+        origin,
+        [
+            settings.schematic_orientation_x,
+            settings.schematic_orientation_y,
+            settings.schematic_orientation_z,
+        ],
+        transform,
+        include,
+    )?;
+    let mut palette = HashMap::new();
+    let mut placements = Vec::with_capacity(actions.len());
+    for action in actions {
+        let block = if transform.active() {
+            match palette.entry(action.block) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(transform.block(host, action.block)?)
+                }
+            }
+            .clone()
+        } else {
+            action.block.to_owned()
+        };
+        placements.push(BuildPlacement {
             position: action.position,
-            block: action.block.to_owned(),
-        })
-        .collect();
+            block,
+        });
+    }
     // A successful build supersedes the preceding job even if its mask is empty.
     begin_task_for_scope(
         ActiveTask::Build {

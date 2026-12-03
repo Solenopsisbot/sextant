@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::transform::{Mirror, Rotation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -200,6 +201,10 @@ pub struct NavigationSettings {
     pub build_substitutes: BlockMap,
     #[serde(rename = "buildValidSubstitutes")]
     pub build_valid_substitutes: BlockMap,
+    #[serde(rename = "buildSchematicMirror")]
+    pub build_schematic_mirror: Mirror,
+    #[serde(rename = "buildSchematicRotation")]
+    pub build_schematic_rotation: Rotation,
     #[serde(rename = "schematicFallbackExtension")]
     pub schematic_fallback_extension: SchematicExtension,
     #[serde(rename = "schematicOrientationX")]
@@ -318,6 +323,8 @@ impl Default for NavigationSettings {
             .unwrap(),
             build_substitutes: BlockMap::default(),
             build_valid_substitutes: BlockMap::default(),
+            build_schematic_mirror: Mirror::None,
+            build_schematic_rotation: Rotation::None,
             schematic_fallback_extension: SchematicExtension("schematic".into()),
             schematic_orientation_x: false,
             schematic_orientation_y: false,
@@ -369,6 +376,8 @@ impl Default for NavigationSettings {
 pub enum SettingValue {
     Bool(bool),
     Number(f64),
+    Mirror(Mirror),
+    Rotation(Rotation),
     Extension(SchematicExtension),
     Blocks(BlockList),
     Properties(Arc<[String]>),
@@ -380,6 +389,17 @@ impl std::fmt::Display for SettingValue {
         match self {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Number(n) => write!(f, "{n}"),
+            Self::Mirror(v) => f.write_str(match v {
+                Mirror::None => "NONE",
+                Mirror::FrontBack => "FRONT_BACK",
+                Mirror::LeftRight => "LEFT_RIGHT",
+            }),
+            Self::Rotation(v) => f.write_str(match v {
+                Rotation::None => "NONE",
+                Rotation::Clockwise90 => "CLOCKWISE_90",
+                Rotation::Clockwise180 => "CLOCKWISE_180",
+                Rotation::Counterclockwise90 => "COUNTERCLOCKWISE_90",
+            }),
             Self::Extension(ext) => f.write_str(ext.as_ref()),
             Self::Properties(names) if names.is_empty() => f.write_str("[]"),
             Self::Properties(names) => f.write_str(&names.join(",")),
@@ -416,6 +436,16 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "buildSchematicMirror" => {
+                serde_json::from_value(serde_json::Value::String(text.to_ascii_uppercase()))
+                    .ok()
+                    .map(SettingValue::Mirror)
+            }
+            "buildSchematicRotation" => {
+                serde_json::from_value(serde_json::Value::String(text.to_ascii_uppercase()))
+                    .ok()
+                    .map(SettingValue::Rotation)
+            }
             "schematicFallbackExtension" => SchematicExtension::try_from(text.to_owned())
                 .ok()
                 .map(SettingValue::Extension),
@@ -504,6 +534,8 @@ impl NavigationSettings {
             "buildValidSubstitutes" => {
                 Some(SettingValue::Map(self.build_valid_substitutes.clone()))
             }
+            "buildSchematicMirror" => Some(SettingValue::Mirror(self.build_schematic_mirror)),
+            "buildSchematicRotation" => Some(SettingValue::Rotation(self.build_schematic_rotation)),
             "schematicFallbackExtension" => Some(SettingValue::Extension(
                 self.schematic_fallback_extension.clone(),
             )),
@@ -602,6 +634,10 @@ impl NavigationSettings {
             ("buildSubstitutes", SettingValue::Map(value)) => self.build_substitutes = value,
             ("buildValidSubstitutes", SettingValue::Map(value)) => {
                 self.build_valid_substitutes = value
+            }
+            ("buildSchematicMirror", SettingValue::Mirror(v)) => self.build_schematic_mirror = v,
+            ("buildSchematicRotation", SettingValue::Rotation(v)) => {
+                self.build_schematic_rotation = v
             }
             ("schematicFallbackExtension", SettingValue::Extension(value)) => {
                 self.schematic_fallback_extension = value
@@ -747,6 +783,8 @@ const SETTING_NAMES: &[&str] = &[
     "jumpPenalty",
     "buildSubstitutes",
     "buildValidSubstitutes",
+    "buildSchematicMirror",
+    "buildSchematicRotation",
     "schematicFallbackExtension",
     "schematicOrientationX",
     "schematicOrientationY",

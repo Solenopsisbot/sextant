@@ -94,9 +94,11 @@ A name without an extension first checks for an exact file, then tries `.schemat
 
 Use `#set buildIgnoreDirection true` to accept changes in log axis, horizontal facing, stair shape, top/bottom half, open state, and boolean north/east/south/west/up connections. A dispenser's six-way facing still matters. To choose specific properties by name, use `#set buildIgnoreProperties axis,waterlogged` or send a JSON array through the settings API. Both settings apply to material substitutes as well as the requested block. By default Sextant compares every property. Use `#set buildIgnoreProperties []` to clear the list.
 
-Use `#set buildOnlySelection true` to build only the schematic cells inside your completed selections. The build takes a snapshot of those regions when it starts. The coordinates are inclusive and refer to the placed schematic in the world. Schematic air clears occupied cells inside the regions. Both corners must be set before starting. Clipboard pastes use their own copy and paste anchors. The default is `false`.
+Use `#set buildOnlySelection true` to build only the schematic cells inside your completed selections. The build takes a snapshot of those regions when it starts. The coordinates are inclusive and refer to the schematic at its build origin before any mirror or rotation. Schematic air clears occupied cells inside the regions. Both corners must be set before starting. Clipboard pastes use their own copy and paste anchors. The default is `false`.
 
-For map art, use `#set mapArtMode true` before loading a schematic. Sextant builds the highest non-air block in each column and clears schematic air above it. It preserves everything beneath that block and skips columns made entirely of air. Glass counts as a non-air block. With `buildOnlySelection` enabled, the selection clips this surface in world coordinates. Clipboard pastes retain every copied layer. Map-art mode defaults to `false`.
+For map art, use `#set mapArtMode true` before loading a schematic. Sextant builds the highest non-air block in each column and clears schematic air above it. It preserves everything beneath that block and skips columns made entirely of air. Glass counts as a non-air block. With `buildOnlySelection` enabled, the selection clips this surface at its untransformed world coordinates. Clipboard pastes retain every copied layer. Map-art mode defaults to `false`.
+
+Set `buildSchematicMirror` to `FRONT_BACK` to reverse X or `LEFT_RIGHT` to reverse Z. Then set `buildSchematicRotation` to `CLOCKWISE_90`, `CLOCKWISE_180`, or `COUNTERCLOCKWISE_90`. Both default to `NONE`. A build or clipboard paste mirrors first and rotates second. A quarter turn exchanges width and depth. The low corner stays anchored unless you select a high corner. Selection and map-art masks choose source cells before the transform. Repeated pastes start from the original clipboard.
 
 Set `schematicOrientationX`, `schematicOrientationY`, or `schematicOrientationZ` to true to align that axis's highest included coordinate with the build origin. Other axes retain their file offsets, and the blocks keep their facing. For example, setting only `schematicOrientationY` makes the Y argument to `#build` the top of the schematic.
 
@@ -203,6 +205,7 @@ python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /p
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_replace.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
@@ -218,6 +221,8 @@ python3 tools/test_pillaring.py --client /path/to/sunrise-client --resources /pa
 ```
 
 Append `--lan` to a survival test to run it with a host and a guest. The mining test also has the host direct the guest through a second ore wall.
+
+To compare block-state transforms with your prepared game's vanilla structure tables, run `SEXTANT_TEST_RESOURCES=/path/to/resources cargo test transforms_match_vanilla_structure_tables -- --ignored`.
 
 ## Multiplayer packages
 
