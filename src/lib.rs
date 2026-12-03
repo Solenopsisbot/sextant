@@ -822,6 +822,13 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             jump,
             arrived,
         } => (delta, jump, arrived),
+        PlayerStep::Parkour { delta, launch, yaw } => {
+            if launch {
+                let pitch = rotation.map_or(0.0, |r| r[1]);
+                let _ = client.set_local_rotation(yaw, pitch);
+            }
+            (delta, launch, false)
+        }
         PlayerStep::Bridge { from, to } => {
             set_client_sprint(client, false);
             bridge::place(client, event.player, from, to, previous_bridge);
@@ -839,15 +846,16 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     set_client_sprint(client, should_sprint(&navigation_settings(), delta));
     // Entity.move updates the ground flag. Let vanilla consume the jump input
     // before applying horizontal steering on the following airborne ticks.
-    let moved = if jump && event.player.entity().on_ground(client) == Some(true) {
-        [0.0; 3]
-    } else {
-        client
-            .move_local_player_by([delta[0], 0.0, delta[2]])
-            .ok()
-            .flatten()
-            .unwrap_or([0.0; 3])
-    };
+    let moved =
+        if delta == [0.0; 3] || (jump && event.player.entity().on_ground(client) == Some(true)) {
+            [0.0; 3]
+        } else {
+            client
+                .move_local_player_by([delta[0], 0.0, delta[2]])
+                .ok()
+                .flatten()
+                .unwrap_or([0.0; 3])
+        };
     if arrived {
         if let Some((position, wanted)) = active_client_break_target() {
             if level.is_some_and(|level| {
@@ -1361,6 +1369,7 @@ fn tick_server_player_inner(
             jump,
             arrived,
         } => (delta, jump, arrived),
+        PlayerStep::Parkour { delta, launch, .. } => (delta, launch, false),
         PlayerStep::Bridge { .. } => ([0.0; 3], false, false),
         PlayerStep::Break(block) => {
             set_server_jumping(server, entity, false);
@@ -1394,6 +1403,8 @@ fn tick_server_player_inner(
         {
             entity.set_velocity(server, [delta[0], power, delta[2]]);
         }
+        [0.0; 3]
+    } else if delta == [0.0; 3] {
         [0.0; 3]
     } else {
         entity
@@ -2143,11 +2154,62 @@ enum PlayerStep {
         jump: bool,
         arrived: bool,
     },
+    Parkour {
+        delta: [f64; 3],
+        launch: bool,
+        yaw: f32,
+    },
     Break(Position),
     Bridge {
         from: Position,
         to: Position,
     },
+}
+
+fn parkour_step(
+    current: [f64; 3],
+    from: Position,
+    to: Position,
+    grounded: bool,
+    can_sprint: bool,
+) -> PlayerStep {
+    let dx = f64::from((to.x - from.x).signum());
+    let dz = f64::from((to.z - from.z).signum());
+    // A horizontal correction to the edge can briefly clear on_ground.
+    // Wait there until the jump actually lifts the player.
+    let at_takeoff = block_position(current) == from && current[1] <= f64::from(from.y) + 0.01;
+    let (x, z) = if at_takeoff {
+        (
+            f64::from(from.x) + 0.5 + 0.45 * dx,
+            f64::from(from.z) + 0.5 + 0.45 * dz,
+        )
+    } else {
+        (f64::from(to.x) + 0.5, f64::from(to.z) + 0.5)
+    };
+    let (ox, oz) = (x - current[0], z - current[2]);
+    let distance = ox.hypot(oz);
+    let aligned = at_takeoff && distance < 0.055;
+    let launch = aligned && grounded;
+    let speed = if at_takeoff {
+        0.20
+    } else if can_sprint {
+        0.36
+    } else {
+        0.27
+    };
+    let scale = (speed / distance).min(1.0);
+    let delta = if launch {
+        [dx * speed, 0.0, dz * speed]
+    } else if aligned {
+        [0.0; 3]
+    } else {
+        [ox * scale, 0.0, oz * scale]
+    };
+    PlayerStep::Parkour {
+        delta,
+        launch,
+        yaw: (-dx).atan2(dz).to_degrees() as f32,
+    }
 }
 
 fn client_step(
@@ -2210,6 +2272,9 @@ fn planned_step(
         .needs_segments(current_block, radius)
         .then_some(radius);
     let settings = navigation_settings();
+    let can_sprint = settings.allow_sprint
+        && settings.allow_parkour
+        && (player.has_enough_food(host) == Some(true) || player.may_fly(host) == Some(true));
     let mut terrain = observation::WalkTerrain::new(host, level, &settings, Some(player));
     terrain.bridges = client_placement && settings.allow_place;
     let (_, step) = engine.advance(
@@ -2217,6 +2282,7 @@ fn planned_step(
         grounded,
         |planner, goal, line| {
             let mut grid = terrain.grid(current_block, LOCAL_PLAN_RADIUS, LOCAL_PLAN_RADIUS);
+            grid.sprint_available = can_sprint;
             if terrain.bridges {
                 grid.placement_budget = bridge::budget(host, player, &settings);
             }
@@ -2241,6 +2307,21 @@ fn planned_step(
                     arrived: false,
                 }
             }
+        }
+        NavigationStep::Parkour { from, to } => {
+            if grounded
+                && current_block == from
+                && planner::parkour_needs_sprint(from, to)
+                && !can_sprint
+            {
+                engine.replan();
+                return PlayerStep::Motion {
+                    delta: [0.0; 3],
+                    jump: false,
+                    arrived: false,
+                };
+            }
+            parkour_step(current, from, to, grounded, can_sprint)
         }
         NavigationStep::MoveTo(next) => PlayerStep::Motion {
             delta: navigation::direct_step(current, next),
@@ -5048,6 +5129,21 @@ mod tests {
             })
         ));
         active_task().replace(None);
+    }
+
+    #[test]
+    fn parkour_waits_at_the_aligned_edge_until_the_jump_lifts_off() {
+        let from = Position { x: -3, y: 80, z: 5 };
+        let to = Position { x: 1, ..from };
+        let edge = [-2.05, 80.0, 5.5];
+        let motion = |pos, grounded| match parkour_step(pos, from, to, grounded, true) {
+            PlayerStep::Parkour { delta, launch, .. } => (delta, launch),
+            _ => unreachable!(),
+        };
+        assert_eq!(motion(edge, false), ([0.0; 3], false));
+        assert!(motion(edge, true).1);
+        let (delta, launch) = motion([edge[0], 80.42, edge[2]], false);
+        assert!(delta[0] > 0.0 && !launch);
     }
 
     #[test]

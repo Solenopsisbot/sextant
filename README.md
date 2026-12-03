@@ -43,6 +43,7 @@ Navigation honors the `allowSprint`, `sprintAscends`, `sprintJumping`, `sprintJu
 `followTargetMaxDistance` settings on both logical sides. `legitMine` restricts mining scans to matching blocks with a known air face. Server route engines are scoped per player, so integrated and dedicated servers retain
 independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
+With `allowParkour` and `allowJump` enabled, Sextant can jump straight across up to two empty blocks on level ground. Crossing three empty blocks requires `allowSprint` and enough food to sprint, or flight permission. With `allowParkourAscend` enabled it can land one block higher across one empty block, or two with sprint. It checks the gap, headroom and landing before takeoff, aligns with the edge and steers to the landing center.
 With `allowJump` enabled, Sextant can climb a one-block ledge with clear overhead space. It can walk off a ledge when it observes a clear drop to a supported landing within `maxFallHeightNoWater`. For a goal below the player, `allowDownward` also permits mining the block underfoot. Sextant checks the breaking policy and looks for a solid landing within the fall limit before each mining action. Set `allowDownward` to false to preserve the block underfoot while still allowing ledge drops. The earlier setting name `maxFallHeight` remains accepted.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine [count] <block>...` and `mine <block>... [count]` forms accept several target ids, uses
@@ -177,6 +178,7 @@ To exercise mining and bridging in fresh survival worlds on Linux, point the reg
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_shafts.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_parkour.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_pillaring.py --client /path/to/sunrise-client --resources /path/to/resources
 ```
 

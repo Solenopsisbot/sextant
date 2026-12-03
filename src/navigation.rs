@@ -1,6 +1,6 @@
 use crate::planner::{
     Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route, Shaft, Tile,
-    level_diagonal_clear,
+    level_diagonal_clear, parkour_clear, parkour_span,
 };
 use crate::settings::NavigationSettings;
 
@@ -18,6 +18,7 @@ pub enum NavigationState {
 pub enum NavigationStep {
     Hold,
     MoveTo(Position),
+    Parkour { from: Position, to: Position },
     Break(Position),
     DigDown(Position),
     Bridge { from: Position, to: Position },
@@ -144,10 +145,18 @@ impl NavigationEngine {
         let Some(goal) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
         };
-        // A pillar jump enters the target cell before its floor exists. Keep
-        // the takeoff as the route cursor until the player lands on the new block.
+        // Crossing the landing cell in midair does not finish the movement.
         if !grounded && let Some(route) = &self.route {
             let from = route.positions[self.cursor];
+            if let Some(&to) = route.positions.get(self.cursor + 1)
+                && current != from
+                && parkour_span(from, to).is_some()
+                && (from.x.min(to.x)..=from.x.max(to.x)).contains(&current.x)
+                && (from.z.min(to.z)..=from.z.max(to.z)).contains(&current.z)
+                && (from.y..=from.y.saturating_add(2)).contains(&current.y)
+            {
+                return (self.state(), NavigationStep::Parkour { from, to });
+            }
             if let Some(descent) = route.shafts.get(&from)
                 && current.x == from.x
                 && current.z == from.z
@@ -239,6 +248,15 @@ impl NavigationEngine {
         }
         let next = route.positions.get(self.cursor + 1).copied();
         let from = route.positions[self.cursor];
+        if let Some(to) = next
+            && parkour_span(from, to).is_some()
+        {
+            if tile(from) == Tile::Open && parkour_clear(from, to, &tile) {
+                return (self.state(), NavigationStep::Parkour { from, to });
+            }
+            self.replan();
+            return (self.state(), NavigationStep::Hold);
+        }
         if let Some(planned) = route.shafts.get(&from) {
             if current == from
                 && grounded
@@ -311,6 +329,45 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn parkour_rechecks_clearance_before_takeoff_and_finishes_on_landing() {
+        let at = |x, y| Position { x, y, z: 0 };
+        let from = at(0, 0);
+        let to = at(4, 0);
+        let mut grid = Grid::new();
+        for x in 0..=4 {
+            for y in 0..=2 {
+                grid.set(at(x, y), Tile::Air);
+            }
+        }
+        grid.set(from, Tile::Open);
+        grid.set(to, Tile::Open);
+        let mut engine = NavigationEngine::new(&NavigationSettings {
+            allow_parkour: true,
+            ..Default::default()
+        });
+        engine.set_goal(to.into());
+        let jumping = NavigationStep::Parkour { from, to };
+        assert_eq!(engine.tick(&grid, from).1, jumping);
+        grid.set(at(3, 2), Tile::Blocked);
+        assert_eq!(engine.tick(&grid, from).1, NavigationStep::Hold);
+        grid.set(at(3, 2), Tile::Air);
+        assert_eq!(engine.tick(&grid, from).1, jumping);
+        assert_eq!(
+            engine
+                .advance(
+                    to,
+                    false,
+                    |_, _, _| panic!("jump still in flight"),
+                    |pos| grid.tile(pos),
+                    |_| None
+                )
+                .1,
+            jumping
+        );
+        assert_eq!(engine.tick(&grid, to).1, NavigationStep::Arrived);
     }
 
     #[test]
@@ -514,6 +571,7 @@ mod tests {
                     NavigationStep::Hold => continue,
                     NavigationStep::Bridge { .. }
                     | NavigationStep::Break(_)
+                    | NavigationStep::Parkour { .. }
                     | NavigationStep::DigDown(_) => {
                         panic!("empty highway needs no excavation")
                     }

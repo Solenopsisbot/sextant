@@ -192,6 +192,7 @@ pub struct Grid {
     tiles: HashMap<Position, Tile>,
     pub(crate) shafts: HashMap<Position, Shaft>,
     pub(crate) placement_budget: u32,
+    pub(crate) sprint_available: bool,
 }
 
 impl Grid {
@@ -200,6 +201,7 @@ impl Grid {
             tiles: HashMap::new(),
             shafts: HashMap::new(),
             placement_budget: 0,
+            sprint_available: true,
         }
     }
 
@@ -323,6 +325,30 @@ impl HighwayFrontier {
     }
 }
 
+pub(crate) fn parkour_span(from: Position, to: Position) -> Option<u32> {
+    let [dx, dy, dz] = from.differences(to);
+    let span = dx.max(dz);
+    (dx.min(dz) == 0 && dy <= 1 && to.y >= from.y && (2..=4).contains(&span)).then_some(span)
+}
+
+pub(crate) fn parkour_needs_sprint(from: Position, to: Position) -> bool {
+    parkour_span(from, to).is_some_and(|span| span + u32::from(to.y > from.y) >= 4)
+}
+
+pub(crate) fn parkour_clear(from: Position, to: Position, tile: impl Fn(Position) -> Tile) -> bool {
+    let Some(span) = parkour_span(from, to) else {
+        return false;
+    };
+    let air = |pos: Position| matches!(tile(pos), Tile::Air | Tile::Bridgeable);
+    let dx = (to.x - from.x).signum();
+    let dz = (to.z - from.z).signum();
+    tile(to) == Tile::Open
+        && from.offset(0, 1, 0).is_some_and(air)
+        && to.offset(0, 1, 0).is_some_and(air)
+        && (1..span as i32)
+            .all(|i| (0..=2).all(|dy| from.offset(i * dx, dy, i * dz).is_some_and(air)))
+}
+
 pub(crate) fn jump_required(
     current: Position,
     next: Position,
@@ -335,7 +361,7 @@ pub(crate) fn jump_required(
         u64::from(current.x.abs_diff(next.x)) + u64::from(current.z.abs_diff(next.z));
     let diagonal = current.x != next.x && current.z != next.z;
     (next.y > current.y && (!settings.assume_step || horizontal_distance > 1))
-        || (settings.allow_parkour && !diagonal && next.y == current.y && horizontal_distance == 2)
+        || (settings.allow_parkour && parkour_span(current, next).is_some())
         || (settings.sprint_jumping
             && next.y == current.y
             && (horizontal_distance == 1 || (diagonal && horizontal_distance == 2))
@@ -581,17 +607,29 @@ impl Planner {
             if let Some(next) = grid.fall_target(adjacent, self.settings.max_fall_height) {
                 visit(next);
             }
-            if self.settings.allow_jump
-                && self.settings.allow_parkour
-                && overhead_clear
-                && adjacent.offset(0, 1, 0).is_some_and(|p| grid.is_air(p))
-                && let Some(next) = adjacent.offset(x, 0, z)
-            {
-                visit(next);
-                if self.settings.allow_parkour_ascend
-                    && let Some(raised) = next.offset(0, 1, 0)
-                {
-                    visit(raised);
+            if self.settings.allow_jump && self.settings.allow_parkour && overhead_clear {
+                let max_span = if self.settings.allow_sprint && grid.sprint_available {
+                    4
+                } else {
+                    3
+                };
+                for span in 2..=max_span {
+                    let Some(next) = start.offset(span * x, 0, span * z) else {
+                        break;
+                    };
+                    if parkour_clear(start, next, |p| grid.tile(p)) {
+                        visit(next);
+                    }
+                    if self.settings.allow_parkour_ascend
+                        && span < max_span
+                        && let Some(raised) = next.offset(0, 1, 0)
+                        && parkour_clear(start, raised, |p| grid.tile(p))
+                    {
+                        visit(raised);
+                    }
+                    if !grid.is_air(next) {
+                        break;
+                    }
                 }
             }
         }
@@ -706,7 +744,13 @@ mod tests {
         for p in [start, goal, at(0, 0, 1), at(1, 0, 1), at(2, 0, 1)] {
             grid.set(p, Tile::Open);
         }
-        for p in [at(1, 0, 0), at(0, 1, 0), at(1, 1, 0)] {
+        for p in [
+            at(1, 0, 0),
+            at(0, 1, 0),
+            at(1, 1, 0),
+            at(1, 2, 0),
+            at(2, 1, 0),
+        ] {
             grid.set(p, Tile::Air);
         }
         let mut settings = NavigationSettings {
@@ -972,6 +1016,8 @@ mod tests {
             Tile::Air,
         );
         grid.set(goal, Tile::Open);
+        grid.set(goal.offset(0, 1, 0).unwrap(), Tile::Air);
+        grid.set(start.offset(1, 2, 0).unwrap(), Tile::Air);
         let settings = NavigationSettings::default();
         assert_eq!(
             Planner::from_settings(&settings).plan(&grid, start, goal),
@@ -1005,6 +1051,8 @@ mod tests {
             Tile::Air,
         );
         grid.set(goal, Tile::Open);
+        grid.set(goal.offset(0, 1, 0).unwrap(), Tile::Air);
+        grid.set(start.offset(1, 2, 0).unwrap(), Tile::Air);
         let mut settings = NavigationSettings::default();
         settings.allow_parkour = true;
         assert_eq!(
