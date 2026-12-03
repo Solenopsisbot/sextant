@@ -20,6 +20,7 @@ impl Hooks for SextantMod {
     ) {
         clipboard::forget(Some(event.player));
         landmarks::forget(Some(event.player));
+        explore_filters().lock().unwrap().remove(&Some(event.player));
         selections::clear(Some(event.player));
     }
 

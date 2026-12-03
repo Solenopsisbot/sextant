@@ -48,6 +48,7 @@ fn movement_cost(differences: [u32; 3]) -> i64 {
 pub enum Coordinates {
     Position(Position),
     Column { x: i32, z: i32 },
+    PreferredColumn { x: i32, z: i32, preferred_y: i32 },
     Height { y: i32 },
     Axis { axis_height: i32 },
 }
@@ -56,7 +57,9 @@ impl Coordinates {
     fn differences(self, position: Position) -> [u32; 3] {
         match self {
             Self::Position(target) => position.differences(target),
-            Self::Column { x, z } => [position.x.abs_diff(x), 0, position.z.abs_diff(z)],
+            Self::Column { x, z } | Self::PreferredColumn { x, z, .. } => {
+                [position.x.abs_diff(x), 0, position.z.abs_diff(z)]
+            }
             Self::Height { y } => [0, position.y.abs_diff(y), 0],
             Self::Axis { axis_height } => {
                 let x = position.x.unsigned_abs();
@@ -86,6 +89,7 @@ impl std::fmt::Display for Coordinates {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Position(p) => write!(f, "{} {} {}", p.x, p.y, p.z),
+            Self::PreferredColumn { x, z, preferred_y } => write!(f, "{x} ~{preferred_y} {z}"),
             Self::Column { x, z } => write!(f, "{x} * {z}"),
             Self::Height { y } => write!(f, "* {y} *"),
             Self::Axis { axis_height } => write!(f, "axis {axis_height}"),
@@ -122,6 +126,11 @@ impl Goal {
 
     fn score(self, position: Position) -> i64 {
         match self {
+            Self::Toward(coords @ Coordinates::PreferredColumn { preferred_y, .. }) => {
+                let horizontal = coords.distance(position);
+                // Height biases route choice. Any walkable height in the column satisfies the goal.
+                horizontal + (i64::from(position.y.abs_diff(preferred_y)) * 1000).min(horizontal)
+            }
             Self::Toward(coords) => coords.distance(position),
             Self::Away { away_from } => -away_from.distance(position),
         }

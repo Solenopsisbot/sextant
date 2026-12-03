@@ -291,6 +291,12 @@ pub struct NavigationSettings {
     pub follow_offset_direction: f32,
     #[serde(rename = "followTargetMaxDistance")]
     pub follow_target_max_distance: u32,
+    #[serde(rename = "exploreChunkSetMinimumSize")]
+    pub explore_chunk_set_minimum_size: u32,
+    #[serde(rename = "exploreMaintainY")]
+    pub explore_maintain_y: i32,
+    #[serde(rename = "worldExploringChunkOffset")]
+    pub world_exploring_chunk_offset: i32,
     #[serde(rename = "axisHeight")]
     pub axis_height: i32,
 }
@@ -370,6 +376,9 @@ impl Default for NavigationSettings {
             follow_offset_distance: 0.0,
             follow_offset_direction: 0.0,
             follow_target_max_distance: 0,
+            explore_chunk_set_minimum_size: 10,
+            explore_maintain_y: 64,
+            world_exploring_chunk_offset: 0,
             axis_height: 120,
         }
     }
@@ -487,6 +496,7 @@ impl NavigationSettings {
             || self.block_placement_penalty < 0.0
             || !self.avoid_breaking_multiplier.is_finite()
             || self.avoid_breaking_multiplier < 0.0
+            || self.explore_chunk_set_minimum_size == 0
             || self.max_search_nodes == 0
             || !self.follow_offset_distance.is_finite()
             || self.follow_offset_distance < 0.0
@@ -596,6 +606,13 @@ impl NavigationSettings {
             "followTargetMaxDistance" => {
                 Some(SettingValue::Number(self.follow_target_max_distance as f64))
             }
+            "exploreChunkSetMinimumSize" => Some(SettingValue::Number(
+                self.explore_chunk_set_minimum_size as f64,
+            )),
+            "exploreMaintainY" => Some(SettingValue::Number(self.explore_maintain_y as f64)),
+            "worldExploringChunkOffset" => Some(SettingValue::Number(
+                self.world_exploring_chunk_offset as f64,
+            )),
             "axisHeight" => Some(SettingValue::Number(self.axis_height as f64)),
             _ => None,
         }
@@ -748,6 +765,25 @@ impl NavigationSettings {
             {
                 self.follow_target_max_distance = value as u32
             }
+            ("exploreChunkSetMinimumSize", SettingValue::Number(value))
+                if (1.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.explore_chunk_set_minimum_size = value as u32
+            }
+            ("exploreMaintainY", SettingValue::Number(value))
+                if value.is_finite()
+                    && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
+                self.explore_maintain_y = value as i32
+            }
+            ("worldExploringChunkOffset", SettingValue::Number(value))
+                if value.is_finite()
+                    && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
+                    && value.fract() == 0.0 =>
+            {
+                self.world_exploring_chunk_offset = value as i32
+            }
             ("axisHeight", SettingValue::Number(value))
                 if value.is_finite()
                     && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
@@ -833,6 +869,9 @@ const SETTING_NAMES: &[&str] = &[
     "followOffsetDistance",
     "followOffsetDirection",
     "followTargetMaxDistance",
+    "exploreChunkSetMinimumSize",
+    "exploreMaintainY",
+    "worldExploringChunkOffset",
     "axisHeight",
 ];
 

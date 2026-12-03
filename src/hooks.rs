@@ -11,6 +11,7 @@ impl Hooks for SextantMod {
         _event: &mut mod_api::ClientStoppingEvent,
     ) {
         landmarks::forget(None);
+        explore_filters().lock().unwrap().remove(&None);
     }
 
     fn server_stopping(
@@ -55,6 +56,7 @@ impl Hooks for SextantMod {
         waypoints::reset_client_death();
         clipboard::forget(None);
         landmarks::forget(None);
+        explore_filters().lock().unwrap().remove(&None);
         selections::clear(None);
     }
 
@@ -65,6 +67,10 @@ impl Hooks for SextantMod {
     ) {
         clipboard::forget(Some(event.player));
         landmarks::forget(Some(event.player));
+        explore_filters()
+            .lock()
+            .unwrap()
+            .remove(&Some(event.player));
         selections::clear(Some(event.player));
     }
 

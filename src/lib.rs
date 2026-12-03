@@ -11,6 +11,7 @@ use building::{CellAction, Edit, Supply};
 pub mod commands;
 pub mod config;
 pub mod control;
+mod exploration;
 mod farm;
 mod follow;
 mod inventory;
@@ -90,7 +91,7 @@ static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> =
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
 static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
 type BlacklistScopes = HashMap<Option<u128>, HashSet<String>>;
-type ExploreFilterScopes = HashMap<Option<u128>, ExploreFilter>;
+type ExploreFilterScopes = HashMap<Option<u128>, Arc<exploration::Filter>>;
 
 static BLACKLISTS: OnceLock<Mutex<BlacklistScopes>> = OnceLock::new();
 static EXPLORE_FILTERS: OnceLock<Mutex<ExploreFilterScopes>> = OnceLock::new();
@@ -125,11 +126,7 @@ enum ActiveTask {
     Axis {
         step: [i32; 3],
     },
-    Explore {
-        origin: Option<Position>,
-        target: Option<Position>,
-        step: u32,
-    },
+    Explore(exploration::Explorer),
     Follow(follow::Selector),
     Tunnel {
         height: u32,
@@ -163,12 +160,6 @@ impl ActiveTask {
 struct BuildPlacement {
     position: Position,
     block: String,
-}
-
-#[derive(Clone, Debug, Default)]
-struct ExploreFilter {
-    chunks: HashSet<[i32; 2]>,
-    invert: bool,
 }
 
 #[derive(Deserialize)]
@@ -574,7 +565,14 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
                         values.push(value);
                     }
                 }
-                let args = command_path_arguments(&invocation.literals, values);
+                let args = if action == "explorefilter" {
+                    values
+                        .first()
+                        .map(|s| s.split_whitespace().map(str::to_owned).collect())
+                        .unwrap_or_default()
+                } else {
+                    command_path_arguments(&invocation.literals, values)
+                };
                 enqueue_server_request(
                     player.uuid(),
                     RequestKind::Command {
@@ -683,9 +681,14 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         .level(client)
         .zip(event.player.entity().position(client))
     {
-        landmarks::tick(client, None, level, block_position(pos), || {
-            world_data::client_root(client, event.player, "landmarks")
-        });
+        landmarks::tick(
+            client,
+            None,
+            level,
+            block_position(pos),
+            client.graphics_options().render_distance,
+            || world_data::client_root(client, event.player, "landmarks"),
+        );
     }
     if let Some(request) = take_pending_client_request() {
         match request.kind {
@@ -701,6 +704,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Go { target } => begin_goal_for_scope(target, None),
             RequestKind::Status => apply_client_status(client, event.player),
+            RequestKind::Command { name, args } if name == "explorefilter" => {
+                let message = apply_explore_filter(&args, None, &client.instance_dir());
+                let _ = client.chat_line(message);
+            }
             RequestKind::Command { name, args } if name == "invert" && args.is_empty() => {
                 let _ = client.chat_line(invert_goal(None));
             }
@@ -1239,9 +1246,14 @@ fn tick_server_player_inner(
         .level(server)
         .zip(event.player.entity().position(server))
     {
-        landmarks::tick(server, Some(player_id), level, block_position(pos), || {
-            world_data::server_root(server, "landmarks")
-        });
+        landmarks::tick(
+            server,
+            Some(player_id),
+            level,
+            block_position(pos),
+            server.server_view_distance().unwrap_or(2),
+            || world_data::server_root(server, "landmarks"),
+        );
     }
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
@@ -1254,6 +1266,10 @@ fn tick_server_player_inner(
             }
             RequestKind::Go { target } => begin_goal_for_scope(target, Some(player_id)),
             RequestKind::Status => apply_server_status(server, event.player),
+            RequestKind::Command { name, args } if name == "explorefilter" => {
+                let message = apply_explore_filter(&args, Some(player_id), &server.instance_dir());
+                let _ = event.player.tell(server, message);
+            }
             RequestKind::Command { name, args } if name == "invert" && args.is_empty() => {
                 let _ = event.player.tell(server, invert_goal(Some(player_id)));
             }
@@ -1607,6 +1623,50 @@ fn resolve_find_task(
         return;
     }
     let Some(level) = level else { return };
+    {
+        let mut task = task_slot.borrow_mut();
+        if let Some(ActiveTask::Explore(job)) = task.as_mut() {
+            let current = block_position(current);
+            let radius = match &side {
+                HostSide::Client(host) => host.graphics_options().render_distance,
+                HostSide::Server(host) => host.server_view_distance().unwrap_or(2),
+            };
+            let filter = explore_filters().lock().unwrap().get(&scope).cloned();
+            let settings = live_settings();
+            let directive = landmarks::with_known_chunks(
+                host,
+                level,
+                scope,
+                current,
+                radius,
+                settings.chunk_caching,
+                |seen| job.update(level, current, filter, &settings, seen),
+            );
+            drop(settings);
+            let goal = match directive {
+                exploration::Directive::Walk(goal) => Some(goal),
+                exploration::Directive::Wait => None,
+                exploration::Directive::Finished => {
+                    let message = localized_text("sextant.explore.complete", vec![]);
+                    match side {
+                        HostSide::Client(host) => {
+                            let _ = host.chat_line(message);
+                        }
+                        HostSide::Server(host) => {
+                            let _ = actor.tell(host, message);
+                        }
+                    }
+                    *task = None;
+                    ACTIVE_PATHING.set(false);
+                    None
+                }
+            };
+            if ACTIVE_GOAL.replace(goal) != goal {
+                stop_navigation_for_scope(scope);
+            }
+            return;
+        }
+    }
     if task_slot
         .borrow_mut()
         .as_mut()
@@ -1868,25 +1928,7 @@ fn resolve_find_task(
             y: current_block.y.saturating_add(step[1]),
             z: current_block.z.saturating_add(step[2]),
         },
-        ActiveTask::Explore {
-            origin,
-            target,
-            step,
-        } => {
-            if origin.is_none() {
-                *origin = Some(current_block);
-            }
-            if target.is_none() {
-                let Some(origin) = *origin else {
-                    return;
-                };
-                *target = Some(next_explore_target(host, level, origin, *step, scope));
-            }
-            let Some(target) = *target else {
-                return;
-            };
-            target
-        }
+        ActiveTask::Explore(_) => return,
         ActiveTask::Follow(_) => return,
         ActiveTask::Tunnel {
             height,
@@ -2113,10 +2155,6 @@ fn finish_navigation_task() {
             *task = None;
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
-        Some(ActiveTask::Explore { target, step, .. }) => {
-            *target = None;
-            *step = step.saturating_add(1);
-        }
         _ => {}
     }
 }
@@ -2564,6 +2602,11 @@ fn planned_step(
         |next| terrain.tile(next),
         |from| terrain.shaft(from),
     );
+    if unreachable && let Some(ActiveTask::Explore(job)) = active_task().borrow_mut().as_mut() {
+        job.refuse_target();
+        ACTIVE_GOAL.set(None);
+        engine.stop();
+    }
     if unreachable && let Goal::Toward(Coordinates::Position(failed)) = target {
         let alternate = active_task()
             .borrow_mut()
@@ -2744,7 +2787,7 @@ fn active_task_name() -> Option<String> {
             ActiveTask::ClearSelection { .. } => "cleararea",
             ActiveTask::Farm { .. } => "farm",
             ActiveTask::Axis { .. } => "axis",
-            ActiveTask::Explore { .. } => "explore",
+            ActiveTask::Explore(_) => "explore",
             ActiveTask::Follow(_) => "follow",
             ActiveTask::Tunnel { .. } => "tunnel",
             ActiveTask::Build { .. } => "build",
@@ -3438,30 +3481,16 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             };
             begin_task_for_scope(ActiveTask::Axis { step }, scope);
         }
-        "explore" if args.is_empty() => begin_task_for_scope(
-            ActiveTask::Explore {
-                origin: None,
-                target: None,
-                step: 0,
-            },
-            scope,
-        ),
-        "explore" if args.len() == 2 => {
-            let (Ok(x), Ok(z)) = (args[0].parse::<i32>(), args[1].parse::<i32>()) else {
-                return;
-            };
-            let y = remembered_position(scope).map_or(0, |position| position.y);
-            begin_task_for_scope(
-                ActiveTask::Explore {
-                    origin: Some(Position { x, y, z }),
-                    target: None,
-                    step: 0,
-                },
-                scope,
-            );
+        "explore" if args.is_empty() => {
+            begin_task_for_scope(ActiveTask::Explore(exploration::Explorer::new(None)), scope)
         }
-        "explorefilter" if args.len() == 1 || args.len() == 2 => {
-            apply_explore_filter(args, scope);
+        "explore" if args.len() == 2 => {
+            if let (Ok(x), Ok(z)) = (args[0].parse(), args[1].parse()) {
+                begin_task_for_scope(
+                    ActiveTask::Explore(exploration::Explorer::new(Some([x, z]))),
+                    scope,
+                );
+            }
         }
         "follow" => {
             if let Some(selector) = follow::Selector::parse(args) {
@@ -3532,6 +3561,9 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             replan_navigation_for_scope(scope);
         }
         "reloadall" if args.is_empty() => {
+            if let Some(ActiveTask::Explore(job)) = active_task().borrow_mut().as_mut() {
+                job.reset_targets();
+            }
             reload_navigation_settings();
             replan_navigation_for_scope(scope);
         }
@@ -3811,24 +3843,48 @@ fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
     }
 }
 
-fn apply_explore_filter(args: &[String], scope: Option<u128>) {
-    let Some(path) = args.first() else {
-        return;
+fn apply_explore_filter(args: &[String], scope: Option<u128>, instance: &std::path::Path) -> Text {
+    use std::io::Read;
+    // Server commands run on behalf of a remote player. Only load regular files beneath the instance.
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let invalid = || localized_text("sextant.explore.filter_invalid", vec![]);
+    let invert = match args {
+        [_] => false,
+        [_, flag] if flag.eq_ignore_ascii_case("invert") => true,
+        _ => return invalid(),
     };
-    let invert = args
-        .get(1)
-        .is_some_and(|value| value.eq_ignore_ascii_case("invert"));
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
+    let Ok(path) = instance.join(&args[0]).canonicalize() else {
+        return invalid();
     };
+    if scope.is_some()
+        && !instance
+            .canonicalize()
+            .is_ok_and(|root| path.starts_with(root))
+    {
+        return invalid();
+    }
+    if !path
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+    {
+        return invalid();
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return invalid();
+    };
+    let mut bytes = Vec::new();
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
+        return invalid();
+    }
     let Ok(points) = serde_json::from_slice::<Vec<ExploreFilterPoint>>(&bytes) else {
-        return;
+        return invalid();
     };
     let chunks = points.into_iter().map(|point| [point.x, point.z]).collect();
     explore_filters()
         .lock()
-        .expect("Sextant exploration filter state poisoned")
-        .insert(scope, ExploreFilter { chunks, invert });
+        .unwrap()
+        .insert(scope, Arc::new(exploration::Filter { chunks, invert }));
+    localized_text("sextant.explore.filter_loaded", vec![])
 }
 
 fn block_position(position: [f64; 3]) -> Position {
@@ -3839,6 +3895,7 @@ fn block_position(position: [f64; 3]) -> Position {
     }
 }
 
+#[cfg(test)]
 fn remembered_position(scope: Option<u128>) -> Option<Position> {
     let state = match scope {
         Some(player) => control_hub().state_for_player("waypoint", Some(player)),
@@ -4012,73 +4069,6 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
         "down" | "-y" => Some([0, -32, 0]),
         _ => None,
     }
-}
-
-fn next_explore_target(
-    host: &dyn mod_api::Host,
-    level: LevelRef,
-    origin: Position,
-    step: u32,
-    scope: Option<u128>,
-) -> Position {
-    let loaded = level.loaded_chunks(host).unwrap_or_default();
-    let origin_chunk = [origin.x.div_euclid(16), origin.z.div_euclid(16)];
-    let filter = explore_filters()
-        .lock()
-        .expect("Sextant exploration filter state poisoned")
-        .get(&scope)
-        .cloned();
-    let candidate = |chunk: [i32; 2]| explore_filter_allows(filter.as_ref(), chunk);
-    for ring in 0..=8_i32 {
-        for x in origin_chunk[0] - ring..=origin_chunk[0] + ring {
-            for z in [origin_chunk[1] - ring, origin_chunk[1] + ring] {
-                if ring == 0 && z != origin_chunk[1] {
-                    continue;
-                }
-                if candidate([x, z]) && !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
-                    return Position {
-                        x: x.saturating_mul(16).saturating_add(8),
-                        y: origin.y,
-                        z: z.saturating_mul(16).saturating_add(8),
-                    };
-                }
-            }
-        }
-        for z in origin_chunk[1] - ring + 1..=origin_chunk[1] + ring - 1 {
-            for x in [origin_chunk[0] - ring, origin_chunk[0] + ring] {
-                if candidate([x, z]) && !loaded.iter().any(|chunk| chunk.pos() == [x, z]) {
-                    return Position {
-                        x: x.saturating_mul(16).saturating_add(8),
-                        y: origin.y,
-                        z: z.saturating_mul(16).saturating_add(8),
-                    };
-                }
-            }
-        }
-    }
-    for distance in 1..=64_i32 {
-        let chunk = [
-            origin_chunk[0].saturating_add(distance),
-            origin_chunk[1].saturating_add(distance),
-        ];
-        if candidate(chunk) {
-            return Position {
-                x: chunk[0].saturating_mul(16).saturating_add(8),
-                y: origin.y,
-                z: chunk[1].saturating_mul(16).saturating_add(8),
-            };
-        }
-    }
-    let distance = (step.saturating_add(1) as i32).saturating_mul(32);
-    Position {
-        x: origin.x.saturating_add(distance),
-        y: origin.y,
-        z: origin.z.saturating_add(distance),
-    }
-}
-
-fn explore_filter_allows(filter: Option<&ExploreFilter>, chunk: [i32; 2]) -> bool {
-    filter.is_none_or(|filter| filter.invert == filter.chunks.contains(&chunk))
 }
 
 fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
@@ -4864,22 +4854,6 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn exploration_filters_skip_or_retain_listed_chunks() {
-        let filter = ExploreFilter {
-            chunks: HashSet::from([[2, -1]]),
-            invert: false,
-        };
-        assert!(!explore_filter_allows(Some(&filter), [2, -1]));
-        assert!(explore_filter_allows(Some(&filter), [3, -1]));
-        let inverted = ExploreFilter {
-            invert: true,
-            ..filter
-        };
-        assert!(explore_filter_allows(Some(&inverted), [2, -1]));
-        assert!(!explore_filter_allows(Some(&inverted), [3, -1]));
     }
 
     #[test]

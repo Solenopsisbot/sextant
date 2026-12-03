@@ -7,6 +7,7 @@ struct SextantMod;
 impl Hooks for SextantMod {
     fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientStoppingEvent) {
         landmarks::forget(None);
+        explore_filters().lock().unwrap().remove(&None);
     }
 
     fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
@@ -39,6 +40,7 @@ impl Hooks for SextantMod {
         waypoints::reset_client_death();
         clipboard::forget(None);
         landmarks::forget(None);
+        explore_filters().lock().unwrap().remove(&None);
         selections::clear(None);
     }
 

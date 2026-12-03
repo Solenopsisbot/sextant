@@ -1,5 +1,5 @@
 //! Sparse, per-player records of notable blocks in observed terrain.
-use crate::landmark_store::{Blocks, Store};
+use crate::landmark_store::{Blocks, Chunk, Coverage, Store};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -18,6 +18,8 @@ static SURVEYS: LazyLock<Mutex<Surveys>> = LazyLock::new(Mutex::default);
 #[derive(Default)]
 struct Survey {
     blocks: Blocks,
+    seen: Coverage,
+    view_cursor: usize,
     tracked: HashMap<BlockKey, Option<Arc<str>>>,
     store: Option<Store>,
     near_layer: usize,
@@ -144,10 +146,37 @@ impl Repack {
 }
 
 impl Survey {
+    fn mark_chunk(&mut self, chunk: Chunk) {
+        if self.seen.insert(chunk)
+            && let Some(store) = &mut self.store
+        {
+            store.saw_chunk(chunk);
+        }
+    }
+
+    // Bound discovery work on worlds with a long render distance. Repeat the sweep as
+    // streamed columns can arrive after the player stops moving.
+    fn survey_view(&mut self, host: &dyn Host, level: LevelRef, center: Position, radius: i32) {
+        let width = (radius * 2 + 1) as usize;
+        let total = width * width;
+        for _ in 0..total.min(32) {
+            let at = self.view_cursor % total;
+            self.view_cursor = (at + 1) % total;
+            let chunk = [
+                (center.x >> 4) + (at % width) as i32 - radius,
+                (center.z >> 4) + (at / width) as i32 - radius,
+            ];
+            if !self.seen.contains(chunk) && column_loaded(host, level, chunk, center.y) {
+                self.mark_chunk(chunk);
+            }
+        }
+    }
+
     fn scan_layer(&mut self, host: &dyn Host, level: LevelRef, corner: Position) {
         if level.block(host, [corner.x, corner.y, corner.z]).is_none() {
             return;
         }
+        self.mark_chunk([corner.x >> 4, corner.z >> 4]);
         for x in corner.x..=corner.x.saturating_add(15) {
             for z in corner.z..=corner.z.saturating_add(15) {
                 self.observe(host, level, Position { x, y: corner.y, z });
@@ -217,6 +246,7 @@ pub(super) fn tick(
     scope: Option<u128>,
     level: LevelRef,
     center: Position,
+    radius: i32,
     root: impl FnOnce() -> Option<PathBuf>,
 ) {
     if !crate::live_settings().chunk_caching {
@@ -243,11 +273,13 @@ pub(super) fn tick(
             let (store, blocks) =
                 Store::open(dir.join(crate::world_data::digest(dimension)).join(owner));
             cache.store = Some(store);
-            cache.blocks = blocks;
+            cache.blocks = blocks.blocks;
+            cache.seen = blocks.seen;
         }
         Mutex::new(cache)
     });
     let mut cache = cache.lock().unwrap();
+    cache.survey_view(host, level, center, radius.max(0));
     if let Some(store) = &mut cache.store {
         store.tick();
     }
@@ -314,6 +346,44 @@ pub(super) fn tick(
     }
 }
 
+fn column_loaded(host: &dyn Host, level: LevelRef, [x, z]: Chunk, y: i32) -> bool {
+    level
+        .block(host, [x.saturating_mul(16), y, z.saturating_mul(16)])
+        .is_some()
+}
+
+// A server may keep chunks alive for another player. Only probe live columns in
+// this player's view. Saved observations belong to this player and this level.
+pub(super) fn with_known_chunks<T>(
+    host: &dyn Host,
+    level: LevelRef,
+    scope: Option<u128>,
+    center: Position,
+    radius: i32,
+    caching: bool,
+    f: impl FnOnce(&mut dyn FnMut(Chunk) -> bool) -> T,
+) -> T {
+    let slot = caching.then(|| current((scope, level))).flatten();
+    let mut cache = slot
+        .as_ref()
+        .and_then(|s| s.get())
+        .map(|c| c.lock().unwrap());
+    f(&mut |chunk| {
+        if cache.as_ref().is_some_and(|c| c.seen.contains(chunk)) {
+            return true;
+        }
+        let near = chunk[0]
+            .abs_diff(center.x >> 4)
+            .max(chunk[1].abs_diff(center.z >> 4))
+            <= radius.max(0) as u32;
+        let loaded = near && column_loaded(host, level, chunk, center.y);
+        if loaded && let Some(c) = &mut cache {
+            c.mark_chunk(chunk);
+        }
+        loaded
+    })
+}
+
 pub(super) fn maintenance(
     host: &dyn Host,
     actor: PlayerRef,
@@ -356,7 +426,8 @@ pub(super) fn maintenance(
         store.flush().map(|()| "sextant.cache.saved")
     } else {
         store.reload().map(|blocks| {
-            cache.blocks = blocks;
+            cache.blocks = blocks.blocks;
+            cache.seen = blocks.seen;
             "sextant.cache.reloaded"
         })
     };
