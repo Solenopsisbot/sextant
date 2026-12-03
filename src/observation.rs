@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use mod_api::HostBlockStates;
 use mod_api::{Host, LevelRef};
 
-use crate::planner::{Grid, Position, Tile};
+use crate::planner::{Grid, Position, Shaft, Tile};
 use crate::settings::NavigationSettings;
 
 /// Samples the loaded client world into a conservative walking grid.
@@ -443,6 +443,12 @@ impl<'a> WalkTerrain<'a> {
                 for z in center.z - horizontal_radius..=center.z + horizontal_radius {
                     let position = Position { x, y, z };
                     let tile = self.tile(position);
+                    if matches!(tile, Tile::Open | Tile::Excavate { .. })
+                        && let Some(shaft) = self.shaft(position)
+                        && shaft.landing.y >= center.y - vertical_radius
+                    {
+                        grid.shafts.insert(position, shaft);
+                    }
                     if tile != Tile::Blocked {
                         grid.set(position, tile);
                     }
@@ -497,6 +503,44 @@ impl<'a> WalkTerrain<'a> {
             Some(f64::NEG_INFINITY) => Tile::Air,
             _ => Tile::Blocked,
         }
+    }
+
+    pub(crate) fn shaft(&self, from: Position) -> Option<Shaft> {
+        if !self.settings.allow_downward
+            || !self.settings.may_excavate()
+            || self.settings.max_fall_height == 0
+        {
+            return None;
+        }
+        let (host, level) = (self.host, self.level);
+        let floor = from.offset(0, -1, 0)?;
+        if level.block_floor_height(host, [floor.x, floor.y, floor.z]) != Some(1.0) {
+            return None;
+        }
+        let cost = self.break_cost(floor)?;
+        let mut landing = floor;
+        for _ in 0..self.settings.max_fall_height {
+            let below = landing.offset(0, -1, 0)?;
+            let at = [below.x, below.y, below.z];
+            if level.in_world_bounds(host, at) != Some(true) {
+                return None;
+            }
+            let id = level.block(host, at)?.id(host)?;
+            if !matches!(id, "minecraft:air" | "minecraft:cave_air") {
+                // Require a continuous solid landing surface at normal floor height.
+                return (id != "minecraft:magma_block"
+                    && level.block_face_sturdy(
+                        host,
+                        at,
+                        mod_api::BlockFace::Up,
+                        mod_api::SupportType::Full,
+                    ) == Some(true)
+                    && level.block_floor_height(host, at) == Some(1.0))
+                .then_some(Shaft { landing, cost });
+            }
+            landing = below;
+        }
+        None
     }
 
     fn break_cost(&self, pos: Position) -> Option<u32> {

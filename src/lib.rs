@@ -2199,7 +2199,7 @@ fn planned_step(
             arrived: false,
         };
     };
-    let grounded = !client_placement || player.entity().on_ground(host) == Some(true);
+    let grounded = player.entity().on_ground(host) == Some(true);
     let current_block = if client_placement && grounded {
         bridge::supported_origin(host, level, current, current_block)
     } else {
@@ -2223,10 +2223,25 @@ fn planned_step(
             planner.search(&grid, current_block, goal, window_radius, line)
         },
         |next| terrain.tile(next),
+        |from| terrain.shaft(from),
     );
     match step {
         NavigationStep::Bridge { from, to } => PlayerStep::Bridge { from, to },
         NavigationStep::Break(block) => PlayerStep::Break(block),
+        NavigationStep::DigDown(from) => {
+            let delta = navigation::direct_step(current, from);
+            if (current[0] - f64::from(from.x) - 0.5).abs() <= 0.18
+                && (current[2] - f64::from(from.z) - 0.5).abs() <= 0.18
+            {
+                PlayerStep::Break(from.offset(0, -1, 0).expect("observed support"))
+            } else {
+                PlayerStep::Motion {
+                    delta,
+                    jump: false,
+                    arrived: false,
+                }
+            }
+        }
         NavigationStep::MoveTo(next) => PlayerStep::Motion {
             delta: navigation::direct_step(current, next),
             jump: jump_required(current_block, next, &settings),

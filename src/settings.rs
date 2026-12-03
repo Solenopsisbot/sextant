@@ -113,7 +113,7 @@ pub struct NavigationSettings {
     pub allow_lava: bool,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
-    #[serde(rename = "maxFallHeight")]
+    #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
     pub max_fall_height: u32,
     #[serde(rename = "maxSearchNodes")]
     pub max_search_nodes: usize,
@@ -318,7 +318,7 @@ impl NavigationSettings {
             "allowWater" => Some(SettingValue::Bool(self.allow_water)),
             "allowLava" => Some(SettingValue::Bool(self.allow_lava)),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
-            "maxFallHeight" => Some(SettingValue::Number(self.max_fall_height as f64)),
+            "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
             "followOffsetDistance" => Some(SettingValue::Number(self.follow_offset_distance)),
@@ -394,7 +394,7 @@ impl NavigationSettings {
             ("allowWater", SettingValue::Bool(value)) => self.allow_water = value,
             ("allowLava", SettingValue::Bool(value)) => self.allow_lava = value,
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
-            ("maxFallHeight", SettingValue::Number(value))
+            ("maxFallHeightNoWater", SettingValue::Number(value))
                 if value.is_finite()
                     && (0.0..=u32::MAX as f64).contains(&value)
                     && value.fract() == 0.0 =>
@@ -487,7 +487,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowWater",
     "allowLava",
     "legitMine",
-    "maxFallHeight",
+    "maxFallHeightNoWater",
     "maxSearchNodes",
     "followRadius",
     "followOffsetDistance",
@@ -497,6 +497,9 @@ const SETTING_NAMES: &[&str] = &[
 ];
 
 pub(crate) fn canonical_name(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("maxFallHeight") {
+        return Some("maxFallHeightNoWater");
+    }
     SETTING_NAMES
         .iter()
         .copied()

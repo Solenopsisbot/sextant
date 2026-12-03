@@ -39,12 +39,11 @@ position and also waits for `path`. Use `goal x z` or `goto x z` to reach a colu
 Use `goal y` or `goto y` to reach a walkable block at a height in any column. `goto x y z` stores
 the goal and starts walking immediately. `invert` starts moving away from the stored goal. A height goal seeks a greater height difference, a column goal seeks horizontal distance, and a block goal uses all three axes. At a dead end Sextant waits for a route that gains distance. Use `invert` again to return to the original goal, or `stop` to cancel.
 Navigation honors the `allowSprint`, `sprintAscends`, `sprintJumping`, `sprintJumpingDiagonals`, `allowJump`, `assumeStep`, `allowParkour`, `allowParkourAscend`, `allowDownward`, `allowDiagonalAscend`, `allowDiagonalDescend`, `allowWater`,
-`allowLava`, `allowInventory`, `maxFallHeight`, `maxSearchNodes`, `followRadius`, `followOffsetDistance`, `followOffsetDirection`, and
-`legitMine` restricts mining scans to matching blocks with a known air face. `followTargetMaxDistance`
-settings on both logical sides. Server route engines are scoped per player, so integrated and dedicated servers retain
+`allowLava`, `allowInventory`, `maxFallHeightNoWater`, `maxSearchNodes`, `followRadius`, `followOffsetDistance`, `followOffsetDirection`, and
+`followTargetMaxDistance` settings on both logical sides. `legitMine` restricts mining scans to matching blocks with a known air face. Server route engines are scoped per player, so integrated and dedicated servers retain
 independent goals, route cursors, and ETA state. Water and lava traversal remain disabled by default. `reload` reapplies the settings
 file and refreshes active planners without restarting the game.
-With `allowJump` enabled, Sextant can climb a one-block ledge with clear overhead space. It can walk off a ledge when it observes a clear drop to a supported landing within `maxFallHeight`. Set `allowDownward` to false to disable descents.
+With `allowJump` enabled, Sextant can climb a one-block ledge with clear overhead space. It can walk off a ledge when it observes a clear drop to a supported landing within `maxFallHeightNoWater`. For a goal below the player, `allowDownward` also permits mining the block underfoot. Sextant checks the breaking policy and looks for a solid landing within the fall limit before each mining action. Set `allowDownward` to false to preserve the block underfoot while still allowing ledge drops. The earlier setting name `maxFallHeight` remains accepted.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
 the player to an adjacent position. The server-side `mine [count] <block>...` and `mine <block>... [count]` forms accept several target ids, uses
 the same search and route, then calls
@@ -177,6 +176,7 @@ To exercise mining and bridging in fresh survival worlds on Linux, point the reg
 ```sh
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_shafts.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_pillaring.py --client /path/to/sunrise-client --resources /path/to/resources
 ```
 

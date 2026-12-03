@@ -181,9 +181,16 @@ pub(crate) fn level_diagonal_clear(
         ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shaft {
+    pub landing: Position,
+    pub cost: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grid {
     tiles: HashMap<Position, Tile>,
+    pub(crate) shafts: HashMap<Position, Shaft>,
     pub(crate) placement_budget: u32,
 }
 
@@ -191,6 +198,7 @@ impl Grid {
     pub fn new() -> Self {
         Self {
             tiles: HashMap::new(),
+            shafts: HashMap::new(),
             placement_budget: 0,
         }
     }
@@ -235,6 +243,7 @@ impl Default for Grid {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub positions: Vec<Position>,
+    pub(crate) shafts: HashMap<Position, Shaft>,
     pub(crate) bridges: HashSet<Position>,
     pub(crate) excavation_costs: HashMap<Position, u32>,
 }
@@ -437,7 +446,7 @@ impl Planner {
                 Tile::Bridgeable => self.settings.allow_place && grid.placement_budget > 0,
                 _ => false,
             };
-            if !reachable {
+            if !reachable && !grid.shafts.values().any(|shaft| shaft.landing == target) {
                 return Err(PlanError::BlockedEndpoint);
             }
         }
@@ -477,11 +486,26 @@ impl Planner {
 
             let mut consider = |next: Position| {
                 let tile = grid.tile(next);
-                let placed = point.placed + u32::from(tile == Tile::Bridgeable);
+                let shaft = grid.shafts.get(&position).filter(|s| s.landing == next);
+                let placed = point.placed + u32::from(shaft.is_none() && tile == Tile::Bridgeable);
                 if placed > grid.placement_budget {
                     return;
                 }
-                let Some(action_cost) = self.entry_cost(tile, position, next) else {
+                let action_cost = match shaft {
+                    Some(s)
+                        if self.settings.allow_downward
+                            && self.settings.may_excavate()
+                            && next.y.abs_diff(position.y) <= self.settings.max_fall_height
+                            && position
+                                .offset(0, -1, 0)
+                                .is_some_and(|p| !self.refused.contains(&p)) =>
+                    {
+                        Some(i64::from(s.cost))
+                    }
+                    Some(_) => None,
+                    None => self.entry_cost(tile, position, next),
+                };
+                let Some(action_cost) = action_cost else {
                     return;
                 };
                 let pillar = tile == Tile::Bridgeable && position.offset(0, 1, 0) == Some(next);
@@ -533,8 +557,9 @@ impl Planner {
         if can_rise && let Some(next) = above {
             visit(next);
         }
-        if self.settings.allow_downward
-            && grid.tile(start) != Tile::Bridgeable
+        if let Some(shaft) = grid.shafts.get(&start) {
+            visit(shaft.landing);
+        } else if grid.tile(start) != Tile::Bridgeable
             && let Some(next) = grid.fall_target(start, self.settings.max_fall_height)
         {
             visit(next);
@@ -553,9 +578,7 @@ impl Planner {
             if !grid.is_air(adjacent) {
                 continue;
             }
-            if self.settings.allow_downward
-                && let Some(next) = grid.fall_target(adjacent, self.settings.max_fall_height)
-            {
+            if let Some(next) = grid.fall_target(adjacent, self.settings.max_fall_height) {
                 visit(next);
             }
             if self.settings.allow_jump
@@ -585,8 +608,7 @@ impl Planner {
             {
                 visit(next);
             }
-            if self.settings.allow_downward
-                && self.settings.allow_diagonal_descend
+            if self.settings.allow_diagonal_descend
                 && self.settings.max_fall_height >= 1
                 && let Some(next) = start.offset(x, -1, z)
             {
@@ -648,6 +670,13 @@ fn reconstruct(
             .iter()
             .copied()
             .filter(|p| grid.tile(*p) == Tile::Bridgeable)
+            .collect(),
+        shafts: path
+            .windows(2)
+            .filter_map(|edge| {
+                let shaft = *grid.shafts.get(&edge[0])?;
+                (shaft.landing == edge[1]).then_some((edge[0], shaft))
+            })
             .collect(),
         positions: path,
         excavation_costs,
@@ -822,9 +851,10 @@ mod tests {
                 .is_ok()
         );
         settings.allow_downward = false;
-        assert_eq!(
-            Planner::from_settings(&settings).plan(&grid, start, fall),
-            Err(PlanError::Unreachable)
+        assert!(
+            Planner::from_settings(&settings)
+                .plan(&grid, start, fall)
+                .is_ok()
         );
     }
 

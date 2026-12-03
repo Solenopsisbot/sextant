@@ -1,5 +1,6 @@
 use crate::planner::{
-    Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route, Tile, level_diagonal_clear,
+    Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route, Shaft, Tile,
+    level_diagonal_clear,
 };
 use crate::settings::NavigationSettings;
 
@@ -18,6 +19,7 @@ pub enum NavigationStep {
     Hold,
     MoveTo(Position),
     Break(Position),
+    DigDown(Position),
     Bridge { from: Position, to: Position },
     Arrived,
 }
@@ -125,6 +127,7 @@ impl NavigationEngine {
             true,
             |planner, goal, line| planner.search(grid, current, goal, window_radius, line),
             |pos| grid.tile(pos),
+            |pos| grid.shafts.get(&pos).copied(),
         )
     }
 
@@ -136,6 +139,7 @@ impl NavigationEngine {
         grounded: bool,
         plan: impl FnOnce(&Planner, Goal, &mut Option<HighwayLine>) -> Result<Route, PlanError>,
         tile: impl Fn(Position) -> Tile,
+        shaft: impl Fn(Position) -> Option<Shaft>,
     ) -> (NavigationState, NavigationStep) {
         let Some(goal) = self.goal else {
             return (NavigationState::Idle, NavigationStep::Hold);
@@ -144,6 +148,13 @@ impl NavigationEngine {
         // the takeoff as the route cursor until the player lands on the new block.
         if !grounded && let Some(route) = &self.route {
             let from = route.positions[self.cursor];
+            if let Some(descent) = route.shafts.get(&from)
+                && current.x == from.x
+                && current.z == from.z
+                && (descent.landing.y..=from.y).contains(&current.y)
+            {
+                return (self.state(), NavigationStep::Hold);
+            }
             if let Some(&to) = route.positions.get(self.cursor + 1)
                 && from.offset(0, 1, 0) == Some(to)
                 && route.bridges.contains(&to)
@@ -227,6 +238,25 @@ impl NavigationEngine {
             }
         }
         let next = route.positions.get(self.cursor + 1).copied();
+        let from = route.positions[self.cursor];
+        if let Some(planned) = route.shafts.get(&from) {
+            if current == from
+                && grounded
+                && tile(from) == Tile::Open
+                && shaft(from).is_some_and(|live| {
+                    live.landing == planned.landing && live.cost <= planned.cost
+                })
+            {
+                return (self.state(), NavigationStep::DigDown(from));
+            }
+            // After the support breaks, gravity carries the player to the landing.
+            if !matches!(tile(from), Tile::Air | Tile::Bridgeable)
+                || tile(planned.landing) != Tile::Open
+            {
+                self.replan();
+            }
+            return (self.state(), NavigationStep::Hold);
+        }
         match next.map(|pos| (pos, tile(pos))) {
             Some((next, Tile::Open))
                 if level_diagonal_clear(route.positions[self.cursor], next, &tile) =>
@@ -284,6 +314,52 @@ mod tests {
     }
 
     #[test]
+    fn shaft_rechecks_support_and_lands_before_the_next_excavation() {
+        let at = |y| Position { x: 0, y, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(at(0), Tile::Open);
+        let first = Shaft {
+            landing: at(-1),
+            cost: 1000,
+        };
+        let second = Shaft {
+            landing: at(-4),
+            cost: 1200,
+        };
+        grid.shafts.extend([(at(0), first), (at(-1), second)]);
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(at(-4).into());
+        assert_eq!(engine.tick(&grid, at(0)).1, NavigationStep::DigDown(at(0)));
+        grid.shafts.remove(&at(0));
+        assert_eq!(engine.tick(&grid, at(0)).1, NavigationStep::Hold);
+
+        grid.shafts.insert(at(0), first);
+        assert_eq!(engine.tick(&grid, at(0)).1, NavigationStep::DigDown(at(0)));
+        grid.shafts.remove(&at(0));
+        grid.set(at(0), Tile::Air);
+        grid.set(at(-1), Tile::Open);
+        let airborne = |engine: &mut NavigationEngine, pos, grid: &Grid| {
+            engine
+                .advance(
+                    pos,
+                    false,
+                    |_, _, _| panic!("expected a cached shaft"),
+                    |p| grid.tile(p),
+                    |p| grid.shafts.get(&p).copied(),
+                )
+                .1
+        };
+        assert_eq!(airborne(&mut engine, at(-1), &grid), NavigationStep::Hold);
+        assert_eq!(
+            engine.tick(&grid, at(-1)).1,
+            NavigationStep::DigDown(at(-1))
+        );
+        grid.set(at(-4), Tile::Open);
+        assert_eq!(airborne(&mut engine, at(-4), &grid), NavigationStep::Hold);
+        assert_eq!(engine.tick(&grid, at(-4)).1, NavigationStep::Arrived);
+    }
+
+    #[test]
     fn a_pillar_finishes_only_after_landing_on_placed_support() {
         let start = Position { x: 1, y: 5, z: 2 };
         let top = Position { y: 6, ..start };
@@ -305,6 +381,7 @@ mod tests {
                     false,
                     |_, _, _| panic!("jump should retain its route"),
                     |position| grid.tile(position),
+                    |pos| grid.shafts.get(&pos).copied(),
                 )
                 .1
         };
@@ -435,7 +512,9 @@ mod tests {
                 match engine.tick_window(&window, pos, Some(8)).1 {
                     NavigationStep::MoveTo(next) => pos = next,
                     NavigationStep::Hold => continue,
-                    NavigationStep::Bridge { .. } | NavigationStep::Break(_) => {
+                    NavigationStep::Bridge { .. }
+                    | NavigationStep::Break(_)
+                    | NavigationStep::DigDown(_) => {
                         panic!("empty highway needs no excavation")
                     }
                     NavigationStep::Arrived => break,
