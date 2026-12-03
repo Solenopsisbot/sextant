@@ -141,6 +141,7 @@ enum ActiveTask {
     },
     Build {
         queue: BuildQueue,
+        jump: Option<(LevelRef, Position)>,
         replacement: Option<replacement::Replacement>,
     },
     Surface {
@@ -843,6 +844,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         Some(farm::PlantStep::Collect) => true,
         _ => false,
     };
+    if tick_build_jump(HostSide::Client(client), event.player, level, current) {
+        update_agent_state(current, [0.0; 3], None);
+        return;
+    }
     let rotation = event.player.entity().rotation(client);
     resolve_find_task(
         HostSide::Client(client),
@@ -967,6 +972,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                         edit: Edit::Place(state),
                         ..
                     } => building::place(client, event.player, level, pos, state, &settings),
+                    CellAction::Jump { from } => {
+                        begin_build_jump(level, from, block_position(current))
+                    }
                     CellAction::Wait | CellAction::Unloaded => ACTIVE_GOAL.set(None),
                 }
             }
@@ -1424,6 +1432,10 @@ fn tick_server_player_inner(
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
+    if tick_build_jump(HostSide::Server(server), event.player, level, current) {
+        update_agent_state(current, [0.0; 3], Some(player_id));
+        return;
+    }
     let rotation = event.player.entity().rotation(server);
     resolve_find_task(
         HostSide::Server(server),
@@ -1471,12 +1483,7 @@ fn tick_server_player_inner(
     set_server_jumping(server, entity, jump);
     let _ = entity.set_sprinting(server, should_sprint(&navigation_settings(), delta));
     let moved = if jump && entity.on_ground(server) == Some(true) {
-        if let Some(power) = server
-            .living(entity)
-            .and_then(|living| living.attribute_value(server, "minecraft:jump_strength"))
-        {
-            entity.set_velocity(server, [delta[0], power, delta[2]]);
-        }
+        launch_server_jump(server, entity, delta);
         [0.0; 3]
     } else if delta == [0.0; 3] {
         [0.0; 3]
@@ -1562,6 +1569,10 @@ fn tick_server_player_inner(
                         false
                     }
                 },
+                CellAction::Jump { from } => {
+                    begin_build_jump(level, from, block_position(current));
+                    false
+                }
                 CellAction::Wait | CellAction::Unloaded => {
                     ACTIVE_GOAL.set(None);
                     false
@@ -1983,7 +1994,9 @@ fn resolve_find_task(
             }
             current_block
         }
-        ActiveTask::Build { queue, replacement } => {
+        ActiveTask::Build {
+            queue, replacement, ..
+        } => {
             // Skip a bounded run of satisfied cells so large air volumes cost
             // neither a tick per cell nor an unbounded full-volume scan.
             for _ in 0..64 {
@@ -2029,7 +2042,7 @@ fn resolve_find_task(
                         ACTIVE_GOAL.set(Some(placement.position.into()));
                         return;
                     }
-                    CellAction::Edit { from, .. } => {
+                    CellAction::Jump { from } | CellAction::Edit { from, .. } => {
                         queue.target_edit();
                         ACTIVE_GOAL.set(Some(from.into()));
                         return;
@@ -2268,10 +2281,117 @@ fn tick_client_planting(
     Some(step)
 }
 
+fn begin_build_jump(level: LevelRef, from: Position, current: Position) {
+    ACTIVE_GOAL.set(Some(from.into()));
+    if from == current
+        && let Some(ActiveTask::Build { jump, .. }) = active_task().borrow_mut().as_mut()
+    {
+        *jump = Some((level, from));
+    }
+}
+
+// A jumping player temporarily leaves the route's landing block. Hold that
+// stance until vanilla movement makes the actual face reachable or the attempt ends.
+fn tick_build_jump(
+    side: HostSide<'_>,
+    player: mod_api::PlayerRef,
+    level: Option<LevelRef>,
+    feet: [f64; 3],
+) -> bool {
+    let slot = active_task();
+    let task = slot.borrow();
+    let Some(ActiveTask::Build {
+        jump: Some((jump_level, from)),
+        queue,
+        replacement,
+    }) = task.as_ref()
+    else {
+        return false;
+    };
+    let (jump_level, from) = (*jump_level, *from);
+    let Some(cell) = queue.current() else {
+        drop(task);
+        clear_build_jump();
+        return false;
+    };
+    let settings = navigation_settings();
+    let (host, supply): (&dyn mod_api::Host, _) = match &side {
+        HostSide::Client(client) => (&**client, Supply::Client(player)),
+        HostSide::Server(server) => (&**server, Supply::Server(player)),
+    };
+    let pos = block_position(feet);
+    let grounded = player.entity().on_ground(host) == Some(true);
+    let at_takeoff = level == Some(jump_level)
+        && pos.x == from.x
+        && pos.z == from.z
+        && (if grounded {
+            pos.y == from.y
+        } else {
+            feet[1] >= f64::from(from.y) - 0.01 && feet[1] <= f64::from(from.y) + 2.0
+        });
+    let action = (at_takeoff && settings.allow_jump).then(|| {
+        building::jump_action(
+            host,
+            jump_level,
+            &cell,
+            &settings,
+            supply,
+            replacement.as_ref(),
+            from,
+        )
+    });
+    drop(task);
+    match action {
+        Some(CellAction::Jump { .. }) => {
+            match side {
+                HostSide::Client(_) => CLIENT_NAVIGATION_JUMP.set(true),
+                HostSide::Server(server) => {
+                    set_server_jumping(server, player.entity(), true);
+                    launch_server_jump(server, player.entity(), [0.0; 3]);
+                }
+            }
+            true
+        }
+        Some(CellAction::Edit {
+            edit: Edit::Place(state),
+            ..
+        }) => {
+            match side {
+                HostSide::Client(client) => {
+                    building::place(client, player, jump_level, cell.position, state, &settings)
+                }
+                HostSide::Server(server) => {
+                    set_server_jumping(server, player.entity(), false);
+                    if place_build_block(server, jump_level, player, &cell, state) {
+                        clear_build_jump();
+                        advance_build_task(false);
+                    }
+                }
+            }
+            true
+        }
+        Some(CellAction::Wait) if !grounded => true,
+        _ => {
+            clear_build_jump();
+            false
+        }
+    }
+}
+
+fn clear_build_jump() {
+    if let Some(ActiveTask::Build { jump, .. }) = active_task().borrow_mut().as_mut() {
+        *jump = None;
+    }
+    ACTIVE_GOAL.set(None);
+}
+
 fn active_build_target() -> Option<(BuildPlacement, Option<replacement::Replacement>)> {
     let slot = active_task();
     let task = slot.borrow();
-    let ActiveTask::Build { queue, replacement } = task.as_ref()? else {
+    let ActiveTask::Build {
+        queue, replacement, ..
+    } = task.as_ref()?
+    else {
         return None;
     };
     Some((queue.current()?, replacement.clone()))
@@ -2352,7 +2472,10 @@ fn place_build_block(
 fn advance_build_task(denied: bool) {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
-    let Some(ActiveTask::Build { queue, replacement }) = task.as_mut() else {
+    let Some(ActiveTask::Build {
+        queue, replacement, ..
+    }) = task.as_mut()
+    else {
         return;
     };
     if !denied && let (Some(filter), Some(cell)) = (replacement, queue.current()) {
@@ -2716,6 +2839,15 @@ fn planned_step(
             jump: false,
             arrived: false,
         },
+    }
+}
+
+fn launch_server_jump(server: &mut dyn ServerHost, entity: mod_api::EntityRef, delta: [f64; 3]) {
+    if let Some(power) = server
+        .living(entity)
+        .and_then(|living| living.attribute_value(server, "minecraft:jump_strength"))
+    {
+        entity.set_velocity(server, [delta[0], power, delta[2]]);
     }
 }
 
@@ -3391,6 +3523,7 @@ fn queue_blueprint(
     begin_task_for_scope(
         ActiveTask::Build {
             queue: BuildQueue::new(placements, edge, settings),
+            jump: None,
             replacement: None,
         },
         scope,
@@ -3807,6 +3940,7 @@ fn start_selection_cells(
     begin_task_for_scope(
         ActiveTask::Build {
             queue: BuildQueue::new(placements, edge, &settings),
+            jump: None,
             replacement,
         },
         scope,

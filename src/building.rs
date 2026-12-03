@@ -14,6 +14,7 @@ pub(super) enum CellAction {
     Skip,
     Denied,
     Edit { from: Position, edit: Edit },
+    Jump { from: Position },
     Unloaded,
     Wait,
 }
@@ -142,6 +143,40 @@ pub(super) fn cell_action(
     supply: Supply,
     replacement: Option<&crate::replacement::Replacement>,
 ) -> CellAction {
+    let (Supply::Client(player) | Supply::Server(player)) = supply;
+    let Some(current) = player.entity().position(host) else {
+        return CellAction::Wait;
+    };
+    assess(
+        host,
+        level,
+        placement,
+        settings,
+        supply,
+        replacement,
+        |edit| {
+            stance(
+                host,
+                level,
+                current,
+                placement.position,
+                settings,
+                edit,
+                supply,
+            )
+        },
+    )
+}
+
+fn assess(
+    host: &dyn Host,
+    level: LevelRef,
+    placement: &super::BuildPlacement,
+    settings: &NavigationSettings,
+    supply: Supply,
+    replacement: Option<&crate::replacement::Replacement>,
+    reachable: impl Fn(Edit) -> Option<CellAction>,
+) -> CellAction {
     let wanted = placement
         .block
         .split('[')
@@ -167,20 +202,6 @@ pub(super) fn cell_action(
         return CellAction::Skip;
     }
     let substitutions = settings.build_substitutes.choices(wanted);
-    let reachable = |edit| {
-        let (Supply::Client(player) | Supply::Server(player)) = supply;
-        let current = super::block_position(player.entity().position(host)?);
-        let from = stance(
-            host,
-            level,
-            current,
-            placement.position,
-            settings,
-            edit,
-            supply,
-        )?;
-        Some(CellAction::Edit { from, edit })
-    };
     let to_air = settings.ok_if_air.contains(wanted);
     if !to_air
         && settings
@@ -383,15 +404,41 @@ fn support(
     None
 }
 
+// Check the space swept above a standing player's head before considering an
+// elevated ray. The predicted ray only selects a takeoff position.
+fn jump_face(
+    host: &dyn Host,
+    level: LevelRef,
+    feet: [f64; 3],
+    eye: [f64; 3],
+    target: Position,
+    aim: &PlacementAim,
+) -> bool {
+    let [x, y, z] = feet;
+    if f64::from(target.y) <= eye[1] || player_overlaps_column(x, z, target) {
+        return false;
+    }
+    let raised = [eye[0], eye[1] + 1.0, eye[2]];
+    level.has_collisions(host, [x - 0.3, y + 1.8, z - 0.3, x + 0.3, y + 2.8, z + 0.3])
+        == Some(false)
+        && support(host, level, raised, target, aim).is_some()
+}
+
+fn player_overlaps_column(x: f64, z: f64, target: Position) -> bool {
+    (x - (f64::from(target.x) + 0.5)).abs() < 0.8 && (z - (f64::from(target.z) + 0.5)).abs() < 0.8
+}
+
 fn stance(
     host: &dyn Host,
     level: LevelRef,
-    current: Position,
+    feet: [f64; 3],
     target: Position,
     settings: &NavigationSettings,
     edit: Edit,
     supply: Supply,
-) -> Option<Position> {
+) -> Option<CellAction> {
+    let (Supply::Client(player) | Supply::Server(player)) = supply;
+    let current = super::block_position(feet);
     let aim = match edit {
         Edit::Place(state) => Some(PlacementAim::new(
             host,
@@ -401,43 +448,55 @@ fn stance(
         )),
         Edit::Break => None,
     };
-    let current_eye = match supply {
-        Supply::Client(player) if aim.is_some() => player.entity().eye_position(host),
-        _ => None,
-    };
     let terrain = WalkTerrain::new(host, level, settings, None);
-    let viable = |pos: Position| {
+    let viable = |pos: Position| -> Option<CellAction> {
         if pos.x == target.x
             && pos.z == target.z
             && (pos.y == target.y || pos.y.checked_add(1) == Some(target.y))
         {
-            return false;
+            return None;
         }
-        let center_eye = [
+        if terrain.tile(pos) != Tile::Open {
+            return None;
+        }
+        let center = [
             f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 1.62,
+            f64::from(pos.y),
             f64::from(pos.z) + 0.5,
         ];
-        let eye = if pos == current {
-            current_eye.unwrap_or(center_eye)
+        let feet = if pos == current { feet } else { center };
+        let center_eye = [center[0], center[1] + 1.62, center[2]];
+        // Client clicks must line up with the player's actual crosshair. Ground
+        // stances for server edits and breaking retain their centered sight line.
+        let eye = if pos == current && aim.is_some() && matches!(supply, Supply::Client(_)) {
+            player.entity().eye_position(host).unwrap_or(center_eye)
         } else {
             center_eye
         };
-        if terrain.tile(pos) != Tile::Open {
-            return false;
-        }
-        match &aim {
+        let normal = match &aim {
             Some(aim) => support(host, level, eye, target, aim).is_some(),
             None => {
-                !(pos.x == target.x && pos.z == target.z)
+                (pos.x != target.x || pos.z != target.z)
                     && break_point(host, level, eye, target).is_some()
             }
+        };
+        if normal {
+            Some(CellAction::Edit { from: pos, edit })
+        } else if settings.allow_jump
+            && aim
+                .as_ref()
+                .is_some_and(|aim| jump_face(host, level, feet, eye, target, aim))
+        {
+            Some(CellAction::Jump { from: pos })
+        } else {
+            None
         }
     };
-    if viable(current) {
-        return Some(current);
+    let here = viable(current);
+    if matches!(here, Some(CellAction::Edit { .. })) {
+        return here;
     }
-    let mut best = None;
+    let mut best = here.map(|action| ((true, 0), action));
     for dy in [0, -1, 1, -2] {
         for dz in -2..=2 {
             for dx in -2..=2 {
@@ -447,13 +506,62 @@ fn stance(
                 let distance = u64::from(current.x.abs_diff(pos.x))
                     + u64::from(current.y.abs_diff(pos.y))
                     + u64::from(current.z.abs_diff(pos.z));
-                if best.is_none_or(|(cost, _)| distance < cost) && viable(pos) {
-                    best = Some((distance, pos));
+                if pos == current || best.is_some_and(|(key, _)| (false, distance) >= key) {
+                    continue;
+                }
+                if let Some(action) = viable(pos) {
+                    let key = (matches!(action, CellAction::Jump { .. }), distance);
+                    if best.is_none_or(|(prior, _)| key < prior) {
+                        best = Some((key, action));
+                    }
                 }
             }
         }
     }
-    best.map(|(_, pos)| pos)
+    best.map(|(_, action)| action)
+}
+
+pub(super) fn jump_action(
+    host: &dyn Host,
+    level: LevelRef,
+    placement: &super::BuildPlacement,
+    settings: &NavigationSettings,
+    supply: Supply,
+    replacement: Option<&crate::replacement::Replacement>,
+    from: Position,
+) -> CellAction {
+    let (Supply::Client(player) | Supply::Server(player)) = supply;
+    let entity = player.entity();
+    let Some((feet, eye)) = entity.position(host).zip(entity.eye_position(host)) else {
+        return CellAction::Wait;
+    };
+    let target = placement.position;
+    assess(
+        host,
+        level,
+        placement,
+        settings,
+        supply,
+        replacement,
+        |edit| {
+            let Edit::Place(state) = edit else {
+                return None;
+            };
+            if player_overlaps_column(feet[0], feet[2], target) {
+                return None;
+            }
+            let aim = PlacementAim::new(host, state, settings, matches!(supply, Supply::Client(_)));
+            if support(host, level, eye, target, &aim).is_some() {
+                Some(CellAction::Edit { from, edit })
+            } else if entity.on_ground(host) == Some(true)
+                && jump_face(host, level, feet, eye, target, &aim)
+            {
+                Some(CellAction::Jump { from })
+            } else {
+                None
+            }
+        },
+    )
 }
 
 pub(super) fn place(

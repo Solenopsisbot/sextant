@@ -35,13 +35,24 @@ def check_repeat(ctl, command, send, wait, instance, origin):
         command("clear @s")
     for slot, item in enumerate(["diamond_shovel", "diamond_pickaxe", "bricks 32"]):
         command(f"item replace entity @s hotbar.{slot} with {item}")
-    # A standing player needs an exposed side face above eye height for the third brick.
-    put(-3, 2, 0, "stone")
+    send("set allowJump false")
     send("set buildInLayers true")
     send("set buildRepeat 0,1,0")
     send("set buildRepeatCount 3")
     send(f"build tile.json {x-2} {y} {z}")
-    wait(lambda: all(at(-2, dy, 0) == "bricks" for dy in range(3)), "three stacked copies")
+    wait(lambda: at(-2, 0, 0) == at(-2, 1, 0) == "bricks", "build to standing reach")
+    settle()
+    assert at(-2, 2, 0) == "air"
+    send("set allowJump true")
+    jumped = False
+
+    def placed_in_jump():
+        nonlocal jumped
+        player = ctl("state")["player"]
+        jumped |= not player["on_ground"] and player["position"][1] > y + 0.2
+        return jumped and at(-2, 2, 0) == "bricks"
+
+    wait(placed_in_jump, "jump to place on the freestanding column")
     settle()
     assert at(-2, 3, 0) == "air"
 
@@ -76,6 +87,30 @@ def check_repeat(ctl, command, send, wait, instance, origin):
     command("item replace entity @s hotbar.2 with bricks 4")
     settle()
     assert at(1, 0, 2) == "air"
+
+    # Only the isolated pad is in standing reach of the column. Its low roof
+    # blocks takeoff without providing a horizontal placement face.
+    send("set buildRepeat 0,0,0")
+    send("set allowBreak false")
+    put(0, 7, 0, "stone")
+    put(0, 10, 0, "stone")
+    put(3, 8, 0, "bricks")
+    put(3, 9, 0, "bricks")
+    command(f"tp @s {x+.5} {y+8} {z+.5}")
+    wait(lambda: ctl("state")["player"]["block_pos"] == [x, y+8, z] and
+         ctl("state")["player"]["on_ground"], "grounded beneath the low ceiling")
+    send(f"build tile.json {x+3} {y+10} {z}")
+    start = ctl("state")["time"]["day_time"]
+
+    def waited_under_roof():
+        state = ctl("state")
+        assert abs(state["player"]["position"][1] - (y+8)) < 0.01
+        return state["time"]["day_time"] >= start + 16
+
+    wait(waited_under_roof, "hold the build while takeoff is obstructed")
+    assert at(3, 10, 0) == "air"
+    put(0, 10, 0, "air")
+    wait(lambda: at(3, 10, 0) == "bricks", "resume jump placement after removing the ceiling")
 
 
 def verify(game, path, host_path=None):
