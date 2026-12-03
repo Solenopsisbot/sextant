@@ -160,7 +160,7 @@ impl ActiveTask {
 #[derive(Clone, Debug)]
 struct BuildPlacement {
     position: Position,
-    block: String,
+    block: Arc<str>,
 }
 
 #[derive(Deserialize)]
@@ -1988,6 +1988,12 @@ fn resolve_find_task(
             // neither a tick per cell nor an unbounded full-volume scan.
             for _ in 0..64 {
                 let Some(placement) = queue.current() else {
+                    if let Some(offset) = queue.next_copy(&settings, level.height(host)) {
+                        if let Some(filter) = replacement {
+                            filter.move_to(offset, settings.build_repeat_sneaky);
+                        }
+                        return;
+                    }
                     *task_state = None;
                     ACTIVE_PATHING.set(false);
                     return;
@@ -2000,7 +2006,7 @@ fn resolve_find_task(
                 let action = building::cell_action(
                     host,
                     level,
-                    placement,
+                    &placement,
                     &settings,
                     supply,
                     replacement.as_ref(),
@@ -2268,7 +2274,7 @@ fn active_build_target() -> Option<(BuildPlacement, Option<replacement::Replacem
     let ActiveTask::Build { queue, replacement } = task.as_ref()? else {
         return None;
     };
-    Some((queue.current()?.clone(), replacement.clone()))
+    Some((queue.current()?, replacement.clone()))
 }
 
 fn remember_replacement_dig(position: Position) {
@@ -2356,10 +2362,7 @@ fn advance_build_task(denied: bool) {
         denied && queue.layered(),
         live_settings().skip_failed_layers,
     );
-    if queue.current().is_none() {
-        *task = None;
-        ACTIVE_PATHING.set(false);
-    }
+    // The next tick either starts a translated copy or reports completion.
 }
 
 fn offset_position(target: [f64; 3], distance: f64, direction: f32) -> [f64; 3] {
@@ -3369,20 +3372,19 @@ fn queue_blueprint(
     let mut palette = HashMap::new();
     let mut placements = Vec::with_capacity(actions.len());
     for action in actions {
-        let block = if transform.active() {
-            match palette.entry(action.block) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(transform.block(host, action.block)?)
-                }
+        let block = match palette.entry(action.block) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(if transform.active() {
+                    Arc::<str>::from(transform.block(host, action.block)?)
+                } else {
+                    Arc::from(action.block)
+                })
             }
-            .clone()
-        } else {
-            action.block.to_owned()
         };
         placements.push(BuildPlacement {
             position: action.position,
-            block,
+            block: block.clone(),
         });
     }
     // A successful build supersedes the preceding job even if its mask is empty.
@@ -3794,11 +3796,12 @@ fn start_selection_cells(
         cells.first()
     }
     .map(|p| p.y);
+    let block: Arc<str> = block.into();
     let placements = cells
         .into_iter()
         .map(|position| BuildPlacement {
             position,
-            block: block.to_owned(),
+            block: block.clone(),
         })
         .collect();
     begin_task_for_scope(

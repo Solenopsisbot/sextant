@@ -104,6 +104,10 @@ Set `schematicOrientationX`, `schematicOrientationY`, or `schematicOrientationZ`
 The Sponge v3 reader places the block palette at the file’s signed offset from that origin and clears occupied cells marked as air. Clients use a visible support face and the matching inventory item. For a horizontal log, the builder needs a support face on the requested axis. For client-side placement, Sextant chooses a standing position and a point on the support face that produce the requested facing on blocks such as glazed terracotta, furnaces, barrels, observers and stairs. It uses the clicked height for upper and lower stairs, slabs and trapdoors. An ignored facing or half leaves the corresponding input unrestricted. Entity, block-entity and biome data are outside the block placement stream.
 Sponge and Litematic regions include their air cells. In JSON blueprints, only listed coordinates take part. Use `#set buildSkipBlocks air` to leave schematic air untouched, or `#set buildIgnoreBlocks gold_block` to preserve gold in otherwise empty cells. `buildSkipBlocks` matches the material requested by the schematic. `buildIgnoreExisting` preserves all occupied cells and fills missing blocks. `okIfAir` names schematic materials to clear, and `okIfWater` preserves existing water. Break restrictions apply to clearing and replacement. With `allowPlace` off, Sextant can still clear schematic air. All five builder settings are available in the HTTP and WebSocket controls.
 
+To repeat a build, set a signed block offset with `#set buildRepeat 4,0,-2`. `#set buildRepeatCount 3` builds the original and two translated copies. A count of `-1` repeats until stopped, and a zero vector disables repetition. Sextant checks these settings after each copy. `#stop` cancels the active job. The settings API takes the vector as a JSON array such as `[4,0,-2]`.
+
+Schematic builds, clipboard pastes, and selection fills use the same offset. Each copy starts its layers anew. For `sel replace`, the default `buildRepeatSneaky true` reuses the positions that matched relative to the first copy. Set it to `false` to check the source block selectors against each new copy's terrain.
+
 `#set buildInLayers true` groups schematic, clipboard, and selection work by height. Builds start at the bottom by default. Use `layerOrder true` to start at the top, `layerHeight` to group several vertical blocks per layer, and `startAtLayer` to choose the first zero-based layer in that direction. Sextant takes these settings when a build starts. A mask or selection on a schematic preserves its original layer numbers.
 
 Within a layer Sextant tries other cells when a placement lacks material, support, or a route. By default it waits for unfinished cells before advancing. Set `skipFailedLayers true` to move on after a pass through the layer makes no progress. This setting can change during a build.
@@ -214,6 +218,7 @@ To exercise mining and bridging in fresh survival worlds on Linux, point the reg
 python3 tools/test_column_crops.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_replant.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_build_repeat.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_layers.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_replace.py --client /path/to/sunrise-client --resources /path/to/resources

@@ -38,7 +38,7 @@ impl AsRef<str> for SchematicExtension {
 /// Sorted resource locations. Settings snapshots share the list between player ticks.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Vec<String>")]
-pub struct BlockList(std::sync::Arc<[String]>);
+pub struct BlockList(Arc<Vec<String>>);
 
 impl Serialize for BlockList {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -213,6 +213,12 @@ pub struct NavigationSettings {
     pub schematic_orientation_y: bool,
     #[serde(rename = "schematicOrientationZ")]
     pub schematic_orientation_z: bool,
+    #[serde(rename = "buildRepeat")]
+    pub build_repeat: [i32; 3],
+    #[serde(rename = "buildRepeatCount")]
+    pub build_repeat_count: i32,
+    #[serde(rename = "buildRepeatSneaky")]
+    pub build_repeat_sneaky: bool,
     #[serde(rename = "buildInLayers")]
     pub build_in_layers: bool,
     #[serde(rename = "layerOrder")]
@@ -347,6 +353,9 @@ impl Default for NavigationSettings {
             schematic_orientation_x: false,
             schematic_orientation_y: false,
             schematic_orientation_z: false,
+            build_repeat: [0; 3],
+            build_repeat_count: -1,
+            build_repeat_sneaky: true,
             build_in_layers: false,
             layer_order: false,
             layer_height: 1,
@@ -402,6 +411,7 @@ impl Default for NavigationSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingValue {
     Bool(bool),
+    Vector([i32; 3]),
     Number(f64),
     Mirror(Mirror),
     Rotation(Rotation),
@@ -415,6 +425,7 @@ impl std::fmt::Display for SettingValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Bool(b) => write!(f, "{b}"),
+            Self::Vector([x, y, z]) => write!(f, "{x},{y},{z}"),
             Self::Number(n) => write!(f, "{n}"),
             Self::Mirror(v) => f.write_str(match v {
                 Mirror::None => "NONE",
@@ -463,6 +474,14 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "buildRepeat" => {
+                let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
+                let value = [parts.next()??, parts.next()??, parts.next()??];
+                parts
+                    .next()
+                    .is_none()
+                    .then_some(SettingValue::Vector(value))
+            }
             "buildSchematicMirror" => {
                 serde_json::from_value(serde_json::Value::String(text.to_ascii_uppercase()))
                     .ok()
@@ -511,6 +530,7 @@ impl NavigationSettings {
             || self.block_placement_penalty < 0.0
             || !self.avoid_breaking_multiplier.is_finite()
             || self.avoid_breaking_multiplier < 0.0
+            || self.build_repeat_count < -1
             || self.explore_chunk_set_minimum_size == 0
             || !(1..=i32::MAX as u32).contains(&self.layer_height)
             || self.start_at_layer > i32::MAX as u32
@@ -572,6 +592,9 @@ impl NavigationSettings {
             "schematicOrientationX" => Some(SettingValue::Bool(self.schematic_orientation_x)),
             "schematicOrientationY" => Some(SettingValue::Bool(self.schematic_orientation_y)),
             "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
+            "buildRepeat" => Some(SettingValue::Vector(self.build_repeat)),
+            "buildRepeatCount" => Some(SettingValue::Number(self.build_repeat_count as f64)),
+            "buildRepeatSneaky" => Some(SettingValue::Bool(self.build_repeat_sneaky)),
             "buildInLayers" => Some(SettingValue::Bool(self.build_in_layers)),
             "layerOrder" => Some(SettingValue::Bool(self.layer_order)),
             "layerHeight" => Some(SettingValue::Number(self.layer_height as f64)),
@@ -694,6 +717,13 @@ impl NavigationSettings {
             ("schematicOrientationZ", SettingValue::Bool(value)) => {
                 self.schematic_orientation_z = value
             }
+            ("buildRepeat", SettingValue::Vector(vector)) => self.build_repeat = vector,
+            ("buildRepeatCount", SettingValue::Number(n))
+                if (-1.0..=i32::MAX as f64).contains(&n) && n.fract() == 0.0 =>
+            {
+                self.build_repeat_count = n as i32
+            }
+            ("buildRepeatSneaky", SettingValue::Bool(value)) => self.build_repeat_sneaky = value,
             ("buildInLayers", SettingValue::Bool(value)) => self.build_in_layers = value,
             ("layerOrder", SettingValue::Bool(value)) => self.layer_order = value,
             ("layerHeight", SettingValue::Number(value))
@@ -865,6 +895,9 @@ const SETTING_NAMES: &[&str] = &[
     "schematicOrientationX",
     "schematicOrientationY",
     "schematicOrientationZ",
+    "buildRepeat",
+    "buildRepeatCount",
+    "buildRepeatSneaky",
     "buildInLayers",
     "layerOrder",
     "layerHeight",

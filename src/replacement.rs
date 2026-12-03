@@ -1,5 +1,6 @@
 //! Restrict a selection build to matching source block states.
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use mod_api::prelude::BlockStatesHost;
 use mod_api::{BlockKey, BlockState, Host, HostBlockStates, StateConstraint, Text};
@@ -34,10 +35,22 @@ impl Source {
 #[derive(Clone, Debug)]
 pub(super) struct Replacement {
     sources: Arc<[Source]>,
-    digging: Arc<std::collections::HashSet<Position>>,
+    digging: Arc<HashSet<Position>>,
+    matched: Arc<Mutex<HashSet<Position>>>,
+    offset: [i64; 3],
+    replay: bool,
 }
 
 impl Replacement {
+    pub(super) fn move_to(&mut self, offset: [i64; 3], replay: bool) {
+        self.offset = offset;
+        self.replay = replay;
+        self.digging = Arc::default();
+        if !replay {
+            self.matched = Arc::default();
+        }
+    }
+
     pub(super) fn remember_dig(&mut self, pos: Position) {
         if !self.digging.contains(&pos) {
             Arc::make_mut(&mut self.digging).insert(pos);
@@ -57,15 +70,31 @@ impl Replacement {
         actual: BlockState,
         empty: bool,
     ) -> bool {
-        // Breaking and placing span ticks. Recognize the air left by this edit,
-        // while checking a new occupant against the original source selectors.
-        (empty && self.digging.contains(&pos))
-            || self.sources.iter().any(|s| {
-                s.block == actual.block()
-                    && (s.constraints.is_empty()
-                        || host.block_states().matches(actual, s.block, &s.constraints)
-                            == Some(Ok(true)))
-            })
+        let [dx, dy, dz] = self.offset;
+        // Every position is a translated cell in the original (i32) template.
+        let local = Position {
+            x: (i64::from(pos.x) - dx) as i32,
+            y: (i64::from(pos.y) - dy) as i32,
+            z: (i64::from(pos.z) - dz) as i32,
+        };
+        if self.replay {
+            return self.matched.lock().unwrap().contains(&local);
+        }
+        // Breaking and placing span ticks. Keep the original match while the
+        // space is empty, and check the selector again if a new block appears.
+        if empty && self.digging.contains(&pos) {
+            return true;
+        }
+        let matches = self.sources.iter().any(|s| {
+            s.block == actual.block()
+                && (s.constraints.is_empty()
+                    || host.block_states().matches(actual, s.block, &s.constraints)
+                        == Some(Ok(true)))
+        });
+        if matches {
+            self.matched.lock().unwrap().insert(local);
+        }
+        matches
     }
 }
 
@@ -104,6 +133,9 @@ pub(super) fn start(host: &dyn Host, scope: Option<u128>, args: &[String]) -> Re
         Some(Replacement {
             sources,
             digging: Arc::default(),
+            matched: Arc::default(),
+            offset: [0; 3],
+            replay: false,
         }),
     );
     Ok(())

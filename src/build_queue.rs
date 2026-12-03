@@ -1,11 +1,14 @@
 //! Schedule schematic cells in vertical bands, with bounded work per game tick.
-use crate::{BuildPlacement, NavigationSettings};
+use crate::{BuildPlacement, NavigationSettings, Position};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub(super) struct BuildQueue {
     cells: Arc<[BuildPlacement]>,
     index: usize,
+    copies_started: u64,
+    offset: [i64; 3],
+    bounds: Option<([i32; 3], [i32; 3])>,
     layer: Option<Layer>,
 }
 
@@ -43,15 +46,74 @@ impl BuildQueue {
             cells.sort_by_key(|c| layer.number(c.position.y));
             layer
         });
+        let bounds = cells
+            .iter()
+            .map(|cell| {
+                let Position { x, y, z } = cell.position;
+                ([x, y, z], [x, y, z])
+            })
+            .reduce(|(lo, hi), (p, _)| {
+                (
+                    std::array::from_fn(|i| lo[i].min(p[i])),
+                    std::array::from_fn(|i| hi[i].max(p[i])),
+                )
+            });
         Self {
             cells: cells.into(),
             index: 0,
+            copies_started: 1,
+            offset: [0; 3],
+            bounds,
             layer,
         }
     }
 
-    pub(super) fn current(&self) -> Option<&BuildPlacement> {
-        self.cells.get(self.index)
+    pub(super) fn current(&self) -> Option<BuildPlacement> {
+        let cell = self.cells.get(self.index)?;
+        // The whole translated bounding box is checked before starting a copy.
+        let [x, y, z] = [cell.position.x, cell.position.y, cell.position.z].map(i64::from);
+        let [dx, dy, dz] = self.offset;
+        Some(BuildPlacement {
+            position: Position {
+                x: (x + dx) as i32,
+                y: (y + dy) as i32,
+                z: (z + dz) as i32,
+            },
+            block: cell.block.clone(),
+        })
+    }
+
+    /// Share one template across copies. A caller starts at most one copy per tick,
+    /// including when every block in the preceding copy was already correct.
+    pub(super) fn next_copy(
+        &mut self,
+        settings: &NavigationSettings,
+        height: Option<(i32, i32)>,
+    ) -> Option<[i64; 3]> {
+        if settings.build_repeat == [0; 3]
+            || (settings.build_repeat_count >= 0
+                && self.copies_started >= settings.build_repeat_count as u64)
+        {
+            return None;
+        }
+        let (lo, hi) = self.bounds?;
+        let next: [i64; 3] =
+            std::array::from_fn(|i| self.offset[i] + i64::from(settings.build_repeat[i]));
+        let (bottom, top) = height.map_or(
+            (i64::from(i32::MIN), i64::from(i32::MAX)),
+            |(bottom, size)| (i64::from(bottom), i64::from(bottom) + i64::from(size) - 1),
+        );
+        let min = [-30_000_000, bottom, -30_000_000];
+        let max = [29_999_999, top, 29_999_999];
+        if (0..3)
+            .any(|i| i64::from(lo[i]) + next[i] < min[i] || i64::from(hi[i]) + next[i] > max[i])
+        {
+            return None;
+        }
+        self.offset = next;
+        self.copies_started += 1;
+        self.index = 0;
+        Some(next)
     }
 
     pub(super) fn layered(&self) -> bool {
@@ -102,6 +164,34 @@ pub(super) fn extend_edge(previous: Option<i32>, y: i32, top_down: bool) -> i32 
 mod tests {
     use super::*;
     use crate::Position;
+
+    #[test]
+    fn repeated_copy_cannot_partially_cross_the_build_limit() {
+        let cells = [95, 96].map(|y| BuildPlacement {
+            position: Position { x: -5, y, z: 0 },
+            block: "bricks".into(),
+        });
+        let settings = NavigationSettings {
+            build_repeat: [-2, 2, 1],
+            ..Default::default()
+        };
+        let mut queue = BuildQueue::new(cells.into(), None, &settings);
+        let mut observed = Vec::new();
+        loop {
+            while let Some(cell) = queue.current() {
+                let Position { x, y, z } = cell.position;
+                observed.push((x, y, z));
+                queue.advance(false, false);
+            }
+            if queue.next_copy(&settings, Some((0, 100))).is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            observed,
+            [(-5, 95, 0), (-5, 96, 0), (-7, 97, 1), (-7, 98, 1)]
+        );
+    }
 
     #[test]
     fn masked_top_down_layers_start_from_the_original_schematic_edge() {
