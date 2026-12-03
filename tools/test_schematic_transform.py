@@ -6,7 +6,7 @@ from pathlib import Path
 from test_mining import control, run_world, wait_for
 
 
-def check_transforms(ctl, command, dispatch, wait, instance, origin):
+def check_transforms(ctl, command, dispatch, wait, instance, origin, client_input=True):
     x, y, z = origin
     folder = Path(instance) / "schematics"
     folder.mkdir(exist_ok=True)
@@ -25,12 +25,10 @@ def check_transforms(ctl, command, dispatch, wait, instance, origin):
     command(f"tp @s {x+.5} {y} {z-.5}")
     if ctl("inventory")["counts"]:
         command("clear @s")
-    for slot, item in enumerate(("oak_log 6","red_concrete 3","blue_concrete 6","diamond_shovel")):
+    for slot, item in enumerate(("oak_log 6","red_concrete 3","blue_concrete 6","diamond_shovel","white_glazed_terracotta")):
         command(f"item replace entity @s hotbar.{slot} with {item}")
     command(f"setblock {x} {y} {z} dirt")
     command(f"setblock {x+1} {y} {z+3} stone")
-    command(f"setblock {x+1} {y} {z} white_glazed_terracotta[facing=east]")
-    wait(lambda: state(1,0) == "white_glazed_terracotta[facing=east]", "asymmetric fixture")
     dispatch("set buildSchematicMirror FRONT_BACK")
     dispatch("set buildSchematicRotation CLOCKWISE_90")
     build = f"build turn.json {x+2} {y} {z-3}"
@@ -85,6 +83,57 @@ def check_transforms(ctl, command, dispatch, wait, instance, origin):
          "original clipboard after resetting transforms")
     dispatch("sel clear")
 
+    check_placement_inputs(ctl, command, dispatch, wait, folder, (x,y,z+10), client_input)
+
+
+def check_placement_inputs(ctl, command, dispatch, wait, folder, origin, client_input):
+    x, y, z = origin
+    # Each cell has a single item. A wrong placement cannot be repaired from another stack.
+    command(f"fill {x-3} {y-1} {z-3} {x+9} {y-1} {z+4} stone")
+    command(f"setblock {x+9} {y+4} {z+4} barrier")
+    command(f"fill {x-3} {y} {z-3} {x+9} {y+4} {z+4} air")
+    command(f"tp @s {x-1.5} {y} {z+.5}")
+    command("clear @s")
+    cells = [(0,0,"barrel[facing=up]"), (2,0,"oak_stairs[facing=west,half=top]"),
+             (4,0,"stone_slab[type=top]"), (6,0,"oak_trapdoor[facing=north,half=top]"),
+             (0,2,"observer[facing=east]"), (3,2,"anvil[facing=north]")]
+    for i,(dx,dz,block) in enumerate(cells):
+        command(f"item replace entity @s hotbar.{i} with {block.split('[')[0]}")
+    for dx in (2,4,6):
+        command(f"setblock {x+dx} {y} {z+1} stone")
+    (folder / "inputs.json").write_text(json.dumps({"blocks": [
+        {"offset":{"x":dx,"y":0,"z":dz},"block":block} for dx,dz,block in cells]}))
+    dispatch(f"build inputs.json {x} {y} {z}")
+    def states():
+        return [ctl(f"block {x+dx} {y} {z+dz}")["state"].removeprefix("minecraft:") for dx,dz,_ in cells]
+    expected = ["barrel[facing=up,open=false]",
+                "oak_stairs[facing=west,half=top,shape=straight,waterlogged=false]",
+                "stone_slab[type=top,waterlogged=false]",
+                "oak_trapdoor[facing=north,half=top,open=false,powered=false,waterlogged=false]",
+                "observer[facing=east,powered=false]", "anvil[facing=north]"]
+    try:
+        wait(lambda: states() == expected, "directional and upper-half survival placements")
+    except (TimeoutError, AssertionError):
+        print(states(), ctl("inventory")["counts"], ctl("state")["player"], ctl("looking-at"), flush=True)
+        raise
+
+    if client_input:
+        # Only a floor face is available, so the client must wait until a top slab
+        # becomes possible or the player relaxes the requested slab type.
+        command("item replace entity @s hotbar.2 with stone_slab")
+        command(f"tp @s {x+7.5} {y} {z+2.5}")
+        slab = {"blocks":[{"offset":{"x":0,"y":0,"z":0},"block":"stone_slab[type=top]"}]}
+        (folder / "single-slab.json").write_text(json.dumps(slab))
+        dispatch(f"build single-slab.json {x+8} {y} {z+3}")
+        tick = ctl("state")["time"]["day_time"]
+        wait(lambda: ctl("state")["time"]["day_time"] >= tick+15, "waiting for a top-slab face")
+        assert ctl(f"block {x+8} {y} {z+3}")["block"] == "minecraft:air"
+        assert ctl("inventory")["counts"].get("minecraft:stone_slab") == 1
+        dispatch("set buildIgnoreProperties type")
+        wait(lambda: ctl(f"block {x+8} {y} {z+3}")["state"] == "minecraft:stone_slab[type=bottom,waterlogged=false]",
+             "ignored slab type permits placement on the floor")
+        dispatch("set buildIgnoreProperties []")
+
 
 def verify(game, path, host_path=None):
     def ctl(line):
@@ -108,9 +157,9 @@ def verify(game, path, host_path=None):
     if host_path:
         def server(line):
             command("execute as SextantGuest at @s run sextant " + line)
-        check_transforms(ctl, command, server, wait, host_path.parent/"game", (x,y+45,z))
+        check_transforms(ctl, command, server, wait, host_path.parent/"game", (x,y+45,z), client_input=False)
 
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantSchematicTransforms")
-    print("Verified transformed schematic cells, states, selection and clipboard pastes.")
+    print("Verified transformed schematics, clipboard pastes, facing and upper-half placement.")

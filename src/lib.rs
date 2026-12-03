@@ -20,6 +20,7 @@ mod mine_quantity;
 mod mining;
 pub mod navigation;
 pub mod observation;
+mod placement_aim;
 pub mod planner;
 mod replacement;
 mod selections;
@@ -3570,7 +3571,7 @@ fn apply_selection_command(args: &[String], scope: Option<u128>, current: Option
             (&args[2], &args[3])
         };
         if let (Some(direction), Some(blocks)) = (
-            selection_direction(direction),
+            direction_vector(&direction.to_ascii_lowercase()),
             blocks.parse::<i32>().ok().filter(|blocks| *blocks > 0),
         ) {
             let target = if args.len() == 4 {
@@ -3657,8 +3658,8 @@ fn selection_volume(min: Position, max: Position) -> Option<usize> {
         .then_some(volume as usize)
 }
 
-fn selection_direction(direction: &str) -> Option<[i32; 3]> {
-    match direction.to_ascii_lowercase().as_str() {
+fn direction_vector(direction: &str) -> Option<[i32; 3]> {
+    match direction {
         "east" | "+x" | "x" => Some([1, 0, 0]),
         "west" | "-x" => Some([-1, 0, 0]),
         "up" | "+y" | "y" => Some([0, 1, 0]),

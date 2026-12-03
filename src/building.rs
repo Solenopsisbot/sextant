@@ -1,5 +1,6 @@
 //! Find a place to stand and a support face for vanilla block placement.
 use crate::observation::{self, WalkTerrain};
+use crate::placement_aim::PlacementAim;
 use crate::planner::Tile;
 use crate::{NavigationSettings, Position};
 use mod_api::prelude::BlockStatesHost;
@@ -90,7 +91,10 @@ fn orientation_property(name: &str, values: &[String]) -> bool {
     values.len() == domain.len() && values.iter().all(|value| domain.contains(&value.as_str()))
 }
 
-fn ignores_property(settings: &NavigationSettings, property: mod_api::StateProperty<'_>) -> bool {
+pub(crate) fn ignores_property(
+    settings: &NavigationSettings,
+    property: mod_api::StateProperty<'_>,
+) -> bool {
     settings
         .build_ignore_properties
         .iter()
@@ -129,23 +133,6 @@ fn matches_state(
         })
 }
 
-fn placement_axis<'a>(
-    metadata: &'a mod_api::BlockStates<'_>,
-    state: BlockState,
-    settings: &NavigationSettings,
-) -> Option<&'a str> {
-    let axis = state.property(metadata, "axis").ok().flatten()?;
-    if (settings.build_ignore_direction || !settings.build_ignore_properties.is_empty())
-        && metadata.definition(state.block()).is_some_and(|def| {
-            def.iter()
-                .any(|p| p.name == "axis" && ignores_property(settings, p))
-        })
-    {
-        return None;
-    }
-    Some(axis)
-}
-
 pub(super) fn cell_action(
     host: &dyn Host,
     level: LevelRef,
@@ -182,7 +169,15 @@ pub(super) fn cell_action(
     let reachable = |edit| {
         let (Supply::Client(player) | Supply::Server(player)) = supply;
         let current = super::block_position(player.entity().position(host)?);
-        let from = stance(host, level, current, placement.position, settings, edit)?;
+        let from = stance(
+            host,
+            level,
+            current,
+            placement.position,
+            settings,
+            edit,
+            supply,
+        )?;
         Some(CellAction::Edit { from, edit })
     };
     let to_air = settings.ok_if_air.contains(wanted);
@@ -327,7 +322,7 @@ fn support(
     level: LevelRef,
     eye: [f64; 3],
     target: Position,
-    axis: Option<&str>,
+    aim: &PlacementAim,
 ) -> Option<Support> {
     for (normal, face) in [
         ([0, 1, 0], BlockFace::Up),
@@ -337,10 +332,7 @@ fn support(
         ([0, 0, -1], BlockFace::North),
         ([0, -1, 0], BlockFace::Down),
     ] {
-        if matches!(axis, Some("x") if normal[0] == 0)
-            || matches!(axis, Some("y") if normal[1] == 0)
-            || matches!(axis, Some("z") if normal[2] == 0)
-        {
+        if !aim.allows_face(normal) {
             continue;
         }
         let Some(anchor) = target.offset(-normal[0], -normal[1], -normal[2]) else {
@@ -373,7 +365,12 @@ fn support(
                     mod_api::ClipBlock::Outline,
                     mod_api::ClipFluid::None,
                 )
-                .is_some_and(|hit| !hit.miss && hit.block == block && hit.face == face)
+                .is_some_and(|hit| {
+                    !hit.miss
+                        && hit.block == block
+                        && hit.face == face
+                        && aim.allows_hit(eye, target, normal, hit.location)
+                })
         };
         if let Some(point) = visible_point(eye, center, u, v, visible) {
             return Some(Support {
@@ -393,11 +390,20 @@ fn stance(
     target: Position,
     settings: &NavigationSettings,
     edit: Edit,
+    supply: Supply,
 ) -> Option<Position> {
-    let metadata = host.block_states();
-    let axis = match edit {
-        Edit::Place(state) => placement_axis(&metadata, state, settings),
+    let aim = match edit {
+        Edit::Place(state) => Some(PlacementAim::new(
+            host,
+            state,
+            settings,
+            matches!(supply, Supply::Client(_)),
+        )),
         Edit::Break => None,
+    };
+    let current_eye = match supply {
+        Supply::Client(player) if aim.is_some() => player.entity().eye_position(host),
+        _ => None,
     };
     let terrain = WalkTerrain::new(host, level, settings, None);
     let viable = |pos: Position| {
@@ -407,19 +413,26 @@ fn stance(
         {
             return false;
         }
-        let eye = [
+        let center_eye = [
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 1.62,
             f64::from(pos.z) + 0.5,
         ];
+        let eye = if pos == current {
+            current_eye.unwrap_or(center_eye)
+        } else {
+            center_eye
+        };
         if terrain.tile(pos) != Tile::Open {
             return false;
         }
-        if edit == Edit::Break {
-            return !(pos.x == target.x && pos.z == target.z)
-                && break_point(host, level, eye, target).is_some();
+        match &aim {
+            Some(aim) => support(host, level, eye, target, aim).is_some(),
+            None => {
+                !(pos.x == target.x && pos.z == target.z)
+                    && break_point(host, level, eye, target).is_some()
+            }
         }
-        support(host, level, eye, target, axis).is_some()
     };
     if viable(current) {
         return Some(current);
@@ -454,9 +467,8 @@ pub(super) fn place(
     let Some(eye) = player.entity().eye_position(client) else {
         return;
     };
-    let metadata = client.block_states();
-    let axis = placement_axis(&metadata, state, settings);
-    let Some(anchor) = support(client, level, eye, target, axis) else {
+    let aim = PlacementAim::new(client, state, settings, true);
+    let Some(anchor) = support(client, level, eye, target, &aim) else {
         return;
     };
     let limit = if settings.allow_inventory { 36 } else { 9 };
@@ -471,7 +483,7 @@ pub(super) fn place(
     }
     if super::aim_at_point(client, player, anchor.point)
         && matches!(client.crosshair_target(),
-        Some(CrosshairTarget::Block { pos, hit, .. }) if [pos.x, pos.y, pos.z] == anchor.block && hit.face == anchor.normal)
+        Some(CrosshairTarget::Block { pos, hit, .. }) if [pos.x, pos.y, pos.z] == anchor.block && hit.face == anchor.normal && aim.allows_hit(eye,target,anchor.normal,hit.point))
     {
         super::set_client_key(client, "key.use", true);
     }
