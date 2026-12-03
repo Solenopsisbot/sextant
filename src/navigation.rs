@@ -86,6 +86,13 @@ impl NavigationEngine {
         self.replan();
     }
 
+    pub(crate) fn remaining_path(&self) -> &[Position] {
+        self.route
+            .as_ref()
+            .and_then(|r| r.positions.get(self.cursor..))
+            .unwrap_or_default()
+    }
+
     pub fn goal(&self) -> Option<Goal> {
         self.goal
     }

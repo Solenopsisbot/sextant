@@ -25,6 +25,7 @@ mod mine_quantity;
 mod mining;
 pub mod navigation;
 pub mod observation;
+mod path_display;
 mod placement_aim;
 pub mod planner;
 mod replacement;
@@ -218,12 +219,29 @@ pub fn replace_navigation_settings(settings: NavigationSettings) {
     if settings.validate().is_err() {
         return;
     }
-    *NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(load_navigation_settings()))
-        .lock()
-        .expect("Sextant settings poisoned") = settings.clone();
+    update_live_settings(|current| {
+        *current = settings;
+        Ok(())
+    });
+}
+
+fn update_live_settings(
+    change: impl FnOnce(&mut NavigationSettings) -> Result<(), settings::SettingError>,
+) {
+    let (settings, replan) = {
+        let mut current = live_settings();
+        let mut previous = current.clone();
+        if change(&mut current).is_err() {
+            return;
+        }
+        // A paused route cannot be replanned until resume. Keep it when only its appearance changes.
+        previous.path_display = current.path_display;
+        (current.clone(), previous != *current)
+    };
     persist_navigation_settings(&settings);
-    refresh_navigation_settings();
+    if replan {
+        refresh_navigation_settings();
+    }
 }
 
 fn load_navigation_settings() -> NavigationSettings {
@@ -3789,31 +3807,11 @@ fn reset_setting(name: &str) {
 }
 
 fn assign_setting(name: &str, value: SettingValue) {
-    let updated = NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(load_navigation_settings()))
-        .lock()
-        .expect("Sextant settings poisoned")
-        .set(name, value)
-        .is_ok();
-    if updated {
-        let settings = navigation_settings();
-        persist_navigation_settings(&settings);
-        refresh_navigation_settings();
-    }
+    update_live_settings(|settings| settings.set(name, value));
 }
 
 fn toggle_setting(name: &str) {
-    let updated = NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(load_navigation_settings()))
-        .lock()
-        .expect("Sextant settings poisoned")
-        .toggle(name)
-        .is_ok();
-    if updated {
-        let settings = navigation_settings();
-        persist_navigation_settings(&settings);
-        refresh_navigation_settings();
-    }
+    update_live_settings(|settings| settings.toggle(name));
 }
 
 fn waypoint_key(names: &[String]) -> Option<String> {

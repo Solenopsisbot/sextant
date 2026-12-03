@@ -22,6 +22,14 @@ impl Hooks for SextantMod {
         landmarks::stop_server();
     }
 
+    fn submit_custom_geometry(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    ) {
+        path_display::draw(event.draw);
+    }
+
     fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
         ensure_control_server();
     }
@@ -124,6 +132,12 @@ impl Hooks for SextantMod {
         host: &mut dyn ClientHost,
         _event: &mut mod_api::ClientLevelUnloadEvent<'_>,
     ) {
+        if let Some(engine) = CLIENT_NAVIGATION.get() {
+            engine
+                .lock()
+                .expect("Sextant navigation state poisoned")
+                .replan();
+        }
         bridge::release_sneak(host);
         bridge::ATTEMPT.set(None);
         CLIENT_NAVIGATION_JUMP.set(false);

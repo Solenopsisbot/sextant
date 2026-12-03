@@ -162,11 +162,38 @@ impl BlockList {
     }
 }
 
+/// How the client draws the remaining movements of its current route.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PathDisplay {
+    pub render_path: bool,
+    pub render_path_as_line: bool,
+    pub render_path_ignore_depth: bool,
+    pub fade_path: bool,
+    pub color_current_path: [u8; 3],
+    pub path_render_line_width_pixels: f32,
+}
+
+impl Default for PathDisplay {
+    fn default() -> Self {
+        Self {
+            render_path: true,
+            render_path_as_line: false,
+            render_path_ignore_depth: true,
+            fade_path: false,
+            color_current_path: [255, 0, 0],
+            path_render_line_width_pixels: 5.0,
+        }
+    }
+}
+
 /// Navigation settings use Baritone-compatible names so existing profiles can be translated without a
 /// second vocabulary. The values are consumed by the clean-room planner and action executor.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct NavigationSettings {
+    #[serde(flatten)]
+    pub path_display: PathDisplay,
     #[serde(rename = "chatControl")]
     pub chat_control: bool,
     #[serde(rename = "prefixControl")]
@@ -320,6 +347,7 @@ pub struct NavigationSettings {
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
+            path_display: PathDisplay::default(),
             chat_control: false,
             prefix_control: true,
             allow_break: true,
@@ -474,7 +502,7 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
-            "buildRepeat" => {
+            "buildRepeat" | "colorCurrentPath" => {
                 let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
                 let value = [parts.next()??, parts.next()??, parts.next()??];
                 parts
@@ -524,7 +552,9 @@ impl NavigationSettings {
     }
 
     pub fn validate(&self) -> Result<(), SettingError> {
-        if !self.jump_penalty.is_finite()
+        if !self.path_display.path_render_line_width_pixels.is_finite()
+            || self.path_display.path_render_line_width_pixels <= 0.0
+            || !self.jump_penalty.is_finite()
             || self.jump_penalty < 0.0
             || !self.block_placement_penalty.is_finite()
             || self.block_placement_penalty < 0.0
@@ -559,6 +589,18 @@ impl NavigationSettings {
 
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "renderPath" => Some(SettingValue::Bool(self.path_display.render_path)),
+            "renderPathAsLine" => Some(SettingValue::Bool(self.path_display.render_path_as_line)),
+            "renderPathIgnoreDepth" => Some(SettingValue::Bool(
+                self.path_display.render_path_ignore_depth,
+            )),
+            "fadePath" => Some(SettingValue::Bool(self.path_display.fade_path)),
+            "colorCurrentPath" => Some(SettingValue::Vector(
+                self.path_display.color_current_path.map(i32::from),
+            )),
+            "pathRenderLineWidthPixels" => Some(SettingValue::Number(f64::from(
+                self.path_display.path_render_line_width_pixels,
+            ))),
             "chatControl" => Some(SettingValue::Bool(self.chat_control)),
             "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
@@ -666,6 +708,24 @@ impl NavigationSettings {
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
         let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
+            ("renderPath", SettingValue::Bool(value)) => self.path_display.render_path = value,
+            ("renderPathAsLine", SettingValue::Bool(value)) => {
+                self.path_display.render_path_as_line = value
+            }
+            ("renderPathIgnoreDepth", SettingValue::Bool(value)) => {
+                self.path_display.render_path_ignore_depth = value
+            }
+            ("fadePath", SettingValue::Bool(value)) => self.path_display.fade_path = value,
+            ("colorCurrentPath", SettingValue::Vector(rgb))
+                if rgb.iter().all(|c| (0..=255).contains(c)) =>
+            {
+                self.path_display.color_current_path = rgb.map(|c| c as u8);
+            }
+            ("pathRenderLineWidthPixels", SettingValue::Number(width))
+                if (width as f32).is_finite() && (width as f32) > 0.0 =>
+            {
+                self.path_display.path_render_line_width_pixels = width as f32;
+            }
             ("chatControl", SettingValue::Bool(value)) => self.chat_control = value,
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
@@ -872,6 +932,12 @@ impl NavigationSettings {
 }
 
 const SETTING_NAMES: &[&str] = &[
+    "renderPath",
+    "renderPathAsLine",
+    "renderPathIgnoreDepth",
+    "fadePath",
+    "colorCurrentPath",
+    "pathRenderLineWidthPixels",
     "chatControl",
     "prefixControl",
     "allowBreak",
