@@ -42,27 +42,44 @@ pub fn find_block(
         radius,
         blacklist,
         SearchMode::Mine {
-            air_distance: legit_mine.then_some(1),
+            sight: legit_mine.then_some(OreSight {
+                eye: Some([
+                    center.x as f64 + 0.5,
+                    center.y as f64 + 1.62,
+                    center.z as f64 + 0.5,
+                ]),
+                diagonals: false,
+            }),
+            air_distance: None,
             heights: i32::MIN..=i32::MAX,
         },
     )
 }
 
+pub(crate) struct OreSight {
+    pub(crate) eye: Option<[f64; 3]>,
+    pub(crate) diagonals: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Discovery {
+    Seen,
+    Neighbor,
+}
+
 pub(crate) enum SearchMode {
     Mine {
         air_distance: Option<i32>,
+        sight: Option<OreSight>,
         heights: std::ops::RangeInclusive<i32>,
     },
     Find,
 }
 
 pub(crate) fn mining_air_distance(settings: &NavigationSettings) -> Option<i32> {
-    match (settings.legit_mine, settings.allow_only_exposed_ores) {
-        (false, false) => None,
-        (true, false) => Some(1),
-        (true, true) => Some(settings.allow_only_exposed_ores_distance.min(1)),
-        (false, true) => Some(settings.allow_only_exposed_ores_distance),
-    }
+    settings
+        .allow_only_exposed_ores
+        .then_some(settings.allow_only_exposed_ores_distance)
 }
 
 pub(crate) fn mining_heights(
@@ -81,6 +98,7 @@ pub(crate) struct BlockSearch {
     pub(crate) last_scan: Option<Instant>,
     // Tick snapshots share the exclusions until a new failure changes them.
     rejected: Arc<HashSet<Position>>,
+    discovered: Arc<HashMap<Position, Discovery>>,
     failed_stances: Arc<Vec<Position>>,
     level: Option<LevelRef>,
 }
@@ -102,9 +120,22 @@ impl BlockSearch {
             self.target = None;
             self.last_scan = None;
             self.rejected = Default::default();
+            self.discovered = Default::default();
             return true;
         }
         false
+    }
+
+    pub(crate) fn known_ore(&self, pos: Position, diagonals: bool) -> bool {
+        self.discovered
+            .get(&pos)
+            .is_some_and(|how| *how == Discovery::Seen || diagonals)
+    }
+
+    pub(crate) fn forget_ore(&mut self, pos: Position) {
+        if self.discovered.contains_key(&pos) {
+            Arc::make_mut(&mut self.discovered).remove(&pos);
+        }
     }
 
     pub(crate) fn excludes(&self, pos: Position) -> bool {
@@ -158,6 +189,7 @@ impl BlockSearch {
             low = low.max(*heights.start());
             high = high.min(*heights.end());
         }
+        let mut sightings = Vec::new();
         let mut best = None;
         for x in center.x.saturating_sub(radius)..=center.x.saturating_add(radius) {
             for y in low..=high {
@@ -166,7 +198,13 @@ impl BlockSearch {
                     let Some(id) = level.block(host, [x, y, z]).and_then(|b| b.id(host)) else {
                         continue;
                     };
-                    if !block_id_matches_any(id, &self.block) || blacklist.contains(block_key(id)) {
+                    if !block_id_matches_any(id, &self.block) {
+                        if !self.discovered.is_empty() {
+                            self.forget_ore(pos);
+                        }
+                        continue;
+                    }
+                    if blacklist.contains(block_key(id)) {
                         continue;
                     }
                     if let Some(candidates) = &mut vein {
@@ -184,9 +222,39 @@ impl BlockSearch {
                         {
                             continue;
                         }
-                        best = Some(candidate);
+                        if let SearchMode::Mine {
+                            sight: Some(sight), ..
+                        } = &mode
+                        {
+                            if self.discovered.get(&pos) != Some(&Discovery::Seen)
+                                && sight
+                                    .eye
+                                    .is_some_and(|eye| ore_in_sight(host, level, eye, pos))
+                            {
+                                Arc::make_mut(&mut self.discovered).insert(pos, Discovery::Seen);
+                            }
+                            sightings.push(candidate);
+                        } else {
+                            best = Some(candidate);
+                        }
                     }
                 }
+            }
+        }
+        if let SearchMode::Mine {
+            sight: Some(sight), ..
+        } = mode
+        {
+            // Record neighbors after testing every sight line. Coordinate iteration order must
+            // not decide whether a hidden block touching a later visible one is discovered.
+            for (distance, pos) in sightings {
+                if !self.known_ore(pos, sight.diagonals) {
+                    if !sight.diagonals || !touches_seen_ore(pos, &self.discovered) {
+                        continue;
+                    }
+                    Arc::make_mut(&mut self.discovered).insert(pos, Discovery::Neighbor);
+                }
+                best = Some(best.map_or((distance, pos), |old| old.min((distance, pos))));
             }
         }
         if let Some(mut candidates) = vein {
@@ -195,6 +263,73 @@ impl BlockSearch {
         }
         best.map(|(_, pos)| pos)
     }
+}
+
+fn touches_seen_ore(pos: Position, discoveries: &HashMap<Position, Discovery>) -> bool {
+    (-1..=1).any(|dx| {
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dz| {
+                pos.offset(dx, dy, dz)
+                    .is_some_and(|p| discoveries.get(&p) == Some(&Discovery::Seen))
+            })
+        })
+    })
+}
+
+fn ore_in_sight(host: &dyn Host, level: LevelRef, eye: [f64; 3], ore: Position) -> bool {
+    let block = [ore.x, ore.y, ore.z];
+    let center = block.map(|n| f64::from(n) + 0.5);
+    if eye
+        .iter()
+        .zip(center)
+        .all(|(eye, c)| (*eye - c).abs() < 0.5)
+    {
+        return true;
+    }
+    for axis in 0..3 {
+        let offset = eye[axis] - center[axis];
+        if offset.abs() < 0.5 {
+            continue;
+        }
+        let dir = if offset > 0.0 { 1 } else { -1 };
+        let mut neighbor = block;
+        let Some(n) = block[axis].checked_add(dir) else {
+            continue;
+        };
+        neighbor[axis] = n;
+        let Some(state) = level.block_state(host, neighbor) else {
+            continue;
+        };
+        if host.block_states().is_solid_render(state) == Some(true) {
+            continue;
+        }
+        // Aim just inside the face. The extra samples cover partially occluded blocks.
+        for (u, v) in [
+            (0.0, 0.0),
+            (-0.4, -0.4),
+            (-0.4, 0.4),
+            (0.4, -0.4),
+            (0.4, 0.4),
+        ] {
+            let mut point = center;
+            point[axis] += f64::from(dir) * 0.499;
+            point[(axis + 1) % 3] += u;
+            point[(axis + 2) % 3] += v;
+            if level
+                .clip(
+                    host,
+                    eye,
+                    point,
+                    mod_api::ClipBlock::Outline,
+                    mod_api::ClipFluid::None,
+                )
+                .is_some_and(|hit| !hit.miss && hit.block == block)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn adjacent(pos: Position) -> impl Iterator<Item = Position> {

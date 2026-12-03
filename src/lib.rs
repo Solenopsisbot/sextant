@@ -19,7 +19,7 @@ mod follow;
 mod inventory;
 mod landmark_store;
 mod landmarks;
-use observation::{BlockSearch, SearchMode};
+use observation::{BlockSearch, OreSight, SearchMode};
 use planner::jump_required;
 mod goal_display;
 mod mine_quantity;
@@ -1728,18 +1728,22 @@ fn resolve_find_task(
                     .is_some_and(|id| !observation::block_id_matches_any(id, &search.block));
                 if mined {
                     // A mined floor can disappear before navigation reports arrival again.
+                    search.forget_ore(target);
                     *last_mined = Some(mine_quantity::PickupWindow::new(target));
                 }
-                let (heights, distance) = {
+                let (heights, distance, undiscovered) = {
                     let settings = live_settings();
                     (
                         level
                             .height(host)
                             .map(|bounds| observation::mining_heights(bounds, &settings)),
                         observation::mining_air_distance(&settings),
+                        settings.legit_mine
+                            && !search.known_ore(target, settings.legit_mine_include_diagonals),
                     )
                 };
                 if mined
+                    || undiscovered
                     || heights.is_none_or(|range| !range.contains(&target.y))
                     || distance.is_some_and(|d| {
                         !observation::near_known_air(
@@ -1845,6 +1849,10 @@ fn resolve_find_task(
                         return;
                     };
                     SearchMode::Mine {
+                        sight: settings.legit_mine.then(|| OreSight {
+                            eye: actor.entity().eye_position(host),
+                            diagonals: settings.legit_mine_include_diagonals,
+                        }),
                         air_distance: observation::mining_air_distance(&settings),
                         heights: observation::mining_heights(bounds, &settings),
                     }
@@ -2153,14 +2161,13 @@ fn finish_block_task() {
     let mut task = task_slot.borrow_mut();
     match task.as_mut() {
         Some(ActiveTask::Mine {
-            search: BlockSearch {
-                target, last_scan, ..
-            },
-            last_mined,
-            ..
+            search, last_mined, ..
         }) => {
-            *last_mined = target.take().map(mine_quantity::PickupWindow::new);
-            *last_scan = None;
+            *last_mined = search.target.take().map(|target| {
+                search.forget_ore(target);
+                mine_quantity::PickupWindow::new(target)
+            });
+            search.last_scan = None;
         }
         Some(ActiveTask::Farm {
             target,

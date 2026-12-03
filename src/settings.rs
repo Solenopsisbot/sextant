@@ -376,6 +376,8 @@ pub struct NavigationSettings {
     pub allow_only_exposed_ores_distance: i32,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
+    #[serde(rename = "legitMineIncludeDiagonals")]
+    pub legit_mine_include_diagonals: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
     pub max_fall_height: u32,
     #[serde(rename = "maxSearchNodes")]
@@ -482,6 +484,7 @@ impl Default for NavigationSettings {
             allow_only_exposed_ores: false,
             allow_only_exposed_ores_distance: 1,
             legit_mine: false,
+            legit_mine_include_diagonals: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
             follow_radius: 3,
@@ -838,6 +841,9 @@ impl NavigationSettings {
                 self.allow_only_exposed_ores_distance.into(),
             )),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
+            "legitMineIncludeDiagonals" => {
+                Some(SettingValue::Bool(self.legit_mine_include_diagonals))
+            }
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
@@ -1075,6 +1081,9 @@ impl NavigationSettings {
                 self.allow_only_exposed_ores = value
             }
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
+            ("legitMineIncludeDiagonals", SettingValue::Bool(value)) => {
+                self.legit_mine_include_diagonals = value
+            }
             ("maxFallHeightNoWater", SettingValue::Number(value))
                 if value.is_finite()
                     && (0.0..=u32::MAX as f64).contains(&value)
@@ -1261,6 +1270,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowOnlyExposedOres",
     "allowOnlyExposedOresDistance",
     "legitMine",
+    "legitMineIncludeDiagonals",
     "minYLevelWhileMining",
     "maxYLevelWhileMining",
     "maxFallHeightNoWater",
