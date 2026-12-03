@@ -93,6 +93,56 @@ def check_origin(ctl, command, dispatch, wait, instance, origin):
 
     check_selected_build(ctl, command, dispatch, wait, folder, origin)
 
+    check_map_art(command, dispatch, expect, folder, origin)
+
+
+def check_map_art(command, dispatch, expect, folder, origin):
+    x, y, z = origin
+    # Negative local heights and an air-only column define the high-corner anchor.
+    columns = [
+        (-2, 0, ["birch_planks", "glass", "minecraft:cave_air"]),
+        (-1, 0, ["white_wool", "air", "blue_concrete"]),
+        (0, 0, ["air", "minecraft:void_air", "air", "air"]),
+        (-2, 1, ["red_wool", "void_air"]),
+    ]
+    cells = [
+        {"offset": {"x": dx, "y": layer-3, "z": dz}, "block": block}
+        for dx, dz, column in columns for layer, block in enumerate(column)
+    ]
+    (folder / "art.json").write_text(json.dumps({"blocks": cells}))
+    command(f"tp @s {x+.5} {y} {z+1.5}")
+    command(f"fill {x+1} {y} {z-2} {x+3} {y+3} {z-2} dirt")
+    command(f"fill {x+1} {y} {z-1} {x+1} {y+1} {z-1} dirt")
+    for i, block in enumerate(("glass", "blue_concrete", "red_wool", "dirt", "white_wool", "birch_planks")):
+        command(f"item replace entity @s hotbar.{i} with {block} 12")
+    dispatch("set mapArtMode true")
+    dispatch("set schematicOrientationY true")
+    dispatch("set buildOnlySelection true")
+    dispatch(f"sel pos1 {x+1} {y} {z-2}")
+    dispatch(f"sel pos2 {x+3} {y+1} {z-1}")
+    build = f"build art.json {x+3} {y+3} {z-2}"
+    dispatch(build)
+    expect([((1,0,-2), "dirt"), ((1,1,-2), "glass"), ((1,2,-2), "dirt"),
+            ((2,0,-2), "dirt"), ((2,1,-2), "dirt"), ((2,2,-2), "dirt"),
+            ((3,0,-2), "dirt"), ((1,0,-1), "red_wool"), ((1,1,-1), "air")],
+           "selection clips the full schematic surface")
+    dispatch("set buildOnlySelection false")
+    dispatch(build)
+    expect([((1,2,-2), "air"), ((1,3,-2), "dirt"), ((2,2,-2), "blue_concrete"),
+            ((2,1,-2), "dirt"), ((3,3,-2), "dirt")], "map-art surface and overhead air")
+    dispatch("set schematicOrientationY false")
+    dispatch("sel clear")
+    dispatch(f"sel pos1 {x+1} {y} {z-2}")
+    dispatch(f"sel pos2 {x+1} {y+1} {z-2}")
+    dispatch(f"sel copy {x+1} {y} {z-2}")
+    dispatch(f"sel paste {x+5} {y} {z-2}")
+    expect([((5,0,-2), "dirt"), ((5,1,-2), "glass")], "multi-layer clipboard in map-art mode")
+    dispatch("sel clear")
+    dispatch("set mapArtMode false")
+    dispatch(f"build art.json {x+3} {y+3} {z-2}")
+    expect([((1,0,-2), "birch_planks"), ((2,0,-2), "white_wool"), ((2,1,-2), "air"),
+            ((3,0,-2), "air"), ((3,3,-2), "air")], "full schematic after map-art mode is disabled")
+
 
 def check_selected_build(ctl, command, dispatch, wait, folder, origin):
     x, y, z = origin
@@ -204,4 +254,4 @@ def verify(game, path, host_path=None):
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantSchematicOrigins")
-    print("Verified classic blocks, fallback extensions, schematic origins and selection-limited builds.")
+    print("Verified classic blocks, fallback extensions, schematic origins, selection-limited builds and map-art columns.")

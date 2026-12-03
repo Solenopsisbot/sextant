@@ -119,13 +119,7 @@ pub(super) fn cell_action(
     {
         return CellAction::Skip;
     }
-    if to_air
-        || (substitutions.is_empty()
-            && matches!(
-                observation::block_key(wanted),
-                "air" | "void_air" | "cave_air"
-            ))
-    {
+    if to_air || (substitutions.is_empty() && observation::is_air_id(wanted)) {
         if empty
             || !settings.can_break(existing)
             || (!to_air && settings.build_ignore_blocks.contains(existing))

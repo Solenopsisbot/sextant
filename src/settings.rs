@@ -210,6 +210,8 @@ pub struct NavigationSettings {
     pub schematic_orientation_z: bool,
     #[serde(rename = "buildOnlySelection")]
     pub build_only_selection: bool,
+    #[serde(rename = "mapArtMode")]
+    pub map_art_mode: bool,
     #[serde(rename = "buildIgnoreExisting")]
     pub build_ignore_existing: bool,
     #[serde(rename = "buildSkipBlocks")]
@@ -317,6 +319,7 @@ impl Default for NavigationSettings {
             schematic_orientation_y: false,
             schematic_orientation_z: false,
             build_only_selection: false,
+            map_art_mode: false,
             build_ignore_existing: false,
             build_skip_blocks: BlockList::default(),
             build_ignore_blocks: BlockList::default(),
@@ -494,6 +497,7 @@ impl NavigationSettings {
             "schematicOrientationY" => Some(SettingValue::Bool(self.schematic_orientation_y)),
             "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
             "buildOnlySelection" => Some(SettingValue::Bool(self.build_only_selection)),
+            "mapArtMode" => Some(SettingValue::Bool(self.map_art_mode)),
             "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
             "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
             "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
@@ -594,6 +598,7 @@ impl NavigationSettings {
                 self.schematic_orientation_z = value
             }
             ("buildOnlySelection", SettingValue::Bool(value)) => self.build_only_selection = value,
+            ("mapArtMode", SettingValue::Bool(value)) => self.map_art_mode = value,
             ("buildIgnoreExisting", SettingValue::Bool(value)) => {
                 self.build_ignore_existing = value
             }
@@ -723,6 +728,7 @@ const SETTING_NAMES: &[&str] = &[
     "schematicOrientationY",
     "schematicOrientationZ",
     "buildOnlySelection",
+    "mapArtMode",
     "buildIgnoreExisting",
     "buildSkipBlocks",
     "buildIgnoreBlocks",

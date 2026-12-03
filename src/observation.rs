@@ -816,10 +816,7 @@ impl<'a> WalkTerrain<'a> {
 }
 
 pub(crate) fn is_air_id(id: &str) -> bool {
-    matches!(
-        id,
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-    )
+    matches!(block_key(id), "air" | "cave_air" | "void_air")
 }
 
 fn block_id_matches(actual: &str, wanted: &str) -> bool {

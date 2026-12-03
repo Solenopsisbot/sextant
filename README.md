@@ -94,6 +94,8 @@ A name without an extension first checks for an exact file, then tries `.schemat
 
 Use `#set buildOnlySelection true` to build only the schematic cells inside your completed selections. The build takes a snapshot of those regions when it starts. The coordinates are inclusive and refer to the placed schematic in the world. Schematic air clears occupied cells inside the regions. Both corners must be set before starting. Clipboard pastes use their own copy and paste anchors. The default is `false`.
 
+For map art, use `#set mapArtMode true` before loading a schematic. Sextant builds the highest non-air block in each column and clears schematic air above it. It preserves everything beneath that block and skips columns made entirely of air. Glass counts as a non-air block. With `buildOnlySelection` enabled, the selection clips this surface in world coordinates. Clipboard pastes retain every copied layer. Map-art mode defaults to `false`.
+
 Set `schematicOrientationX`, `schematicOrientationY`, or `schematicOrientationZ` to true to align that axis's highest included coordinate with the build origin. Other axes retain their file offsets, and the blocks keep their facing. For example, setting only `schematicOrientationY` makes the Y argument to `#build` the top of the schematic.
 
 The Sponge v3 reader places the block palette at the file’s signed offset from that origin and clears occupied cells marked as air. Clients use a visible support face and the matching inventory item. For a horizontal log, the builder needs a support face on the requested axis. Entity, block-entity and biome data are outside the block placement stream.

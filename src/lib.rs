@@ -3153,7 +3153,14 @@ fn start_blueprint(
     let regions = settings
         .build_only_selection
         .then(|| selections::regions(scope));
-    queue_blueprint(&blueprint, origin, scope, &settings, regions.as_deref()).map_err(error)?;
+    let surface = settings.map_art_mode.then(|| blueprint.map_art_mask());
+    queue_blueprint(&blueprint, origin, scope, &settings, |offset, world| {
+        surface.as_ref().is_none_or(|includes| includes(offset))
+            && regions
+                .as_ref()
+                .is_none_or(|regions| regions.iter().any(|r| r.contains(world)))
+    })
+    .map_err(error)?;
     if regions.as_deref().is_some_and(<[_]>::is_empty) {
         return Err(localized_text("sextant.build.selection_required", vec![]));
     }
@@ -3165,7 +3172,7 @@ fn queue_blueprint(
     origin: Position,
     scope: Option<u128>,
     settings: &NavigationSettings,
-    regions: Option<&[selections::Region]>,
+    include: impl Fn(Position, Position) -> bool,
 ) -> Result<(), String> {
     let placements: Vec<_> = blueprint
         .oriented_actions(
@@ -3175,7 +3182,7 @@ fn queue_blueprint(
                 settings.schematic_orientation_y,
                 settings.schematic_orientation_z,
             ],
-            |p| regions.is_none_or(|regions| regions.iter().any(|r| r.contains(p))),
+            include,
         )?
         .into_iter()
         .map(|action| BuildPlacement {

@@ -418,6 +418,20 @@ impl Blueprint {
         blocks
     }
 
+    /// Index only columns containing a block. Sparse schematics can span distant coordinates.
+    pub(crate) fn map_art_mask(&self) -> impl Fn(Position) -> bool + use<> {
+        let mut tops = std::collections::HashMap::<_, i32>::new();
+        for cell in &self.blocks {
+            let id = cell.block.split('[').next().unwrap_or(&cell.block);
+            if !crate::observation::is_air_id(id) {
+                let p = cell.offset;
+                let top = tops.entry((p.x, p.z)).or_insert(p.y);
+                *top = (*top).max(p.y);
+            }
+        }
+        move |p| tops.get(&(p.x, p.z)).is_some_and(|top| p.y >= *top)
+    }
+
     fn oriented_origin(&self, origin: Position, high: [bool; 3]) -> [i64; 3] {
         let mut base = [origin.x, origin.y, origin.z].map(i64::from);
         if !self.blocks.is_empty() && high.contains(&true) {
@@ -438,7 +452,7 @@ impl Blueprint {
         &self,
         origin: Position,
         high: [bool; 3],
-        include: impl Fn(Position) -> bool,
+        include: impl Fn(Position, Position) -> bool,
     ) -> Result<Vec<BuildAction<'_>>, String> {
         let base = self.oriented_origin(origin, high);
         let coordinate = |i: usize, delta: i32| {
@@ -453,7 +467,7 @@ impl Blueprint {
                 y: coordinate(1, p.y)?,
                 z: coordinate(2, p.z)?,
             };
-            if include(position) {
+            if include(p, position) {
                 actions.push(BuildAction {
                     position,
                     block: &cell.block,
@@ -989,7 +1003,7 @@ mod tests {
             z: 30,
         };
         let actions = bp
-            .oriented_actions(origin, [true, false, true], |_| true)
+            .oriented_actions(origin, [true, false, true], |_, _| true)
             .unwrap();
         assert_eq!(
             actions[0],
@@ -1013,7 +1027,7 @@ mod tests {
                     ..origin
                 },
                 [true, false, false],
-                |_| true,
+                |_, _| true,
             )
             .is_err()
         );
