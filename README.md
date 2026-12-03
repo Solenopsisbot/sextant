@@ -60,8 +60,8 @@ current loaded column. `explore x z` uses an explicit exploration origin while r
 When a route to a block fails, Sextant tries another standing position with a clear view. If it exhausts those approaches, `mine` skips that block and tries the next matching ore. `goto <block>` and `find` skip its connected vein. These exclusions last for the current job and level. Set `blacklistClosestOnFailure` to false to end the job on a route failure. A search that runs out of its node budget keeps its target.
 Use bare `blacklist` to skip the current target manually. The explicit `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` forms manage the submitting player’s excluded block types. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
 or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint list`
-for the current process. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
-and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints persist atomically when `SEXTANT_WAYPOINTS_FILE` is set. `sethome [name]` and
+for the current world and dimension. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
+and `waypoint clear <tag>` removes all waypoints in a tag. Waypoints save automatically. Single-player saves and servers keep them under the world’s `sunrise-mod-data/sextant/waypoints/` directory. Server-issued commands use the submitting player’s own file. Multiplayer clients keep waypoints under the instance’s `sunrise-mod-data/sextant/waypoints/servers/`, grouped by server address, account and dimension. A connection with a redacted invite address keeps session waypoints unless you provide a file. `sethome [name]` and
 `home [name]` provide default and named home aliases. `follow <uuid-or-name>` tracks an online player by UUID or
 case-insensitive name and refreshes its target each tick. The client edition follows entities the server sends it. UUID selection on a client uses the profiles in its Tab list. A follow task waits when its target disappears and resumes when a matching target enters range. The explicit `follow player <name> [name ...]` and
 `follow players` forms are also accepted, with the latter tracking the nearest other player. Following stops within
@@ -105,7 +105,7 @@ the next tick.
 `inventory` triggers the normal client inventory key mapping, preserving the vanilla screen-opening path.
 `portal <x> <y> <z>` navigates to portal coordinates, `mount <entity-id>` uses the server ride path, bare
 `mount` dismounts, and client `elytra launch` starts fall flying through Sunrise’s player API. Set
-`SEXTANT_WAYPOINTS_FILE` to persist waypoint JSON atomically across launches.
+`SEXTANT_WAYPOINTS_FILE` to use an explicit shared JSON file across worlds and dimensions. Existing files retain their client and per-player keys.
 The server-only `portal <dimension> <x> <y> <z>` form uses Sunrise’s dimension transfer path and retains
 the normal travel hooks.
 `eta` reports the number of planned route steps through in-game chat. The same value is available as `remaining` in
@@ -173,6 +173,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_mine_quantity.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_target_recovery.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources

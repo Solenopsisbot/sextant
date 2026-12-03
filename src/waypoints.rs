@@ -1,0 +1,368 @@
+//! Waypoints follow the open world, dimension, and submitting player.
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+use mod_api::{ClientHost, Host, LevelRef, PlayerRef, ServerHost, Text};
+use sha1::{Digest, Sha1};
+
+use crate::{ActiveTask, BlockSearch, Position};
+
+type Entries = BTreeMap<String, Position>;
+type SessionEntries = HashMap<Option<u128>, (LevelRef, Entries)>;
+static SESSIONS: LazyLock<Mutex<SessionEntries>> = LazyLock::new(Mutex::default);
+
+enum Storage {
+    File(PathBuf),
+    Session(LevelRef),
+}
+
+pub(super) struct Collection {
+    storage: Storage,
+    // Explicit shared files retain the original player/<uuid>/<name> key format.
+    shared: bool,
+    player: Option<u128>,
+}
+
+fn digest(key: &str) -> String {
+    format!("{:x}", Sha1::digest(key.as_bytes()))
+}
+
+impl Collection {
+    pub(super) fn client(host: &dyn ClientHost, player: PlayerRef) -> Option<Self> {
+        let level = player.level(host)?;
+        Self::open(host, level, None, || {
+            let session = host.client_session().client_server()?;
+            if session.integrated_local {
+                let folder = Path::new(session.save_folder?);
+                if folder.file_name().map(Path::new) != Some(folder) {
+                    return None;
+                }
+                Some(
+                    host.instance_dir()
+                        .join("saves")
+                        .join(folder)
+                        .join("sunrise-mod-data/sextant/waypoints"),
+                )
+            } else {
+                let address = session.address?;
+                // The SDK redacts friend invite addresses. They cannot identify a particular save.
+                if address.is_empty() || address.starts_with("Friend's world") {
+                    return None;
+                }
+                Some(
+                    host.instance_dir()
+                        .join("sunrise-mod-data/sextant/waypoints/servers")
+                        .join(digest(address))
+                        .join(player.uuid().to_string()),
+                )
+            }
+        })
+    }
+
+    pub(super) fn server(host: &dyn ServerHost, player: PlayerRef) -> Option<Self> {
+        Self::open(host, player.level(host)?, Some(player.uuid()), || {
+            Some(host.world_dir()?.join("sunrise-mod-data/sextant/waypoints"))
+        })
+    }
+
+    fn open(
+        host: &dyn Host,
+        level: LevelRef,
+        player: Option<u128>,
+        root: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<Self> {
+        if let Some(path) = std::env::var_os("SEXTANT_WAYPOINTS_FILE") {
+            return Some(Self {
+                storage: Storage::File(path.into()),
+                shared: true,
+                player,
+            });
+        }
+        let storage = match (level.dimension().id(host), root()) {
+            (Some(dimension), Some(root)) => {
+                let filename = player.map_or_else(
+                    || "client.json".into(),
+                    |uuid| format!("player-{uuid}.json"),
+                );
+                Storage::File(root.join(digest(dimension)).join(filename))
+            }
+            _ => Storage::Session(level),
+        };
+        Some(Self {
+            storage,
+            shared: false,
+            player,
+        })
+    }
+
+    fn key(&self, name: &str) -> String {
+        match (self.shared, self.player) {
+            (true, Some(id)) => format!("player/{id}/{name}"),
+            _ => name.to_owned(),
+        }
+    }
+
+    fn name<'a>(&self, key: &'a str) -> Option<&'a str> {
+        if !self.shared {
+            return Some(key);
+        }
+        let prefix = key
+            .strip_prefix("player/")
+            .and_then(|s| s.split_once('/'))
+            .and_then(|(id, name)| Some((id.parse::<u128>().ok()?, name)));
+        match (self.player, prefix) {
+            (None, None) => Some(key),
+            (Some(player), Some((id, name))) if player == id => Some(name),
+            _ => None,
+        }
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Entries) -> T) -> io::Result<T> {
+        match &self.storage {
+            Storage::File(path) => Ok(f(&read_file(path)?)),
+            Storage::Session(level) => {
+                let sessions = SESSIONS.lock().unwrap();
+                let entries = sessions.get(&self.player).filter(|(key, _)| key == level);
+                Ok(f(entries
+                    .map(|(_, entries)| entries)
+                    .unwrap_or(&Entries::new())))
+            }
+        }
+    }
+
+    fn edit(&self, f: impl FnOnce(&mut Entries)) -> io::Result<()> {
+        match &self.storage {
+            Storage::Session(level) => {
+                let mut sessions = SESSIONS.lock().unwrap();
+                let session = sessions
+                    .entry(self.player)
+                    .or_insert_with(|| (*level, Entries::new()));
+                if session.0 != *level {
+                    *session = (*level, Entries::new());
+                }
+                f(&mut session.1);
+                Ok(())
+            }
+            Storage::File(path) => {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent)?;
+                }
+                // An override may be shared by game processes. Lock the stable sidecar
+                // across the entire read-modify-rename, not the inode being replaced.
+                let lock = File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(path.with_added_extension("sextant.lock"))?;
+                lock.lock()?;
+                let mut entries = read_file(path)?;
+                f(&mut entries);
+                let temporary = path.with_added_extension("sextant.tmp");
+                let mut output = File::create(&temporary)?;
+                serde_json::to_writer_pretty(&mut output, &entries)?;
+                output.flush()?;
+                output.sync_all()?;
+                drop(output);
+                fs::rename(temporary, path)
+            }
+        }
+    }
+
+    pub(super) fn command(
+        &self,
+        name: &str,
+        args: &[String],
+        current: Option<Position>,
+    ) -> io::Result<Option<Text>> {
+        let (action, names) = match name {
+            "home" => ("go", args),
+            "sethome" => ("save", args),
+            "go" | "goto" => ("goto", args),
+            _ => match args.split_first() {
+                Some((action, names)) => (action.as_str(), names),
+                None => return Ok(None),
+            },
+        };
+        if action == "list" && names.len() <= 1 {
+            let list = self.read(|entries| {
+                entries
+                    .keys()
+                    .filter_map(|k| self.name(k))
+                    .filter(|n| {
+                        names
+                            .first()
+                            .is_none_or(|tag| super::waypoint_matches_tag(n, tag))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })?;
+            return Ok(Some(if list.is_empty() {
+                none()
+            } else {
+                Text::translate("sextant.waypoints.list", vec![Text::literal(&list)])
+            }));
+        }
+        if action == "clear" {
+            if let [tag] = names {
+                self.edit(|entries| {
+                    entries.retain(|k, _| {
+                        !self
+                            .name(k)
+                            .is_some_and(|n| super::waypoint_matches_tag(n, tag))
+                    })
+                })?;
+            }
+            return Ok(None);
+        }
+        let name = if names.is_empty() && (action == "save" || name == "home") {
+            "home".into()
+        } else if let Some(key) = super::waypoint_key(names) {
+            key
+        } else {
+            return Ok(None);
+        };
+        let key = self.key(&name);
+        if self.name(&key) != Some(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved shared waypoint key",
+            ));
+        }
+        match action {
+            "save" => {
+                if let Some(position) = current {
+                    self.edit(|entries| {
+                        entries.insert(key, position);
+                    })?;
+                }
+            }
+            "delete" => self.edit(|entries| {
+                entries.remove(&key);
+            })?,
+            "go" | "goal" | "goto" | "info" => {
+                let target = self.read(|entries| entries.get(&key).copied())?;
+                if action == "info" {
+                    return Ok(Some(target.map_or_else(none, |pos| {
+                        Text::translate(
+                            "sextant.waypoint.info",
+                            vec![
+                                Text::literal(&name),
+                                Text::literal(&format!("{} {} {}", pos.x, pos.y, pos.z)),
+                            ],
+                        )
+                    })));
+                }
+                if let Some(target) = target {
+                    super::begin_goal_for_scope(target, self.player);
+                } else if action == "goto" {
+                    super::begin_task_for_scope(
+                        ActiveTask::Find(BlockSearch::new(name)),
+                        self.player,
+                    );
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
+fn none() -> Text {
+    Text::translate("sextant.waypoints.none", Vec::new())
+}
+
+fn read_file(path: &Path) -> io::Result<Entries> {
+    match File::open(path) {
+        Ok(file) => Ok(serde_json::from_reader(io::BufReader::new(file))?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Entries::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn handles(name: &str, args: &[String], current: Option<Position>) -> bool {
+    match name {
+        "waypoint" | "waypoints" | "wp" => true,
+        "home" | "sethome" => args.len() <= 1,
+        "goto" | "go" => args.len() == 1 && super::parse_coordinate_goal(args, current).is_none(),
+        _ => false,
+    }
+}
+
+pub(super) fn reply(result: io::Result<Option<Text>>) -> Option<Text> {
+    result.unwrap_or_else(|error| {
+        Some(Text::translate(
+            "sextant.waypoints.error",
+            vec![Text::literal(&error.to_string())],
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_shared_file_keeps_players_isolated_through_concurrent_edits() {
+        let root = std::env::temp_dir().join(format!("sextant-waypoints-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("shared.json");
+        fs::write(
+            &path,
+            br#"{"home":{"x":2,"y":3,"z":4},"player/88/home":{"x":5,"y":6,"z":7}}"#,
+        )
+        .unwrap();
+        let file = |player| Collection {
+            storage: Storage::File(path.clone()),
+            shared: true,
+            player,
+        };
+        let mut workers = Vec::new();
+        for id in 0..8 {
+            let collection = file(Some(id));
+            workers.push(std::thread::spawn(move || {
+                collection
+                    .command(
+                        "sethome",
+                        &[],
+                        Some(Position {
+                            x: id as i32,
+                            y: 20,
+                            z: 1,
+                        }),
+                    )
+                    .unwrap();
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let original = Position { x: 2, y: 3, z: 4 };
+        let entries = read_file(&path).unwrap();
+        assert_eq!(entries.len(), 10);
+        assert_eq!(entries["home"], original);
+        assert_eq!(entries["player/88/home"], Position { x: 5, y: 6, z: 7 });
+        for id in 0..8 {
+            assert_eq!(
+                entries[&format!("player/{id}/home")],
+                Position { x: id, y: 20, z: 1 }
+            );
+        }
+        file(None).command("goto", &["home".into()], None).unwrap();
+        assert_eq!(crate::ACTIVE_GOAL.get(), Some(original.into()));
+        file(None)
+            .command("goto", &["diamond_ore".into()], None)
+            .unwrap();
+        assert!(
+            matches!(crate::active_task().borrow().as_ref(), Some(ActiveTask::Find(search)) if search.block == "diamond_ore")
+        );
+
+        fs::write(&path, b"{corrupt").unwrap();
+        assert!(file(None).command("sethome", &[], Some(original)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

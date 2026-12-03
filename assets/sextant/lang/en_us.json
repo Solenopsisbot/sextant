@@ -11,7 +11,8 @@
   "sextant.settings.reloaded": "Sextant settings reloaded.",
   "sextant.rendered": "Sextant resent {0} nearby chunks.",
   "sextant.paused": "Sextant paused: {0}.",
+  "sextant.waypoints.error": "Could not access Sextant waypoints (%1$s).",
   "sextant.waypoints.none": "Sextant has no matching waypoints.",
-  "sextant.waypoints.list": "Sextant waypoints: {0}",
-  "sextant.waypoint.info": "Sextant waypoint {0} is at {1}."
+  "sextant.waypoints.list": "Sextant waypoints: %1$s",
+  "sextant.waypoint.info": "Sextant waypoint %1$s is at %2$s."
 }

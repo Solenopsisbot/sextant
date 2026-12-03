@@ -139,7 +139,7 @@ def verify_backpack_wall(game, ctl, command, chat, x, y, z):
 
 
 @contextmanager
-def game_session(client, resources, arguments):
+def game_session(client, resources, arguments, *, instance=None):
     with tempfile.TemporaryDirectory(prefix="sextant-survival-") as temporary:
         root = Path(temporary)
         env = {k: v for k, v in os.environ.items() if not k.startswith("SEXTANT_")}
@@ -149,8 +149,8 @@ def game_session(client, resources, arguments):
             env[key] = str(folder)
         env.update(SUNRISE_NO_AUDIO="1", SUNRISE_LAUNCHER_NO_SELF_UPDATE="1", SUNRISE_TEST_LOOPBACK="1")
         env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(client.parent), env.get("LD_LIBRARY_PATH"))))
-        game_dir = root / "game"
-        game_dir.mkdir()
+        game_dir = instance or root / "game"
+        game_dir.mkdir(exist_ok=True)
         ctl_path = root / "ctl.sock"
         with (root / "game.log").open("w+") as log:
             game = subprocess.Popen([str(client), *arguments, "--render-distance", "2", "--control-socket", str(ctl_path),

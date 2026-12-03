@@ -12,7 +12,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goto",
         aliases: &["go"],
-        usage: "goto <x> <y> <z>|<x> <z>|<y>|<block>",
+        usage: "goto <x> <y> <z>|<x> <z>|<y>|<waypoint>|<block>",
     },
     CommandSpec {
         name: "goal",
@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(find_command("go").map(|command| command.name), Some("goto"));
         assert_eq!(
             find_command("goto").map(|command| command.usage),
-            Some("goto <x> <y> <z>|<x> <z>|<y>|<block>")
+            Some("goto <x> <y> <z>|<x> <z>|<y>|<waypoint>|<block>")
         );
         assert_eq!(
             find_command("goal").map(|command| command.usage),
