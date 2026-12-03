@@ -322,6 +322,7 @@ pub struct NavigationSettings {
     pub ok_if_water: bool,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
+    pub backfill: bool,
     #[serde(rename = "allowInventory")]
     pub allow_inventory: bool,
     #[serde(rename = "ticksBetweenInventoryMoves")]
@@ -463,6 +464,7 @@ impl Default for NavigationSettings {
             ok_if_air: BlockList::default(),
             ok_if_water: false,
             allow_place: true,
+            backfill: false,
             allow_inventory: false,
             ticks_between_inventory_moves: 1,
             allow_sprint: true,
@@ -811,6 +813,7 @@ impl NavigationSettings {
             "okIfAir" => Some(SettingValue::Blocks(self.ok_if_air.clone())),
             "okIfWater" => Some(SettingValue::Bool(self.ok_if_water)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
+            "backfill" => Some(SettingValue::Bool(self.backfill)),
             "ticksBetweenInventoryMoves" => Some(SettingValue::Number(
                 self.ticks_between_inventory_moves as f64,
             )),
@@ -1051,6 +1054,7 @@ impl NavigationSettings {
             ("okIfAir", SettingValue::Blocks(value)) => self.ok_if_air = value,
             ("okIfWater", SettingValue::Bool(value)) => self.ok_if_water = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
+            ("backfill", SettingValue::Bool(value)) => self.backfill = value,
             ("ticksBetweenInventoryMoves", SettingValue::Number(value))
                 if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
             {
@@ -1263,6 +1267,7 @@ const SETTING_NAMES: &[&str] = &[
     "okIfAir",
     "okIfWater",
     "allowPlace",
+    "backfill",
     "allowInventory",
     "ticksBetweenInventoryMoves",
     "allowSprint",

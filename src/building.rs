@@ -564,6 +564,24 @@ pub(super) fn jump_action(
     )
 }
 
+pub(super) fn can_reach_support(
+    host: &dyn Host,
+    level: LevelRef,
+    eye: [f64; 3],
+    target: Position,
+    state: BlockState,
+    settings: &NavigationSettings,
+) -> bool {
+    support(
+        host,
+        level,
+        eye,
+        target,
+        &PlacementAim::new(host, state, settings, false),
+    )
+    .is_some()
+}
+
 pub(super) fn place(
     client: &mut dyn ClientHost,
     player: PlayerRef,

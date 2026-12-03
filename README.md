@@ -103,6 +103,8 @@ Use `#sel replace dirt grass_block bricks` to replace dirt and grass blocks with
 Use `#sel copy` (or `#sel cp`) to copy all completed cuboids relative to your feet. Move to a new anchor and run `#sel paste` (or `#sel p`). Both commands also accept three absolute or `~` coordinates. For example, `#sel paste ~8 ~ ~` places the snapshot eight blocks east of where a paste at your feet would go. Copy captures block states and air from loaded blocks. Overlapping cells are copied once and gaps between cuboids are skipped. Paste uses the builder’s normal placement, inventory and breaking rules. Each player keeps a clipboard until disconnect. A failed copy preserves the previous snapshot. Container inventories and entities are outside the copied block states.
 
 `sel expand`, `sel contract`, and `sel shift` take `all`, `oldest`, or `newest` (short forms `a`, `o`, `n`), a direction, and a distance. For example, `#sel contract newest east 2` moves the west face of the newest cuboid two blocks east. Omitting the selector applies the transform to all cuboids. `#sel undo` cancels a pending first corner or reopens the latest cuboid so you can choose its second corner again. `#sel clear` discards every selection. `#sel cleararea` builds air inside the selected cells.
+Enable `#set backfill true` to fill excavated cells after walking through them. Sextant uses `acceptableThrowawayItems` from the player’s inventory, preserves existing air pockets, and leaves the route ahead open. Backfill defaults to off and requires `allowPlace`.
+
 `tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
 path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
 `build` accepts a JSON blueprint such as
@@ -251,6 +253,7 @@ python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /pa
 python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_backfill.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_eta.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmarks.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmark_restart.py --client /path/to/sunrise-client --resources /path/to/resources

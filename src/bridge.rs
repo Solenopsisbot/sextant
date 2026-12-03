@@ -78,6 +78,20 @@ pub(crate) fn budget(host: &dyn Host, player: PlayerRef, settings: &NavigationSe
     supplies(host, player, settings).0
 }
 
+pub(crate) fn supply_state(
+    host: &dyn Host,
+    player: PlayerRef,
+    settings: &NavigationSettings,
+) -> Option<mod_api::BlockState> {
+    use mod_api::prelude::BlockStatesHost;
+    let slot = supplies(host, player, settings).1?;
+    let item = player.with_inventory(host, |inv| {
+        inv.get(u32::from(slot)).map(|stack| stack.item())
+    })??;
+    let block = BlockStatesHost::item_block(host, item)?;
+    BlockStatesHost::block_state_id(host, block.id(host)?)
+}
+
 // A player's center can extend beyond the support while the feet still overlap
 // its top. Keep this edge approach on its actual supporting route node.
 pub(crate) fn supported_origin(

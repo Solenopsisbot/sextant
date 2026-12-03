@@ -3,6 +3,7 @@
 //! The native Sunrise adapter registers the in-game command and tick hooks. The planner and control contracts
 //! stay engine-independent so they can be tested without booting a game.
 
+mod backfill;
 pub mod blueprint;
 mod bridge;
 mod build_queue;
@@ -81,6 +82,7 @@ fn localized_text(key: &str, arguments: Vec<Text>) -> Text {
 // The integrated server and client may run player hooks concurrently. Each tick
 // works on its thread's copy until it publishes the submitting player's state.
 thread_local! {
+    static BACKFILL: RefCell<backfill::Backfill> = RefCell::default();
     static CLIENT_DIG_TARGET: Cell<Option<Position>> = const { Cell::new(None) };
     static CLIENT_NAVIGATION_JUMP: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_GOAL: Cell<Option<Goal>> = const { Cell::new(None) };
@@ -194,6 +196,7 @@ struct Excavation {
 
 #[derive(Default)]
 struct ServerPlayerState {
+    backfill: backfill::Backfill,
     excavation: Excavation,
     goal: Option<Goal>,
     pathing: bool,
@@ -655,9 +658,10 @@ fn tick_client_player(client: &mut dyn ClientHost, event: &mut mod_api::PlayerTi
 }
 
 fn load_client_player_state() {
-    let state = client_player_state()
+    let mut state = client_player_state()
         .lock()
         .expect("Sextant client player state poisoned");
+    BACKFILL.replace(std::mem::take(&mut state.backfill));
     ACTIVE_GOAL.set(state.goal);
     ACTIVE_PATHING.set(state.pathing);
     active_task().replace(state.task.clone());
@@ -668,6 +672,7 @@ fn save_client_player_state() {
     let mut state = client_player_state()
         .lock()
         .expect("Sextant client player state poisoned");
+    state.backfill = BACKFILL.take();
     state.goal = ACTIVE_GOAL.get();
     state.pathing = ACTIVE_PATHING.get();
     state.task = active_task().borrow().clone();
@@ -833,6 +838,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         return;
     }
     if !ACTIVE_PATHING.get() {
+        BACKFILL.take();
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
@@ -882,9 +888,27 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             update_agent_state(current, [0.0; 3], None);
             return;
         }
+        PlayerStep::Backfill { position, state } => {
+            if let Some(level) = level {
+                building::place(
+                    client,
+                    event.player,
+                    level,
+                    position,
+                    state,
+                    &navigation_settings(),
+                );
+            }
+            set_client_sprint(client, false);
+            update_agent_state(current, [0.0; 3], None);
+            return;
+        }
         PlayerStep::Break(block) => {
             set_client_sprint(client, false);
             dig_client_block(client, event.player, block, previous_dig);
+            if CLIENT_DIG_TARGET.get() == Some(block) {
+                remember_excavation(level, block);
+            }
             update_agent_state(current, [0.0; 3], None);
             return;
         }
@@ -922,6 +946,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 skip_denied_target();
             }
         } else if let Some((position, wanted)) = active_client_break_target() {
+            let tunnel = matches!(*active_task().borrow(), Some(ActiveTask::Tunnel { .. }));
             if level.is_some_and(|level| {
                 client_target_is_gone(client, level, position, wanted.as_deref())
             }) {
@@ -932,12 +957,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 .is_some_and(|id| !navigation_settings().can_break(id))
             {
                 skip_denied_target();
-            } else if wanted.is_some() {
+            } else if wanted.is_some() || tunnel {
                 if let Some(point) = level.and_then(|level| {
                     let eye = event.player.entity().eye_position(client)?;
                     observation::ore_aim_point(client, level, eye, position)
                 }) {
                     dig_client_block_at(client, event.player, position, point, previous_dig);
+                    if CLIENT_DIG_TARGET.get() == Some(position) && tunnel {
+                        remember_excavation(level, position);
+                    }
                 }
             } else {
                 dig_client_block(client, event.player, position, previous_dig);
@@ -1082,6 +1110,14 @@ fn dig_client_block_at(
     }
 }
 
+fn remember_excavation(level: Option<LevelRef>, block: Position) {
+    if let Some(level) = level
+        && live_settings().backfill
+    {
+        BACKFILL.with_borrow_mut(|fill| fill.record(level, block));
+    }
+}
+
 fn release_client_actions(client: &mut dyn ClientHost) {
     set_client_key(client, "key.attack", false);
     set_client_key(client, "key.use", false);
@@ -1202,6 +1238,7 @@ fn load_server_player_state(player_id: u128) -> Excavation {
         .expect("Sextant server player states poisoned")
         .remove(&player_id)
         .unwrap_or_default();
+    BACKFILL.replace(state.backfill);
     ACTIVE_GOAL.set(state.goal);
     ACTIVE_PATHING.set(state.pathing);
     active_task().replace(state.task);
@@ -1227,6 +1264,7 @@ fn sync_server_navigation(player_id: u128) {
 
 fn save_server_player_state(player_id: u128, excavation: Excavation) {
     let state = ServerPlayerState {
+        backfill: BACKFILL.take(),
         excavation,
         goal: ACTIVE_GOAL.get(),
         pathing: ACTIVE_PATHING.get(),
@@ -1436,6 +1474,7 @@ fn tick_server_player_inner(
         return;
     }
     if !ACTIVE_PATHING.get() {
+        BACKFILL.take();
         let _ = entity.set_sprinting(server, false);
         set_server_jumping(server, entity, false);
         update_agent_state(current, [0.0; 3], Some(player_id));
@@ -1466,23 +1505,33 @@ fn tick_server_player_inner(
         } => (delta, jump, arrived),
         PlayerStep::Parkour { delta, launch, .. } => (delta, launch, false),
         PlayerStep::Bridge { .. } => ([0.0; 3], false, false),
+        PlayerStep::Backfill { position, state } => {
+            if let Some(level) = level {
+                place_build_block(server, level, event.player, position, state);
+            }
+            set_server_jumping(server, entity, false);
+            let _ = entity.set_sprinting(server, false);
+            update_agent_state(current, [0.0; 3], Some(player_id));
+            return;
+        }
         PlayerStep::Break(block) => {
             set_server_jumping(server, entity, false);
             let _ = entity.set_sprinting(server, false);
             if let Some(level) = level {
-                if matches!(
-                    dig_server_block(
-                        server,
-                        event.player,
-                        level,
-                        block,
-                        false,
-                        previous_dig,
-                        excavation
-                    ),
-                    BreakResult::Denied
+                match dig_server_block(
+                    server,
+                    event.player,
+                    level,
+                    block,
+                    false,
+                    previous_dig,
+                    excavation,
                 ) {
-                    with_server_navigation(player_id, |engine| engine.refuse_block(block));
+                    BreakResult::Broken => remember_excavation(Some(level), block),
+                    BreakResult::Denied => {
+                        with_server_navigation(player_id, |engine| engine.refuse_block(block))
+                    }
+                    BreakResult::Waiting => {}
                 }
             }
             update_agent_state(current, [0.0; 3], Some(player_id));
@@ -1522,7 +1571,12 @@ fn tick_server_player_inner(
                     previous_dig,
                     excavation,
                 ) {
-                    BreakResult::Broken => true,
+                    BreakResult::Broken => {
+                        if matches!(*active_task().borrow(), Some(ActiveTask::Tunnel { .. })) {
+                            remember_excavation(Some(level), block);
+                        }
+                        true
+                    }
                     BreakResult::Waiting => false,
                     BreakResult::Denied => {
                         skip_denied_target();
@@ -1554,7 +1608,7 @@ fn tick_server_player_inner(
                 CellAction::Edit {
                     edit: Edit::Place(state),
                     ..
-                } => place_build_block(server, level, event.player, placement, state),
+                } => place_build_block(server, level, event.player, placement.position, state),
                 CellAction::Edit {
                     edit: Edit::Break, ..
                 } => match dig_server_block(
@@ -2143,21 +2197,15 @@ fn resolve_find_task(
             let column = *index % stride;
             let lateral = column % width;
             let vertical = column / width;
-            let perpendicular = [-direction[2], 0, direction[0]];
-            if target.is_none() {
-                *target = Some(Position {
-                    x: origin
-                        .x
-                        .saturating_add(direction[0].saturating_mul(depth as i32 + 1))
-                        .saturating_add(perpendicular[0].saturating_mul(lateral as i32)),
-                    y: origin.y.saturating_add(vertical as i32),
-                    z: origin
-                        .z
-                        .saturating_add(direction[2].saturating_mul(depth as i32 + 1))
-                        .saturating_add(perpendicular[2].saturating_mul(lateral as i32)),
-                });
-            }
-            current_block
+            let Some((stance, cell)) = tunnel_cells(origin, direction, depth, lateral, vertical)
+            else {
+                *task_state = None;
+                ACTIVE_GOAL.set(None);
+                ACTIVE_PATHING.set(false);
+                return;
+            };
+            *target = Some(cell);
+            stance
         }
         ActiveTask::Build {
             queue, replacement, ..
@@ -2527,7 +2575,7 @@ fn tick_build_jump(
                 }
                 HostSide::Server(server) => {
                     set_server_jumping(server, player.entity(), false);
-                    if place_build_block(server, jump_level, player, &cell, state) {
+                    if place_build_block(server, jump_level, player, cell.position, state) {
                         clear_build_jump();
                         advance_build_task(false);
                     }
@@ -2576,7 +2624,7 @@ fn place_build_block(
     server: &mut dyn ServerHost,
     level: LevelRef,
     player: mod_api::PlayerRef,
-    placement: &BuildPlacement,
+    position: Position,
     state: mod_api::BlockState,
 ) -> bool {
     let material = if player.is_creative(server).unwrap_or(false) {
@@ -2598,7 +2646,7 @@ fn place_build_block(
         let replacement = if stack.count() > 1 {
             let mut stack = stack.clone();
             if stack.set_count(stack.count() - 1).is_err() {
-                return true;
+                return false;
             }
             Some(stack)
         } else {
@@ -2614,11 +2662,7 @@ fn place_build_block(
     if level
         .set_block(
             server,
-            [
-                placement.position.x,
-                placement.position.y,
-                placement.position.z,
-            ],
+            [position.x, position.y, position.z],
             state,
             mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
         )
@@ -2753,6 +2797,10 @@ fn dig_server_block(
 }
 
 enum PlayerStep {
+    Backfill {
+        position: Position,
+        state: mod_api::BlockState,
+    },
     Motion {
         delta: [f64; 3],
         jump: bool,
@@ -2979,6 +3027,18 @@ fn planned_step(
         } else if reject_search_target(settings.blacklist_closest_on_failure) {
             engine.stop();
         }
+    }
+    if let Some((position, state)) = BACKFILL.with_borrow_mut(|fill| {
+        fill.next(
+            host,
+            level,
+            player,
+            &settings,
+            engine.remaining_path(),
+            client_placement,
+        )
+    }) {
+        return PlayerStep::Backfill { position, state };
     }
     match step {
         NavigationStep::Bridge { from, to } => PlayerStep::Bridge { from, to },
@@ -4327,6 +4387,7 @@ fn refresh_navigation_settings() {
 }
 
 fn begin_task_for_scope(task: ActiveTask, scope: Option<u128>) {
+    BACKFILL.take();
     ACTIVE_GOAL.set(None);
     ACTIVE_PATHING.set(true);
     active_task().replace(Some(task));
@@ -4338,6 +4399,7 @@ fn begin_goal(target: Position) {
 }
 
 fn begin_goal_for_scope(target: impl Into<Goal>, scope: Option<u128>) {
+    BACKFILL.take();
     let target = target.into();
     ACTIVE_GOAL.set(Some(target));
     ACTIVE_PATHING.set(true);
@@ -4354,6 +4416,7 @@ fn begin_goal_for_scope(target: impl Into<Goal>, scope: Option<u128>) {
 }
 
 fn set_goal_only_for_scope(target: impl Into<Goal>, scope: Option<u128>) {
+    BACKFILL.take();
     ACTIVE_GOAL.set(Some(target.into()));
     ACTIVE_PATHING.set(false);
     active_task().replace(None);
@@ -4455,6 +4518,36 @@ fn axis_step(direction: &str) -> Option<[i32; 3]> {
         "down" | "-y" => Some([0, -32, 0]),
         _ => None,
     }
+}
+
+// Work from the previous slice so the next wall is in reach.
+fn tunnel_cells(
+    origin: Position,
+    direction: [i32; 3],
+    depth: u32,
+    lateral: u32,
+    vertical: u32,
+) -> Option<(Position, Position)> {
+    let [dx, _, dz] = direction.map(i64::from);
+    let along = i64::from(depth);
+    let across = i64::from(lateral);
+    let stance = Position {
+        x: (i64::from(origin.x) + dx * along - dz * across)
+            .try_into()
+            .ok()?,
+        y: origin.y,
+        z: (i64::from(origin.z) + dz * along + dx * across)
+            .try_into()
+            .ok()?,
+    };
+    let target = Position {
+        x: stance.x.checked_add(direction[0])?,
+        y: (i64::from(origin.y) + i64::from(vertical))
+            .try_into()
+            .ok()?,
+        z: stance.z.checked_add(direction[2])?,
+    };
+    Some((stance, target))
 }
 
 fn tunnel_direction(rotation: Option<[f32; 2]>) -> [i32; 3] {
