@@ -8,6 +8,7 @@ pub mod blueprint;
 mod bridge;
 mod build_queue;
 mod building;
+mod elytra;
 use build_queue::BuildQueue;
 mod clipboard;
 use building::{CellAction, Edit, Supply};
@@ -108,6 +109,7 @@ static EXPLORE_FILTERS: OnceLock<Mutex<ExploreFilterScopes>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 enum ActiveTask {
+    Elytra(elytra::Flight),
     Find(BlockSearch),
     Mine {
         search: BlockSearch,
@@ -758,7 +760,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 let _ = client.chat_line(paused_text());
             }
             RequestKind::Command { name, args } if name == "elytra" => {
-                apply_client_elytra(client, event.player, &args);
+                elytra::command(client, event.player, &args);
             }
             RequestKind::Command { name, args } if replacement::handles(&name, &args) => {
                 if let Err(text) = replacement::start(client, None, &args) {
@@ -839,6 +841,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     }
     if !ACTIVE_PATHING.get() {
         BACKFILL.take();
+        set_client_sprint(client, false);
+        update_agent_state(current, [0.0; 3], None);
+        return;
+    }
+    if elytra::tick(client, event.player, level, current) {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
         return;
@@ -1343,6 +1350,11 @@ fn tick_server_player_inner(
                 if matches!(name.as_str(), "proc" | "process") && args.is_empty() =>
             {
                 let _ = event.player.tell(server, process_text(Some(player_id)));
+            }
+            RequestKind::Command { name, .. } if name == "elytra" => {
+                let _ = event
+                    .player
+                    .tell(server, localized_text("sextant.elytra.client", Vec::new()));
             }
             RequestKind::Command { name, args } if name == "paused" && args.is_empty() => {
                 let _ = event.player.tell(server, paused_text());
@@ -1916,6 +1928,7 @@ fn resolve_find_task(
     let settings = navigation_settings();
     let mining = matches!(task, ActiveTask::Mine { .. });
     let goal = match task {
+        ActiveTask::Elytra(_) => return,
         ActiveTask::Find(search) | ActiveTask::Mine { search, .. } => {
             search.last_scan = Some(Instant::now());
             let following_block = search.target.is_some() && ACTIVE_GOAL.get().is_some();
@@ -3210,6 +3223,7 @@ fn active_task_name() -> Option<String> {
     let task = task_slot.borrow();
     Some(
         match task.as_ref()? {
+            ActiveTask::Elytra(_) => "elytra",
             ActiveTask::Find(_) => "find",
             ActiveTask::Mine { .. } => "mine",
             ActiveTask::ClearArea { .. } => "cleararea",
@@ -3224,23 +3238,6 @@ fn active_task_name() -> Option<String> {
         }
         .to_owned(),
     )
-}
-
-fn apply_client_elytra(client: &mut dyn ClientHost, player: mod_api::PlayerRef, args: &[String]) {
-    if args.first().is_some_and(|action| action == "launch") {
-        let _ = client.start_local_player_gliding();
-    } else if args.first().is_some_and(|action| action == "boost") {
-        let entity = player.entity();
-        let Some(look) = entity.view_vector(client) else {
-            return;
-        };
-        let velocity = entity.velocity(client).unwrap_or([0.0; 3]);
-        let _ = client.set_local_player_velocity([
-            velocity[0] + look[0] * 1.2,
-            velocity[1] + look[1] * 1.2,
-            velocity[2] + look[2] * 1.2,
-        ]);
-    }
 }
 
 fn apply_client_help(client: &mut dyn ClientHost, args: &[String]) {

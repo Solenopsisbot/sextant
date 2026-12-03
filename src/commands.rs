@@ -157,7 +157,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "elytra",
         aliases: &[],
-        usage: "elytra <launch|boost>",
+        usage: "elytra [reset|supported|launch|boost]",
     },
     CommandSpec {
         name: "craft",
@@ -350,6 +350,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant portal <x:number> <y:number> <z:number>",
     "sextant mount",
     "sextant mount <entity:word>",
+    "sextant elytra",
     "sextant elytra <action:word>",
     "sextant craft <item:word> [all:word]",
     "sextant click <slot:integer> [mode:word]",

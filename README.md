@@ -169,7 +169,11 @@ the next tick.
 `item <item>` selects a matching item from the local hotbar for subsequent actions.
 `inventory` triggers the normal client inventory key mapping, preserving the vanilla screen-opening path.
 `portal <x> <y> <z>` navigates to portal coordinates, `mount <entity-id>` uses the server ride path, bare
-`mount` dismounts, and client `elytra launch` starts fall flying through Sunrise’s player API. Set
+`mount` dismounts, and client `elytra launch` starts gliding when airborne with a usable Elytra equipped.
+
+For a Nether flight, equip an Elytra, carry rockets, set an X/Z or block goal with `#goal`, and run `#elytra`. Take off to begin steering. Sextant checks nearby loaded terrain for clearance and steers with ordinary glide physics. It uses rockets from the hotbar, or main storage when `allowInventory` is enabled. `elytraFireworkSpeed` sets the horizontal speed in blocks per tick below which it uses a rocket (default 1.2). Near the goal or below `elytraMinFireworksBeforeLanding` rockets (default 5), it seeks dry footing and hands the original goal to walking navigation after touchdown. `#elytra boost` uses a rocket during flight. `#elytra reset` re-arms the current flight. `#pause`, `#resume` and `#stop` control steering and automatic rocket use. Client HTTP and WebSocket commands use the same flight controller.
+
+Set
 `SEXTANT_WAYPOINTS_FILE` to use an explicit shared JSON file across worlds and dimensions. Existing files retain their client and per-player keys.
 The server-only `portal <dimension> <x> <y> <z>` form uses Sunrise’s dimension transfer path and retains
 the normal travel hooks.
