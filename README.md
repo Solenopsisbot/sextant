@@ -46,9 +46,7 @@ file and refreshes active planners without restarting the game.
 With `allowParkour` and `allowJump` enabled, Sextant can jump straight across up to two empty blocks on level ground. Crossing three empty blocks requires `allowSprint` and enough food to sprint, or flight permission. With `allowParkourAscend` enabled it can land one block higher across one empty block, or two with sprint. It checks the gap, headroom and landing before takeoff, aligns with the edge and steers to the landing center.
 With `allowJump` enabled, Sextant can climb a one-block ledge with clear overhead space. It can walk off a ledge when it observes a clear drop to a supported landing within `maxFallHeightNoWater`. For a goal below the player, `allowDownward` also permits mining the block underfoot. Sextant checks the breaking policy and looks for a solid landing within the fall limit before each mining action. Set `allowDownward` to false to preserve the block underfoot while still allowing ledge drops. The earlier setting name `maxFallHeight` remains accepted.
 The `find <block>` task scans loaded blocks for the nearest matching registry id, caches that result, and routes
-the player to an adjacent position. The server-side `mine [count] <block>...` and `mine <block>... [count]` forms accept several target ids, uses
-the same search and route, then calls
-Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
+the player to an adjacent position. Both `mine [count] <block>...` and `mine <block>... [count]` accept multiple target IDs. A count is the desired inventory total for the first block’s possible drops. For example, `mine 12 redstone_ore` finishes immediately if the player carries 12 dust, and a single ore can supply several dust. The job checks inventory after each pickup and while searching. Omit the count to keep mining. Sextant reads the available block loot table to identify item and tag entries. A client-only installation uses locally available loot data and may differ from a server with custom drops. The setting `mineDropLoiterDurationMSThanksLouca` controls the minimum pause after a break in milliseconds (default 250). Counted jobs also allow time for Sunrise’s normal pickup delay. On the server, mining uses Sunrise’s player destroy path so protection, drops, tools, and break hooks remain authoritative. Server commands
 are scoped to their submitting player. `cleararea <radius>` repeats the same authoritative break path for loaded
 non-air blocks within the requested radius. `goto <block>` is an alias for the same nearest-block navigation, and
 `top` aliases `surface`. `sel pos1|pos2 [x y z]` records a cuboid corner, `sel get` reports the normalized bounds, and
@@ -175,6 +173,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_mine_quantity.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_target_recovery.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_mining.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bridging.py --client /path/to/sunrise-client --resources /path/to/resources

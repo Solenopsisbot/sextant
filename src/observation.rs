@@ -731,7 +731,7 @@ fn block_id_matches(actual: &str, wanted: &str) -> bool {
     actual.strip_prefix("minecraft:").unwrap_or(actual) == wanted
 }
 
-fn block_id_matches_any(actual: &str, wanted: &str) -> bool {
+pub(crate) fn block_id_matches_any(actual: &str, wanted: &str) -> bool {
     wanted
         .split('\0')
         .any(|wanted| block_id_matches(actual, wanted))

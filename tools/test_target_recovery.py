@@ -25,11 +25,11 @@ def check_vein(ctl, command, sextant, wait, x, y, z):
     before = ctl("inventory")["counts"].get("minecraft:diamond", 0)
     sextant("set allowPlace false")
     sextant("set blacklistClosestOnFailure false")
-    sextant("mine 1 minecraft:diamond_ore minecraft:lapis_ore")
+    sextant(f"mine {before+1} minecraft:diamond_ore minecraft:lapis_ore")
     time.sleep(1.2)
     assert ore(4) == ore(-6) == "minecraft:diamond_ore"
     sextant("set blacklistClosestOnFailure true")
-    sextant("mine 1 minecraft:diamond_ore minecraft:lapis_ore")
+    sextant(f"mine {before+1} minecraft:diamond_ore minecraft:lapis_ore")
     wait(lambda: ore(4) == "minecraft:air" and ctl("inventory")["counts"].get("minecraft:diamond", 0) > before,
          "harvest the reachable member of the vein")
     assert ore(3) == ore(-6) == "minecraft:diamond_ore"
@@ -43,7 +43,8 @@ def check_vein(ctl, command, sextant, wait, x, y, z):
     command(f"setblock {x + 3} {y} {z} air")
     command(f"tp @s {x + .5} {y} {z + .5}")
     wait(lambda: at(0), "returned to start")
-    sextant("mine 1 minecraft:diamond_ore minecraft:lapis_ore")
+    next_diamond = ctl("inventory")["counts"].get("minecraft:diamond", 0) + 1
+    sextant(f"mine {next_diamond} minecraft:diamond_ore minecraft:lapis_ore")
     wait(lambda: ore(3) == "minecraft:air", "mine newly exposed nearest ore")
     # The ore top is two blocks above the floor. A side stance can reach it.
     command(f"setblock {x-5} {y} {z+2} bedrock")
@@ -51,7 +52,8 @@ def check_vein(ctl, command, sextant, wait, x, y, z):
     command(f"tp @s {x+.5} {y} {z+.5}")
     sextant("set allowBreak false")
     sextant("set allowBreakAnyway emerald_ore")
-    sextant("mine 1 emerald_ore")
+    next_emerald = ctl("inventory")["counts"].get("minecraft:emerald", 0) + 1
+    sextant(f"mine {next_emerald} emerald_ore")
     wait(lambda: ctl(f"block {x-5} {y+1} {z+2}")["block"] == "minecraft:air",
          "mine from a side stance when the top is unreachable")
     sextant("set allowBreak true")

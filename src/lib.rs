@@ -12,6 +12,7 @@ mod follow;
 mod inventory;
 use observation::{BlockSearch, SearchMode};
 use planner::jump_required;
+mod mine_quantity;
 mod mining;
 pub mod navigation;
 pub mod observation;
@@ -77,7 +78,8 @@ enum ActiveTask {
     Find(BlockSearch),
     Mine {
         search: BlockSearch,
-        remaining: Option<u32>,
+        quantity: Option<mine_quantity::ItemGoal>,
+        last_mined: Option<mine_quantity::PickupWindow>,
     },
     ClearArea {
         radius: i32,
@@ -1495,8 +1497,54 @@ fn resolve_find_task(
         .and_then(ActiveTask::block_search)
         .is_some_and(|s| s.enter_level(level))
     {
+        if let Some(ActiveTask::Mine { last_mined, .. }) = task_slot.borrow_mut().as_mut() {
+            *last_mined = None;
+        }
         ACTIVE_GOAL.set(None);
         stop_navigation_for_scope(scope);
+    }
+    {
+        let mut task = task_slot.borrow_mut();
+        if let Some(ActiveTask::Mine {
+            search,
+            quantity,
+            last_mined,
+        }) = task.as_mut()
+        {
+            if quantity
+                .as_mut()
+                .is_some_and(|goal| goal.reached(host, level, actor, &search.block))
+            {
+                *task = None;
+                ACTIVE_GOAL.set(None);
+                ACTIVE_PATHING.set(false);
+                stop_navigation_for_scope(scope);
+                return;
+            }
+            // A mined floor can disappear before navigation reports arrival again.
+            if let Some(target) = search.target
+                && block_id_at(host, level, target)
+                    .is_some_and(|id| !observation::block_id_matches_any(id, &search.block))
+            {
+                *last_mined = Some(mine_quantity::PickupWindow::new(target));
+                search.target = None;
+                search.last_scan = None;
+                ACTIVE_GOAL.set(None);
+            }
+            if let Some(pickup) = last_mined {
+                let settings = navigation_settings();
+                if pickup.waiting(quantity.is_some(), settings.mine_drop_loiter_ms) {
+                    let target = pickup.position;
+                    let approach = quantity.is_some()
+                        && block_position(current) != target
+                        && observation::walk_tile(host, level, target, &settings) == Tile::Open;
+                    ACTIVE_GOAL.set(approach.then(|| Goal::from(target)));
+                    return;
+                }
+                ACTIVE_GOAL.set(None);
+                *last_mined = None;
+            }
+        }
     }
     if ACTIVE_GOAL.get().is_some() {
         return;
@@ -1780,16 +1828,10 @@ fn finish_block_task() {
             search: BlockSearch {
                 target, last_scan, ..
             },
-            remaining,
+            last_mined,
+            ..
         }) => {
-            if let Some(remaining) = remaining {
-                if *remaining <= 1 {
-                    *task = None;
-                    return;
-                }
-                *remaining -= 1;
-            }
-            *target = None;
+            *last_mined = target.take().map(mine_quantity::PickupWindow::new);
             *last_scan = None;
         }
         Some(ActiveTask::Farm {
@@ -3071,7 +3113,8 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             begin_task_for_scope(
                 ActiveTask::Mine {
                     search: BlockSearch::new(block),
-                    remaining,
+                    quantity: remaining.map(mine_quantity::ItemGoal::new),
+                    last_mined: None,
                 },
                 scope,
             );
@@ -5122,14 +5165,15 @@ mod tests {
         search.last_scan = Some(Instant::now());
         let task = ActiveTask::Mine {
             search,
-            remaining: Some(1),
+            quantity: Some(mine_quantity::ItemGoal::new(1)),
+            last_mined: None,
         };
         active_task().replace(Some(task));
         skip_denied_target();
         assert!(matches!(
             &*active_task().borrow(),
             Some(ActiveTask::Mine {
-                remaining: Some(1),
+                quantity: Some(mine_quantity::ItemGoal { total: 1, .. }),
                 search: BlockSearch {
                     target: None,
                     last_scan: None,
@@ -5444,7 +5488,8 @@ mod tests {
         search.last_scan = Some(Instant::now());
         active_task().replace(Some(ActiveTask::Mine {
             search,
-            remaining: None,
+            quantity: None,
+            last_mined: None,
         }));
         finish_block_task();
         assert!(matches!(
@@ -5464,19 +5509,19 @@ mod tests {
         search.last_scan = Some(Instant::now());
         active_task().replace(Some(ActiveTask::Mine {
             search,
-            remaining: Some(2),
+            quantity: Some(mine_quantity::ItemGoal::new(2)),
+            last_mined: None,
         }));
         finish_block_task();
         assert!(matches!(
             *active_task().borrow(),
             Some(ActiveTask::Mine {
                 search: BlockSearch { target: None, .. },
-                remaining: Some(1),
+                quantity: Some(mine_quantity::ItemGoal { total: 2, .. }),
+                last_mined: Some(_),
                 ..
             })
         ));
-        finish_block_task();
-        assert!(active_task().borrow().is_none());
 
         active_task().replace(Some(ActiveTask::Farm {
             crop: "wheat".to_owned(),

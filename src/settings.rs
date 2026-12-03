@@ -113,6 +113,8 @@ pub struct NavigationSettings {
     pub allow_lava: bool,
     #[serde(rename = "blacklistClosestOnFailure")]
     pub blacklist_closest_on_failure: bool,
+    #[serde(rename = "mineDropLoiterDurationMSThanksLouca")]
+    pub mine_drop_loiter_ms: u64,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
@@ -176,6 +178,7 @@ impl Default for NavigationSettings {
             allow_water: false,
             allow_lava: false,
             blacklist_closest_on_failure: true,
+            mine_drop_loiter_ms: 250,
             legit_mine: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
@@ -323,6 +326,9 @@ impl NavigationSettings {
             "blacklistClosestOnFailure" => {
                 Some(SettingValue::Bool(self.blacklist_closest_on_failure))
             }
+            "mineDropLoiterDurationMSThanksLouca" => {
+                Some(SettingValue::Number(self.mine_drop_loiter_ms as f64))
+            }
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
@@ -401,6 +407,11 @@ impl NavigationSettings {
             ("allowLava", SettingValue::Bool(value)) => self.allow_lava = value,
             ("blacklistClosestOnFailure", SettingValue::Bool(value)) => {
                 self.blacklist_closest_on_failure = value
+            }
+            ("mineDropLoiterDurationMSThanksLouca", SettingValue::Number(n))
+                if n >= 0.0 && n < i64::MAX as f64 && n.fract() == 0.0 =>
+            {
+                self.mine_drop_loiter_ms = n as u64
             }
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
             ("maxFallHeightNoWater", SettingValue::Number(value))
@@ -496,6 +507,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowWater",
     "allowLava",
     "blacklistClosestOnFailure",
+    "mineDropLoiterDurationMSThanksLouca",
     "legitMine",
     "maxFallHeightNoWater",
     "maxSearchNodes",
