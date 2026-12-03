@@ -64,7 +64,7 @@ def check_vein(ctl, command, sextant, wait, x, y, z):
     command(f"tp @s {x+.5} {y} {z+.5}")
     wait(lambda: at(0), "start for manual skip")
     sextant("set maxSearchNodes 1")
-    sextant("find minecraft:redstone_ore")
+    sextant("goto minecraft:redstone_ore")
     time.sleep(.6)
     assert at(0), "one search node cannot reach either vein"
     sextant("set maxSearchNodes 100000")

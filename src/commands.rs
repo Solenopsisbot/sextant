@@ -137,7 +137,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "find",
         aliases: &[],
-        usage: "find <block>",
+        usage: "find <block>... [page]",
     },
     CommandSpec {
         name: "blacklist",
@@ -341,7 +341,8 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant axis",
     "sextant highway",
     "sextant highway <direction:word>",
-    "sextant find <block:id>",
+    "sextant find",
+    "sextant find <blocks:text>",
     "sextant blacklist <block:id>",
     "sextant blacklist",
     "sextant blacklist add <block:id>",

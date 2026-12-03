@@ -275,6 +275,8 @@ pub struct NavigationSettings {
     pub do_bed_waypoints: bool,
     #[serde(rename = "doDeathWaypoints")]
     pub do_death_waypoints: bool,
+    #[serde(rename = "chunkCaching")]
+    pub chunk_caching: bool,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
@@ -360,6 +362,7 @@ impl Default for NavigationSettings {
             replant_nether_wart: false,
             do_bed_waypoints: true,
             do_death_waypoints: true,
+            chunk_caching: true,
             legit_mine: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
@@ -581,6 +584,7 @@ impl NavigationSettings {
             "replantNetherWart" => Some(SettingValue::Bool(self.replant_nether_wart)),
             "doBedWaypoints" => Some(SettingValue::Bool(self.do_bed_waypoints)),
             "doDeathWaypoints" => Some(SettingValue::Bool(self.do_death_waypoints)),
+            "chunkCaching" => Some(SettingValue::Bool(self.chunk_caching)),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
@@ -704,6 +708,7 @@ impl NavigationSettings {
             ("replantNetherWart", SettingValue::Bool(value)) => self.replant_nether_wart = value,
             ("doBedWaypoints", SettingValue::Bool(value)) => self.do_bed_waypoints = value,
             ("doDeathWaypoints", SettingValue::Bool(value)) => self.do_death_waypoints = value,
+            ("chunkCaching", SettingValue::Bool(value)) => self.chunk_caching = value,
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
             ("maxFallHeightNoWater", SettingValue::Number(value))
                 if value.is_finite()
@@ -820,6 +825,7 @@ const SETTING_NAMES: &[&str] = &[
     "replantNetherWart",
     "doBedWaypoints",
     "doDeathWaypoints",
+    "chunkCaching",
     "legitMine",
     "maxFallHeightNoWater",
     "maxSearchNodes",

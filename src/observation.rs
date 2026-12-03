@@ -85,6 +85,10 @@ impl BlockSearch {
         false
     }
 
+    pub(crate) fn excludes(&self, pos: Position) -> bool {
+        self.rejected.contains(&pos)
+    }
+
     pub(crate) fn reject(&mut self) -> bool {
         let Some(target) = self.target.take() else {
             return false;

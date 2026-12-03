@@ -15,6 +15,7 @@ impl Hooks for SextantMod {
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
         clipboard::forget(Some(event.player));
+        landmarks::forget(Some(event.player));
         selections::clear(Some(event.player));
     }
 

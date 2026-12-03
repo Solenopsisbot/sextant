@@ -14,6 +14,7 @@ pub mod control;
 mod farm;
 mod follow;
 mod inventory;
+mod landmarks;
 use observation::{BlockSearch, SearchMode};
 use planner::jump_required;
 mod mine_quantity;
@@ -207,11 +208,14 @@ pub fn control_hub() -> Arc<ControlHub> {
 
 /// Returns the live Baritone-compatible navigation settings used by future planner and action slices.
 pub fn navigation_settings() -> NavigationSettings {
+    live_settings().clone()
+}
+
+fn live_settings() -> std::sync::MutexGuard<'static, NavigationSettings> {
     NAVIGATION_SETTINGS
         .get_or_init(|| Mutex::new(load_navigation_settings()))
         .lock()
         .expect("Sextant settings poisoned")
-        .clone()
 }
 
 /// Replaces the live navigation settings and refreshes every client and server planner.
@@ -734,6 +738,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     let _ = client.chat_line(text);
                 }
             }
+            RequestKind::Command { name, args } if name == "find" => {
+                for text in landmarks::find(client, event.player, None, &args) {
+                    let _ = client.chat_line(text);
+                }
+            }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(client, event.player, None, &args);
                 let _ = client.chat_line(text);
@@ -779,6 +788,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     let Some(current) = event.player.entity().position(client) else {
         return;
     };
+    let level = event.player.level(client);
+    if let Some(level) = level {
+        landmarks::tick(client, None, level, block_position(current));
+    }
     if ACTIVE_PAUSED.get() {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
@@ -789,7 +802,6 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         update_agent_state(current, [0.0; 3], None);
         return;
     }
-    let level = event.player.level(client);
     let collecting = match tick_client_planting(client, event.player, level) {
         Some(farm::PlantStep::Wait) => {
             set_client_sprint(client, false);
@@ -1280,6 +1292,11 @@ fn tick_server_player_inner(
                     let _ = event.player.tell(server, text);
                 }
             }
+            RequestKind::Command { name, args } if name == "find" => {
+                for text in landmarks::find(server, event.player, Some(player_id), &args) {
+                    let _ = event.player.tell(server, text);
+                }
+            }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(server, event.player, Some(player_id), &args);
                 let _ = event.player.tell(server, text);
@@ -1328,6 +1345,10 @@ fn tick_server_player_inner(
     let Some(current) = entity.position(server) else {
         return;
     };
+    let level = event.player.level(server);
+    if let Some(level) = level {
+        landmarks::tick(server, Some(player_id), level, block_position(current));
+    }
     if ACTIVE_PAUSED.get() {
         let _ = entity.set_sprinting(server, false);
         set_server_jumping(server, entity, false);
@@ -1340,7 +1361,6 @@ fn tick_server_player_inner(
         update_agent_state(current, [0.0; 3], Some(player_id));
         return;
     }
-    let level = event.player.level(server);
     let rotation = event.player.entity().rotation(server);
     resolve_find_task(
         HostSide::Server(server),
@@ -1596,9 +1616,22 @@ fn resolve_find_task(
             }
         }
     }
+    if let Some(ActiveTask::Find(search)) = task_slot.borrow_mut().as_mut()
+        && let Some(pos) = search.target
+        && block_id_at(host, level, pos)
+            .is_some_and(|id| !observation::block_id_matches_any(id, &search.block))
+    {
+        search.target = None;
+        search.last_scan = None;
+        ACTIVE_GOAL.set(None);
+        stop_navigation_for_scope(scope);
+    }
     if let Some(goal) = ACTIVE_GOAL.get() {
         let task = task_slot.borrow();
         let loaded_destination = match task.as_ref() {
+            Some(ActiveTask::Find(search)) => search
+                .target
+                .is_some_and(|p| goal == Goal::from(p) && block_id_at(host, level, p).is_some()),
             Some(ActiveTask::Build {
                 placements, index, ..
             }) => {
@@ -1662,11 +1695,25 @@ fn resolve_find_task(
                 };
                 search.target =
                     search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, mode);
+                if !mining
+                    && search.target.is_none()
+                    && !blacklist.contains(observation::block_key(&search.block))
+                {
+                    search.target =
+                        landmarks::locations(host, scope, level, current_block, &search.block)
+                            .into_iter()
+                            .map(|(pos, _)| pos)
+                            .find(|pos| !search.excludes(*pos));
+                }
             }
             let Some(found) = search.target else {
                 return;
             };
-            observation::mining_stance(host, level, current_block, found, &settings)
+            if !mining && block_id_at(host, level, found).is_none() {
+                found
+            } else {
+                observation::mining_stance(host, level, current_block, found, &settings)
+            }
         }
         ActiveTask::Farm {
             crop,
@@ -3240,9 +3287,6 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             ACTIVE_PATHING.set(false);
             active_task().replace(None);
             stop_navigation_for_scope(scope);
-        }
-        "find" if args.len() == 1 => {
-            begin_task_for_scope(ActiveTask::Find(BlockSearch::new(args[0].clone())), scope);
         }
         "goto" | "go" if !args.is_empty() => {
             if let Some(goal) = parse_coordinate_goal(args, current) {
