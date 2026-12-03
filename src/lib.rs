@@ -1723,25 +1723,39 @@ fn resolve_find_task(
                 stop_navigation_for_scope(scope);
                 return;
             }
-            if search.target.is_some_and(|target| {
-                level.height(host).is_none_or(|bounds| {
-                    !observation::mining_heights(bounds, &live_settings()).contains(&target.y)
-                })
-            }) {
-                search.target = None;
-                search.last_scan = None;
-                ACTIVE_GOAL.set(None);
-                stop_navigation_for_scope(scope);
-            }
-            // A mined floor can disappear before navigation reports arrival again.
-            if let Some(target) = search.target
-                && block_id_at(host, level, target)
-                    .is_some_and(|id| !observation::block_id_matches_any(id, &search.block))
-            {
-                *last_mined = Some(mine_quantity::PickupWindow::new(target));
-                search.target = None;
-                search.last_scan = None;
-                ACTIVE_GOAL.set(None);
+            if let Some(target) = search.target {
+                let mined = block_id_at(host, level, target)
+                    .is_some_and(|id| !observation::block_id_matches_any(id, &search.block));
+                if mined {
+                    // A mined floor can disappear before navigation reports arrival again.
+                    *last_mined = Some(mine_quantity::PickupWindow::new(target));
+                }
+                let (heights, distance) = {
+                    let settings = live_settings();
+                    (
+                        level
+                            .height(host)
+                            .map(|bounds| observation::mining_heights(bounds, &settings)),
+                        observation::mining_air_distance(&settings),
+                    )
+                };
+                if mined
+                    || heights.is_none_or(|range| !range.contains(&target.y))
+                    || distance.is_some_and(|d| {
+                        !observation::near_known_air(
+                            host,
+                            level,
+                            target,
+                            block_position(current),
+                            d,
+                        )
+                    })
+                {
+                    search.target = None;
+                    search.last_scan = None;
+                    ACTIVE_GOAL.set(None);
+                    stop_navigation_for_scope(scope);
+                }
             }
             if let Some(pickup) = last_mined {
                 let settings = navigation_settings();
@@ -1831,7 +1845,7 @@ fn resolve_find_task(
                         return;
                     };
                     SearchMode::Mine {
-                        exposed: settings.legit_mine,
+                        air_distance: observation::mining_air_distance(&settings),
                         heights: observation::mining_heights(bounds, &settings),
                     }
                 } else {

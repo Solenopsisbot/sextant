@@ -42,7 +42,7 @@ pub fn find_block(
         radius,
         blacklist,
         SearchMode::Mine {
-            exposed: legit_mine,
+            air_distance: legit_mine.then_some(1),
             heights: i32::MIN..=i32::MAX,
         },
     )
@@ -50,10 +50,19 @@ pub fn find_block(
 
 pub(crate) enum SearchMode {
     Mine {
-        exposed: bool,
+        air_distance: Option<i32>,
         heights: std::ops::RangeInclusive<i32>,
     },
     Find,
+}
+
+pub(crate) fn mining_air_distance(settings: &NavigationSettings) -> Option<i32> {
+    match (settings.legit_mine, settings.allow_only_exposed_ores) {
+        (false, false) => None,
+        (true, false) => Some(1),
+        (true, true) => Some(settings.allow_only_exposed_ores_distance.min(1)),
+        (false, true) => Some(settings.allow_only_exposed_ores_distance),
+    }
 }
 
 pub(crate) fn mining_heights(
@@ -162,14 +171,20 @@ impl BlockSearch {
                     }
                     if let Some(candidates) = &mut vein {
                         candidates.insert(pos);
-                    } else if !self.rejected.contains(&pos)
-                        && (!matches!(mode, SearchMode::Mine { exposed: true, .. })
-                            || has_known_air_face(host, level, pos))
-                    {
+                    } else if !self.rejected.contains(&pos) {
                         let candidate = rank(pos);
-                        if best.is_none_or(|old| candidate < old) {
-                            best = Some(candidate);
+                        if best.is_some_and(|old| candidate >= old) {
+                            continue;
                         }
+                        if let SearchMode::Mine {
+                            air_distance: Some(distance),
+                            ..
+                        } = &mode
+                            && !near_known_air(host, level, pos, center, *distance)
+                        {
+                            continue;
+                        }
+                        best = Some(candidate);
                     }
                 }
             }
@@ -213,8 +228,62 @@ fn exclude_connected(candidates: &mut HashSet<Position>, rejected: &mut Arc<Hash
     }
 }
 
-fn has_known_air_face(host: &dyn Host, level: LevelRef, position: Position) -> bool {
-    adjacent(position).any(|pos| is_air(host, level, pos))
+pub(crate) fn near_known_air(
+    host: &dyn Host,
+    level: LevelRef,
+    ore: Position,
+    player: Position,
+    distance: i32,
+) -> bool {
+    if distance <= 0 {
+        return false;
+    }
+    if adjacent(ore).any(|pos| is_air(host, level, pos)) {
+        return true;
+    }
+    if distance == 1 {
+        return false;
+    }
+    let radius = i64::from(distance);
+    let delta = |a: i32, b: i32| i64::from(a.abs_diff(b));
+    // A distant search commonly contains the miner's own air cell.
+    if delta(ore.x, player.x) + delta(ore.y, player.y) + delta(ore.z, player.z) <= radius
+        && is_air(host, level, player)
+    {
+        return true;
+    }
+    let Some((bottom, height)) = level.height(host) else {
+        return false;
+    };
+    let top = bottom.saturating_add(height.saturating_sub(1));
+    let scan = |min_x: i32, max_x: i32, min_z: i32, max_z: i32| {
+        for x in
+            min_x.max(ore.x.saturating_sub(distance))..=max_x.min(ore.x.saturating_add(distance))
+        {
+            let z_span = distance - ore.x.abs_diff(x) as i32;
+            for z in
+                min_z.max(ore.z.saturating_sub(z_span))..=max_z.min(ore.z.saturating_add(z_span))
+            {
+                let y_span = z_span - ore.z.abs_diff(z) as i32;
+                let low = bottom.max(ore.y.saturating_sub(y_span));
+                let high = top.min(ore.y.saturating_add(y_span));
+                if (low..=high).any(|y| is_air(host, level, Position { x, y, z })) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    if distance <= 16 {
+        return scan(i32::MIN, i32::MAX, i32::MIN, i32::MAX);
+    }
+    // Bound work by the loaded world even for an i32::MAX distance.
+    level.loaded_chunks(host).is_some_and(|chunks| {
+        chunks.into_iter().any(|chunk| {
+            let [x, z] = chunk.pos().map(|n| n.saturating_mul(16));
+            scan(x, x.saturating_add(15), z, z.saturating_add(15))
+        })
+    })
 }
 
 /// Finds the nearest loaded clearable block in a cubic area around `center`.
