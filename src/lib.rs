@@ -21,6 +21,7 @@ mod mining;
 pub mod navigation;
 pub mod observation;
 pub mod planner;
+mod selections;
 pub mod server;
 pub mod settings;
 mod waypoints;
@@ -82,11 +83,9 @@ static SERVER_NAVIGATIONS: OnceLock<Mutex<ServerNavigations>> = OnceLock::new();
 static SERVER_PLAYER_STATES: OnceLock<Mutex<HashMap<u128, ServerPlayerState>>> = OnceLock::new();
 static CLIENT_PLAYER_STATE: OnceLock<Mutex<ServerPlayerState>> = OnceLock::new();
 static CLIENT_SPRINT_STATE: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
-type SelectionScopes = HashMap<Option<u128>, Selection>;
 type BlacklistScopes = HashMap<Option<u128>, HashSet<String>>;
 type ExploreFilterScopes = HashMap<Option<u128>, ExploreFilter>;
 
-static SELECTIONS: OnceLock<Mutex<SelectionScopes>> = OnceLock::new();
 static BLACKLISTS: OnceLock<Mutex<BlacklistScopes>> = OnceLock::new();
 static EXPLORE_FILTERS: OnceLock<Mutex<ExploreFilterScopes>> = OnceLock::new();
 
@@ -104,8 +103,7 @@ enum ActiveTask {
         last_scan: Option<Instant>,
     },
     ClearSelection {
-        min: Position,
-        max: Position,
+        scan: selections::Scan,
         target: Option<Position>,
         last_scan: Option<Instant>,
     },
@@ -158,12 +156,6 @@ impl ActiveTask {
 struct BuildPlacement {
     position: Position,
     block: String,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Selection {
-    pos1: Option<Position>,
-    pos2: Option<Position>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -305,10 +297,6 @@ fn server_player_states() -> &'static Mutex<HashMap<u128, ServerPlayerState>> {
 
 fn client_player_state() -> &'static Mutex<ServerPlayerState> {
     CLIENT_PLAYER_STATE.get_or_init(|| Mutex::new(ServerPlayerState::default()))
-}
-
-fn selections() -> &'static Mutex<SelectionScopes> {
-    SELECTIONS.get_or_init(|| Mutex::new(SelectionScopes::new()))
 }
 
 fn blacklists() -> &'static Mutex<BlacklistScopes> {
@@ -1734,19 +1722,28 @@ fn resolve_find_task(
             observation::mining_stance(host, level, current_block, found, &settings)
         }
         ActiveTask::ClearSelection {
-            min,
-            max,
+            scan,
             target,
             last_scan,
         } => {
             if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
                 return;
             }
-            *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_non_air_box_matching(host, level, *min, *max, |id| {
-                    settings.can_break(id)
+                let (found, exhausted) = scan.next_matching(|p| {
+                    level
+                        .block(host, [p.x, p.y, p.z])
+                        .and_then(|block| block.id(host))
+                        .is_some_and(|id| {
+                            !observation::is_air_id(id)
+                                && id != "minecraft:bedrock"
+                                && settings.can_break(id)
+                        })
                 });
+                *target = found;
+                if exhausted {
+                    *last_scan = Some(Instant::now());
+                }
             }
             let Some(found) = *target else {
                 return;
@@ -2802,18 +2799,29 @@ fn apply_client_settings_list(client: &mut dyn ClientHost) {
     }
 }
 
+fn selection_report(scope: Option<u128>) -> Vec<Text> {
+    let regions = selections::regions(scope);
+    if regions.is_empty() {
+        return vec![localized_text("sextant.selection.none", vec![])];
+    }
+    regions
+        .iter()
+        .map(|region| {
+            let (min, max) = region.bounds();
+            localized_text(
+                "sextant.selection.bounds",
+                vec![
+                    Text::literal(format!("{} {} {}", min.x, min.y, min.z)),
+                    Text::literal(format!("{} {} {}", max.x, max.y, max.z)),
+                ],
+            )
+        })
+        .collect()
+}
 fn apply_client_selection_get(client: &mut dyn ClientHost, scope: Option<u128>) {
-    let Some((min, max)) = selection_bounds(scope) else {
-        let _ = client.chat_line(Text::translate("sextant.selection.none", Vec::new()));
-        return;
-    };
-    let _ = client.chat_line(Text::translate(
-        "sextant.selection.bounds",
-        vec![
-            Text::literal(&format!("{} {} {}", min.x, min.y, min.z)),
-            Text::literal(&format!("{} {} {}", max.x, max.y, max.z)),
-        ],
-    ));
+    for text in selection_report(scope) {
+        let _ = client.chat_line(text);
+    }
 }
 
 fn apply_client_reload(client: &mut dyn ClientHost) {
@@ -2895,23 +2903,9 @@ fn apply_server_selection_get(
     player: mod_api::PlayerRef,
     scope: Option<u128>,
 ) {
-    let Some((min, max)) = selection_bounds(scope) else {
-        let _ = player.tell(
-            server,
-            Text::translate("sextant.selection.none", Vec::new()),
-        );
-        return;
-    };
-    let _ = player.tell(
-        server,
-        Text::translate(
-            "sextant.selection.bounds",
-            vec![
-                Text::literal(&format!("{} {} {}", min.x, min.y, min.z)),
-                Text::literal(&format!("{} {} {}", max.x, max.y, max.z)),
-            ],
-        ),
-    );
+    for text in selection_report(scope) {
+        let _ = player.tell(server, text);
+    }
 }
 
 fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
@@ -3177,13 +3171,13 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
         }
 
         "cleararea" if args.len() == 1 && args[0] == "selection" => {
-            let Some((min, max)) = selection_bounds(scope) else {
+            let regions = selections::regions(scope);
+            if regions.is_empty() {
                 return;
-            };
+            }
             begin_task_for_scope(
                 ActiveTask::ClearSelection {
-                    min,
-                    max,
+                    scan: selections::Scan::new(regions),
                     target: None,
                     last_scan: None,
                 },
@@ -3455,12 +3449,24 @@ fn apply_selection_command(args: &[String], scope: Option<u128>, current: Option
     let Some(action) = args.first().map(String::as_str) else {
         return;
     };
-    if matches!(action, "clear" | "reset") && args.len() == 1 {
-        selections()
-            .lock()
-            .expect("Sextant selection state poisoned")
-            .remove(&scope);
-        return;
+    let action = match action {
+        "c" | "reset" => "clear",
+        "u" => "undo",
+        "p1" | "1" => "pos1",
+        "p2" | "2" => "pos2",
+        "f" | "fill" | "s" => "set",
+        "w" => "walls",
+        "shl" => "shell",
+        "ca" => "cleararea",
+        _ => action,
+    };
+    if args.len() == 1 {
+        match action {
+            "clear" => return selections::clear(scope),
+            "undo" => return selections::undo(scope),
+            "cleararea" => return begin_selection_build(scope, "set", "air", "y"),
+            _ => {}
+        }
     }
     if action == "get" && args.len() == 1 {
         return;
@@ -3475,18 +3481,23 @@ fn apply_selection_command(args: &[String], scope: Option<u128>, current: Option
             selection_direction(direction),
             blocks.parse::<i32>().ok().filter(|blocks| *blocks > 0),
         ) {
-            transform_selection(scope, action, direction, blocks);
+            let target = if args.len() == 4 {
+                args[1].as_str()
+            } else {
+                "all"
+            };
+            selections::transform(scope, action, target, direction, blocks);
         }
         return;
     }
     if matches!(action, "set" | "walls" | "shell") && args.len() == 2 {
-        begin_selection_build(scope, action, &args[1]);
+        begin_selection_build(scope, action, &args[1], "y");
         return;
     }
     if matches!(action, "sphere" | "hsphere" | "cylinder" | "hcylinder")
         && (args.len() == 2 || args.len() == 3)
     {
-        begin_selection_shape(
+        begin_selection_build(
             scope,
             action,
             &args[1],
@@ -3505,45 +3516,29 @@ fn apply_selection_command(args: &[String], scope: Option<u128>, current: Option
     let Some(position) = position else {
         return;
     };
-    let mut selections = selections()
-        .lock()
-        .expect("Sextant selection state poisoned");
-    let selection = selections.entry(scope).or_default();
-    if action == "pos1" {
-        selection.pos1 = Some(position);
-    } else {
-        selection.pos2 = Some(position);
-    }
+    selections::corner(scope, action == "pos1", position);
 }
 
 const MAX_SELECTION_BUILD_BLOCKS: i64 = 100_000;
 
-fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str) {
-    let Some((min, max)) = selection_bounds(scope) else {
+fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str, axis: &str) {
+    let regions = selections::regions(scope);
+    let Some(cells) = selections::positions(&regions, mode, axis) else {
         return;
     };
-    let Some(placements) = selection_build_placements(min, max, mode, block) else {
+    if cells.is_empty() {
         return;
-    };
+    }
+    let placements = cells
+        .into_iter()
+        .map(|position| BuildPlacement {
+            position,
+            block: block.to_owned(),
+        })
+        .collect();
     begin_task_for_scope(
         ActiveTask::Build {
-            placements: placements.into(),
-            index: 0,
-        },
-        scope,
-    );
-}
-
-fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &str) {
-    let Some((min, max)) = selection_bounds(scope) else {
-        return;
-    };
-    let Some(placements) = selection_shape_placements(min, max, mode, block, axis) else {
-        return;
-    };
-    begin_task_for_scope(
-        ActiveTask::Build {
-            placements: placements.into(),
+            placements,
             index: 0,
         },
         scope,
@@ -3560,145 +3555,6 @@ fn selection_volume(min: Position, max: Position) -> Option<usize> {
         .then_some(volume as usize)
 }
 
-fn selection_build_placements(
-    min: Position,
-    max: Position,
-    mode: &str,
-    block: &str,
-) -> Option<Vec<BuildPlacement>> {
-    let volume = selection_volume(min, max)?;
-    let mut placements = Vec::with_capacity(volume);
-    for y in min.y..=max.y {
-        for z in min.z..=max.z {
-            for x in min.x..=max.x {
-                let boundary = x == min.x
-                    || x == max.x
-                    || z == min.z
-                    || z == max.z
-                    || y == min.y
-                    || y == max.y;
-                let include = match mode {
-                    "set" => true,
-                    "walls" => x == min.x || x == max.x || z == min.z || z == max.z,
-                    "shell" => boundary,
-                    _ => false,
-                };
-                if include {
-                    placements.push(BuildPlacement {
-                        position: Position { x, y, z },
-                        block: block.to_owned(),
-                    });
-                }
-            }
-        }
-    }
-    (!placements.is_empty()).then_some(placements)
-}
-
-fn selection_shape_placements(
-    min: Position,
-    max: Position,
-    mode: &str,
-    block: &str,
-    axis: &str,
-) -> Option<Vec<BuildPlacement>> {
-    selection_volume(min, max)?;
-    let hollow = matches!(mode, "hsphere" | "hcylinder");
-    let shape = match mode {
-        "sphere" | "hsphere" => Shape::Sphere,
-        "cylinder" | "hcylinder" => match axis.to_ascii_lowercase().as_str() {
-            "x" => Shape::Cylinder(Axis::X),
-            "z" => Shape::Cylinder(Axis::Z),
-            "y" => Shape::Cylinder(Axis::Y),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let center = [
-        (f64::from(min.x) + f64::from(max.x)) / 2.0,
-        (f64::from(min.y) + f64::from(max.y)) / 2.0,
-        (f64::from(min.z) + f64::from(max.z)) / 2.0,
-    ];
-    let radii = [
-        ((max.x - min.x + 1) as f64) / 2.0,
-        ((max.y - min.y + 1) as f64) / 2.0,
-        ((max.z - min.z + 1) as f64) / 2.0,
-    ];
-    let mut placements = Vec::new();
-    for y in min.y..=max.y {
-        for z in min.z..=max.z {
-            for x in min.x..=max.x {
-                let point = [f64::from(x), f64::from(y), f64::from(z)];
-                let distance = match shape {
-                    Shape::Sphere => {
-                        ((point[0] - center[0]) / radii[0]).powi(2)
-                            + ((point[1] - center[1]) / radii[1]).powi(2)
-                            + ((point[2] - center[2]) / radii[2]).powi(2)
-                    }
-                    Shape::Cylinder(Axis::X) => {
-                        ((point[1] - center[1]) / radii[1]).powi(2)
-                            + ((point[2] - center[2]) / radii[2]).powi(2)
-                    }
-                    Shape::Cylinder(Axis::Y) => {
-                        ((point[0] - center[0]) / radii[0]).powi(2)
-                            + ((point[2] - center[2]) / radii[2]).powi(2)
-                    }
-                    Shape::Cylinder(Axis::Z) => {
-                        ((point[0] - center[0]) / radii[0]).powi(2)
-                            + ((point[1] - center[1]) / radii[1]).powi(2)
-                    }
-                };
-                if distance > 1.0 {
-                    continue;
-                }
-                if hollow && distance < 0.55 {
-                    continue;
-                }
-                placements.push(BuildPlacement {
-                    position: Position { x, y, z },
-                    block: block.to_owned(),
-                });
-            }
-        }
-    }
-    (!placements.is_empty()).then_some(placements)
-}
-
-#[derive(Clone, Copy)]
-enum Shape {
-    Sphere,
-    Cylinder(Axis),
-}
-
-#[derive(Clone, Copy)]
-enum Axis {
-    X,
-    Y,
-    Z,
-}
-
-fn selection_bounds(scope: Option<u128>) -> Option<(Position, Position)> {
-    let selection = selections()
-        .lock()
-        .expect("Sextant selection state poisoned")
-        .get(&scope)
-        .copied()?;
-    let pos1 = selection.pos1?;
-    let pos2 = selection.pos2?;
-    Some((
-        Position {
-            x: pos1.x.min(pos2.x),
-            y: pos1.y.min(pos2.y),
-            z: pos1.z.min(pos2.z),
-        },
-        Position {
-            x: pos1.x.max(pos2.x),
-            y: pos1.y.max(pos2.y),
-            z: pos1.z.max(pos2.z),
-        },
-    ))
-}
-
 fn selection_direction(direction: &str) -> Option<[i32; 3]> {
     match direction.to_ascii_lowercase().as_str() {
         "east" | "+x" | "x" => Some([1, 0, 0]),
@@ -3709,76 +3565,6 @@ fn selection_direction(direction: &str) -> Option<[i32; 3]> {
         "north" | "-z" => Some([0, 0, -1]),
         _ => None,
     }
-}
-
-fn transform_selection(scope: Option<u128>, operation: &str, direction: [i32; 3], blocks: i32) {
-    let Some((min, max)) = selection_bounds(scope) else {
-        return;
-    };
-    let amount = [
-        direction[0].saturating_mul(blocks),
-        direction[1].saturating_mul(blocks),
-        direction[2].saturating_mul(blocks),
-    ];
-    let (mut min, mut max) = (min, max);
-    match operation {
-        "expand" => {
-            if amount[0] > 0 {
-                max.x = max.x.saturating_add(amount[0]);
-            } else if amount[0] < 0 {
-                min.x = min.x.saturating_add(amount[0]);
-            }
-            if amount[1] > 0 {
-                max.y = max.y.saturating_add(amount[1]);
-            } else if amount[1] < 0 {
-                min.y = min.y.saturating_add(amount[1]);
-            }
-            if amount[2] > 0 {
-                max.z = max.z.saturating_add(amount[2]);
-            } else if amount[2] < 0 {
-                min.z = min.z.saturating_add(amount[2]);
-            }
-        }
-        "contract" => {
-            if amount[0] > 0 {
-                max.x = max.x.saturating_sub(amount[0]);
-            } else if amount[0] < 0 {
-                min.x = min.x.saturating_sub(amount[0]);
-            }
-            if amount[1] > 0 {
-                max.y = max.y.saturating_sub(amount[1]);
-            } else if amount[1] < 0 {
-                min.y = min.y.saturating_sub(amount[1]);
-            }
-            if amount[2] > 0 {
-                max.z = max.z.saturating_sub(amount[2]);
-            } else if amount[2] < 0 {
-                min.z = min.z.saturating_sub(amount[2]);
-            }
-        }
-        "shift" => {
-            min.x = min.x.saturating_add(amount[0]);
-            min.y = min.y.saturating_add(amount[1]);
-            min.z = min.z.saturating_add(amount[2]);
-            max.x = max.x.saturating_add(amount[0]);
-            max.y = max.y.saturating_add(amount[1]);
-            max.z = max.z.saturating_add(amount[2]);
-        }
-        _ => return,
-    }
-    if min.x > max.x || min.y > max.y || min.z > max.z {
-        return;
-    }
-    selections()
-        .lock()
-        .expect("Sextant selection state poisoned")
-        .insert(
-            scope,
-            Selection {
-                pos1: Some(min),
-                pos2: Some(max),
-            },
-        );
 }
 
 fn apply_blacklist_command(args: &[String], scope: Option<u128>) {
@@ -4859,27 +4645,29 @@ mod tests {
     fn selection_build_modes_generate_bounded_deterministic_placements() {
         let min = Position { x: 0, y: 0, z: 0 };
         let max = Position { x: 2, y: 1, z: 2 };
-        let filled = selection_build_placements(min, max, "set", "minecraft:stone").unwrap();
+        let filled =
+            selections::positions(&[selections::Region::new(min, max)], "set", "y").unwrap();
         assert_eq!(filled.len(), 18);
-        assert_eq!(filled.first().unwrap().position, min);
-        assert_eq!(
-            filled.last().unwrap().position,
-            Position { x: 2, y: 1, z: 2 }
-        );
-        let walls = selection_build_placements(min, max, "walls", "minecraft:stone").unwrap();
+        assert_eq!(*filled.first().unwrap(), min);
+        assert_eq!(*filled.last().unwrap(), Position { x: 2, y: 1, z: 2 });
+        let walls =
+            selections::positions(&[selections::Region::new(min, max)], "walls", "y").unwrap();
         assert_eq!(walls.len(), 16);
-        let shell = selection_build_placements(min, max, "shell", "minecraft:stone").unwrap();
+        let shell =
+            selections::positions(&[selections::Region::new(min, max)], "shell", "y").unwrap();
         assert_eq!(shell.len(), 18);
         assert!(
-            selection_build_placements(
-                min,
-                Position {
-                    x: 100,
-                    y: 100,
-                    z: 100
-                },
+            selections::positions(
+                &[selections::Region::new(
+                    min,
+                    Position {
+                        x: 100,
+                        y: 100,
+                        z: 100
+                    }
+                )],
                 "set",
-                "minecraft:stone"
+                "y"
             )
             .is_none()
         );
@@ -4906,58 +4694,55 @@ mod tests {
         let min = Position { x: 0, y: 0, z: 0 };
         let max = Position { x: 2, y: 2, z: 2 };
         assert_eq!(
-            selection_shape_placements(min, max, "sphere", "minecraft:stone", "y")
+            selections::positions(&[selections::Region::new(min, max)], "sphere", "y")
                 .unwrap()
                 .len(),
             19
         );
         assert_eq!(
-            selection_shape_placements(min, max, "hsphere", "minecraft:stone", "y")
+            selections::positions(&[selections::Region::new(min, max)], "hsphere", "y")
                 .unwrap()
                 .len(),
             12
         );
         assert_eq!(
-            selection_shape_placements(min, max, "cylinder", "minecraft:stone", "y")
+            selections::positions(&[selections::Region::new(min, max)], "cylinder", "y")
                 .unwrap()
                 .len(),
             27
         );
         assert_eq!(
-            selection_shape_placements(min, max, "hcylinder", "minecraft:stone", "y")
+            selections::positions(&[selections::Region::new(min, max)], "hcylinder", "y")
                 .unwrap()
                 .len(),
             12
         );
-        assert!(selection_shape_placements(min, max, "cylinder", "minecraft:stone", "q").is_none());
+        assert!(
+            selections::positions(&[selections::Region::new(min, max)], "cylinder", "q").is_none()
+        );
     }
 
     #[test]
     fn selection_transforms_resize_and_move_bounds() {
         let scope = Some(91);
-        selections().lock().unwrap().insert(
-            scope,
-            Selection {
-                pos1: Some(Position { x: 1, y: 2, z: 3 }),
-                pos2: Some(Position { x: 4, y: 5, z: 6 }),
-            },
-        );
-        transform_selection(scope, "expand", [1, 0, 0], 2);
+        selections::corner(scope, true, Position { x: 1, y: 2, z: 3 });
+        selections::corner(scope, false, Position { x: 4, y: 5, z: 6 });
+        selections::transform(scope, "expand", "all", [1, 0, 0], 2);
         assert_eq!(
-            selection_bounds(scope),
+            selections::regions(scope).first().map(|r| r.bounds()),
             Some((Position { x: 1, y: 2, z: 3 }, Position { x: 6, y: 5, z: 6 },))
         );
-        transform_selection(scope, "contract", [0, 1, 0], 1);
+        selections::transform(scope, "contract", "all", [0, 1, 0], 1);
         assert_eq!(
-            selection_bounds(scope),
-            Some((Position { x: 1, y: 2, z: 3 }, Position { x: 6, y: 4, z: 6 },))
+            selections::regions(scope).first().map(|r| r.bounds()),
+            Some((Position { x: 1, y: 3, z: 3 }, Position { x: 6, y: 5, z: 6 },))
         );
-        transform_selection(scope, "shift", [0, 0, -1], 2);
+        selections::transform(scope, "shift", "all", [0, 0, -1], 2);
         assert_eq!(
-            selection_bounds(scope),
-            Some((Position { x: 1, y: 2, z: 1 }, Position { x: 6, y: 4, z: 4 },))
+            selections::regions(scope).first().map(|r| r.bounds()),
+            Some((Position { x: 1, y: 3, z: 1 }, Position { x: 6, y: 5, z: 4 },))
         );
-        selections().lock().unwrap().remove(&scope);
+        selections::clear(scope);
     }
 
     #[test]

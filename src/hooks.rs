@@ -38,6 +38,7 @@ impl Hooks for SextantMod {
     ) {
         waypoints::reset_client_death();
         clipboard::forget(None);
+        selections::clear(None);
     }
 
     fn player_logged_out(
@@ -46,6 +47,7 @@ impl Hooks for SextantMod {
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
         clipboard::forget(Some(event.player));
+        selections::clear(Some(event.player));
     }
 
     fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {

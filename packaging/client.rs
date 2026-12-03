@@ -34,6 +34,7 @@ impl Hooks for SextantMod {
     ) {
         waypoints::reset_client_death();
         clipboard::forget(None);
+        selections::clear(None);
     }
 
     fn right_click_block(
