@@ -114,11 +114,7 @@ pub(super) fn draw(draw: &mut dyn mod_api::WorldDrawContext, style: crate::setti
     };
     let mut outline = |min: Position, max: Position, [r, g, b]: [u8; 3]| {
         let color = u32::from_be_bytes([alpha, r, g, b]);
-        let line = |a, b| mod_api::WorldLine::new(a, b, color, style.selection_line_width, depth);
-        // The high endpoint is inclusive. Expand slightly so a depth-tested face on stone stays visible.
-        let low = [min.x, min.y, min.z].map(|v| f64::from(v) - 0.002);
-        let high = [max.x, max.y, max.z].map(|v| f64::from(v) + 1.002);
-        crate::overlay::wire_box(draw, &line, low, high, None);
+        crate::overlay::block_box(draw, min, max, color, style.selection_line_width, depth);
     };
     for region in selection.regions.iter().rev() {
         if available == 0 {

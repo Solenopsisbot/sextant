@@ -93,6 +93,12 @@ impl NavigationEngine {
             .unwrap_or_default()
     }
 
+    pub(crate) fn remaining_actions(&self) -> &[crate::route_actions::Marker] {
+        let Some(route) = &self.route else { return &[] };
+        let start = route.actions.partition_point(|m| m.movement < self.cursor);
+        &route.actions[start..]
+    }
+
     pub fn goal(&self) -> Option<Goal> {
         self.goal
     }

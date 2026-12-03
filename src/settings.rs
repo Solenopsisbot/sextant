@@ -166,6 +166,11 @@ impl BlockList {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PathDisplay {
+    pub render_selection_boxes: bool,
+    pub render_selection_boxes_ignore_depth: bool,
+    pub color_blocks_to_break: [u8; 3],
+    pub color_blocks_to_place: [u8; 3],
+    pub color_blocks_to_walk_into: [u8; 3],
     pub render_selection: bool,
     pub render_selection_corners: bool,
     pub render_selection_ignore_depth: bool,
@@ -194,6 +199,11 @@ pub struct PathDisplay {
 impl Default for PathDisplay {
     fn default() -> Self {
         Self {
+            render_selection_boxes: true,
+            render_selection_boxes_ignore_depth: true,
+            color_blocks_to_break: [255, 0, 0],
+            color_blocks_to_place: [0, 255, 0],
+            color_blocks_to_walk_into: [255, 0, 255],
             render_selection: true,
             render_selection_corners: true,
             render_selection_ignore_depth: true,
@@ -540,6 +550,9 @@ impl NavigationSettings {
             | "colorGoalBox"
             | "colorInvertedGoalBox"
             | "colorSelection"
+            | "colorBlocksToBreak"
+            | "colorBlocksToPlace"
+            | "colorBlocksToWalkInto"
             | "colorSelectionPos1"
             | "colorSelectionPos2" => {
                 let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
@@ -635,6 +648,21 @@ impl NavigationSettings {
 
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "renderSelectionBoxes" => {
+                Some(SettingValue::Bool(self.path_display.render_selection_boxes))
+            }
+            "renderSelectionBoxesIgnoreDepth" => Some(SettingValue::Bool(
+                self.path_display.render_selection_boxes_ignore_depth,
+            )),
+            "colorBlocksToBreak" => Some(SettingValue::Vector(
+                self.path_display.color_blocks_to_break.map(i32::from),
+            )),
+            "colorBlocksToPlace" => Some(SettingValue::Vector(
+                self.path_display.color_blocks_to_place.map(i32::from),
+            )),
+            "colorBlocksToWalkInto" => Some(SettingValue::Vector(
+                self.path_display.color_blocks_to_walk_into.map(i32::from),
+            )),
             "renderSelection" => Some(SettingValue::Bool(self.path_display.render_selection)),
             "renderSelectionCorners" => Some(SettingValue::Bool(
                 self.path_display.render_selection_corners,
@@ -796,6 +824,12 @@ impl NavigationSettings {
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
         let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
+            ("renderSelectionBoxes", SettingValue::Bool(value)) => {
+                self.path_display.render_selection_boxes = value
+            }
+            ("renderSelectionBoxesIgnoreDepth", SettingValue::Bool(value)) => {
+                self.path_display.render_selection_boxes_ignore_depth = value
+            }
             ("renderSelection", SettingValue::Bool(value)) => {
                 self.path_display.render_selection = value
             }
@@ -831,12 +865,18 @@ impl NavigationSettings {
                 | "colorGoalBox"
                 | "colorInvertedGoalBox"
                 | "colorSelection"
+                | "colorBlocksToBreak"
+                | "colorBlocksToPlace"
+                | "colorBlocksToWalkInto"
                 | "colorSelectionPos1"
                 | "colorSelectionPos2"),
                 SettingValue::Vector(rgb),
             ) if rgb.iter().all(|c| (0..=255).contains(c)) => {
                 let target = match name {
                     "colorSelection" => &mut self.path_display.color_selection,
+                    "colorBlocksToBreak" => &mut self.path_display.color_blocks_to_break,
+                    "colorBlocksToPlace" => &mut self.path_display.color_blocks_to_place,
+                    "colorBlocksToWalkInto" => &mut self.path_display.color_blocks_to_walk_into,
                     "colorSelectionPos1" => &mut self.path_display.color_selection_pos1,
                     "colorSelectionPos2" => &mut self.path_display.color_selection_pos2,
                     "colorGoalBox" => &mut self.path_display.color_goal_box,
@@ -1071,6 +1111,11 @@ impl NavigationSettings {
 }
 
 const SETTING_NAMES: &[&str] = &[
+    "renderSelectionBoxes",
+    "renderSelectionBoxesIgnoreDepth",
+    "colorBlocksToBreak",
+    "colorBlocksToPlace",
+    "colorBlocksToWalkInto",
     "renderSelection",
     "renderSelectionCorners",
     "renderSelectionIgnoreDepth",

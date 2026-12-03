@@ -460,17 +460,44 @@ fn is_traversable(
     position: Position,
     settings: &NavigationSettings,
 ) -> bool {
-    if is_air(host, level, position) {
-        return true;
+    walk_contents(
+        host,
+        level,
+        position,
+        settings.allow_water,
+        settings.allow_lava,
+    )
+    .is_some_and(|c| c != WalkContents::Solid)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WalkContents {
+    Air,
+    PassableFluid,
+    Solid,
+}
+
+pub(crate) fn walk_contents(
+    host: &dyn Host,
+    level: LevelRef,
+    position: Position,
+    allow_water: bool,
+    allow_lava: bool,
+) -> Option<WalkContents> {
+    let at = [position.x, position.y, position.z];
+    let block = level.block(host, at)?.id(host)?;
+    if is_air_id(block) {
+        return Some(WalkContents::Air);
     }
-    let Some(fluid) = level.fluid_state(host, [position.x, position.y, position.z]) else {
-        return false;
-    };
-    let Some(id) = fluid.fluid.id(host) else {
-        return false;
-    };
-    (id == "minecraft:water" && settings.allow_water)
-        || (id == "minecraft:lava" && settings.allow_lava)
+    if allow_water || allow_lava {
+        let fluid = level.fluid_state(host, at).and_then(|f| f.fluid.id(host));
+        if (allow_water && fluid == Some("minecraft:water"))
+            || (allow_lava && fluid == Some("minecraft:lava"))
+        {
+            return Some(WalkContents::PassableFluid);
+        }
+    }
+    Some(WalkContents::Solid)
 }
 
 /// Prefer the top of a solid mining target for pickup. Blocks such as crops and

@@ -1,14 +1,29 @@
 use crate::{CLIENT_NAVIGATION, planner::Position, settings::PathDisplay};
 use mod_api::{WorldDepth, WorldDrawContext, WorldLine};
 
-pub(crate) fn draw(draw: &mut dyn WorldDrawContext, settings: PathDisplay) {
+pub(crate) fn draw(
+    host: &dyn mod_api::ClientHost,
+    draw: &mut dyn WorldDrawContext,
+    settings: PathDisplay,
+    water: bool,
+    lava: bool,
+) {
     let Some(engine) = CLIENT_NAVIGATION.get() else {
         return;
     };
     let engine = engine.lock().expect("Sextant navigation state poisoned");
     let path = engine.remaining_path();
-    if path.len() >= 2 {
+    if settings.render_path && path.len() >= 2 {
         draw_path(draw, path, settings);
+    }
+    let actions = engine.remaining_actions();
+    if settings.render_selection_boxes
+        && !actions.is_empty()
+        && let Some(level) = host.local_player().and_then(|p| p.level(host))
+    {
+        crate::route_actions::draw(draw, actions, settings, |p| {
+            crate::observation::walk_contents(host, level, p, water, lava)
+        });
     }
 }
 

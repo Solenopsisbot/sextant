@@ -5,19 +5,43 @@ pub(super) fn draw(host: &dyn ClientHost, view: &WorldRenderView, draw: &mut dyn
     let Some(settings) = NAVIGATION_SETTINGS.get() else {
         return;
     };
-    let style = settings
-        .lock()
-        .expect("Sextant settings poisoned")
-        .path_display;
+    let (style, water, lava) = {
+        let settings = settings.lock().expect("Sextant settings poisoned");
+        (
+            settings.path_display,
+            settings.allow_water,
+            settings.allow_lava,
+        )
+    };
     if style.render_goal {
         goal_display::draw(host, view, draw, style);
     }
-    if style.render_path {
-        path_display::draw(draw, style);
+    if style.render_path || style.render_selection_boxes {
+        path_display::draw(host, draw, style, water, lava);
     }
     if style.render_selection && style.selection_opacity > 0.0 {
         selections::draw(draw, style);
     }
+}
+
+pub(super) fn block_box(
+    draw: &mut dyn WorldDrawContext,
+    min: crate::Position,
+    max: crate::Position,
+    color: u32,
+    width: f32,
+    depth: mod_api::WorldDepth,
+) {
+    // The high endpoint is inclusive. Keep depth-tested edges visible on solid faces.
+    let low = [min.x, min.y, min.z].map(|v| f64::from(v) - 0.002);
+    let high = [max.x, max.y, max.z].map(|v| f64::from(v) + 1.002);
+    wire_box(
+        draw,
+        &|a, b| WorldLine::new(a, b, color, width, depth),
+        low,
+        high,
+        None,
+    );
 }
 
 // Four fixed corner posts. The two horizontal rings bound a static box or

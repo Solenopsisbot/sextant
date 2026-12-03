@@ -5,6 +5,16 @@ from pathlib import Path
 from test_mining import control, run_world, wait_for
 
 
+def capture_frame(ctl, wait, folder, label):
+    tick = ctl("state")["time"]["day_time"]
+    wait(lambda: ctl("state")["time"]["day_time"] >= tick+4, "apply the display change")
+    file = Path(folder) / (label + ".png")
+    ctl(f"screenshot {file}")
+    wait(lambda: file.exists() and file.read_bytes().endswith(b"IEND\xaeB`\x82"), "capture frame")
+    return subprocess.check_output(["magick", str(file), "-gravity", "center", "-crop",
+                                    "50%x70%+0+0", "+repage", "-alpha", "off", "-depth", "8", "rgb:-"])
+
+
 def check_display(ctl, command, send, wait, folder):
     x, y, z = ctl("state")["player"]["block_pos"]
     y += 25
@@ -20,13 +30,7 @@ def check_display(ctl, command, send, wait, folder):
     send("pause")
 
     def frame(label):
-        tick = ctl("state")["time"]["day_time"]
-        wait(lambda: ctl("state")["time"]["day_time"] >= tick+4, "apply the display change")
-        file = Path(folder) / (label + ".png")
-        ctl(f"screenshot {file}")
-        wait(lambda: file.exists() and file.read_bytes().endswith(b"IEND\xaeB`\x82"), "capture frame")
-        return subprocess.check_output(["magick", str(file), "-gravity", "center", "-crop",
-                                        "50%x70%+0+0", "+repage", "-alpha", "off", "-depth", "8", "rgb:-"])
+        return capture_frame(ctl, wait, folder, label)
 
     def mask(label, cyan=False):
         return tint_mask(frame(label), "cyan" if cyan else "magenta")

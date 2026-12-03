@@ -31,6 +31,7 @@ mod path_display;
 mod placement_aim;
 pub mod planner;
 mod replacement;
+mod route_actions;
 mod selections;
 pub mod server;
 pub mod settings;
@@ -2753,7 +2754,22 @@ fn planned_step(
             if terrain.bridges {
                 grid.placement_budget = bridge::budget(host, player, &settings);
             }
-            let result = planner.search(&grid, current_block, goal, window_radius, line);
+            let mut result = planner.search(&grid, current_block, goal, window_radius, line);
+            if client_placement && let Ok(route) = &mut result {
+                route.actions = route_actions::forecast(
+                    route,
+                    settings.allow_water || settings.allow_lava,
+                    |p| {
+                        observation::walk_contents(
+                            host,
+                            level,
+                            p,
+                            settings.allow_water,
+                            settings.allow_lava,
+                        )
+                    },
+                );
+            }
             unreachable = grounded
                 && grid.is_open(current_block)
                 && matches!(

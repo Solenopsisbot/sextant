@@ -277,6 +277,7 @@ pub struct Route {
     pub(crate) shafts: HashMap<Position, Shaft>,
     pub(crate) bridges: HashSet<Position>,
     pub(crate) excavation_costs: HashMap<Position, u32>,
+    pub(crate) actions: Vec<crate::route_actions::Marker>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -749,6 +750,7 @@ fn reconstruct(
                 (shaft.landing == edge[1]).then_some((edge[0], shaft))
             })
             .collect(),
+        actions: Vec::new(),
         positions: path,
         excavation_costs,
     }
