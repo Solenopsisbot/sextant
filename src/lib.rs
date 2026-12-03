@@ -2317,14 +2317,20 @@ fn planned_step(
             arrived: false,
         },
         NavigationStep::Arrived => {
+            let mut relative = current;
+            if terrain.tile(current_block) == Tile::LowStep {
+                relative[1] -= level
+                    .block_floor_height(host, [current_block.x, current_block.y, current_block.z])
+                    .unwrap_or(0.0);
+            }
             if let Goal::Toward(Coordinates::Height { y }) = target {
                 return PlayerStep::Motion {
                     delta: [0.0; 3],
                     jump: false,
-                    arrived: (current[1] - f64::from(y)).abs() <= 0.05,
+                    arrived: (relative[1] - f64::from(y)).abs() <= 0.05,
                 };
             }
-            let delta = navigation::direct_step(current, current_block);
+            let delta = navigation::direct_step(relative, current_block);
             PlayerStep::Motion {
                 delta,
                 jump: false,

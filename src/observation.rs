@@ -417,6 +417,12 @@ fn is_air(host: &dyn Host, level: LevelRef, position: Position) -> bool {
         .is_some_and(is_air_id)
 }
 
+pub(crate) fn bed_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> bool {
+    level
+        .block(host, pos)
+        .is_some_and(|block| host.block_in_tag(block, "minecraft:beds") == Some(true))
+}
+
 fn is_traversable(
     host: &dyn Host,
     level: LevelRef,
@@ -585,6 +591,27 @@ impl<'a> WalkTerrain<'a> {
         };
         let feet_clear = is_traversable(host, level, position, settings);
         let head_clear = is_traversable(host, level, head, settings);
+        // Beds and bottom slabs offer a stable top within the player's normal
+        // step height. The raised body also needs space in the third block.
+        let at = [position.x, position.y, position.z];
+        if !feet_clear
+            && let Some(height) = level.block_floor_height(host, at)
+            && matches!(height, 0.5 | 0.5625)
+            && level.block(host, at).is_some_and(|block| {
+                host.block_in_tag(block, "minecraft:beds") == Some(true)
+                    || host.block_in_tag(block, "minecraft:slabs") == Some(true)
+            })
+        {
+            return if head_clear
+                && position
+                    .offset(0, 2, 0)
+                    .is_some_and(|pos| is_air(host, level, pos))
+            {
+                Tile::LowStep
+            } else {
+                Tile::Blocked
+            };
+        }
         if !feet_clear || !head_clear {
             if !settings.may_excavate() {
                 return Tile::Blocked;

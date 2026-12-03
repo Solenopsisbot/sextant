@@ -181,7 +181,7 @@ impl NavigationEngine {
         }
         if goal.contains(current)
             && (matches!(goal, Goal::Toward(Coordinates::Position(_)))
-                || tile(current) == Tile::Open)
+                || matches!(tile(current), Tile::Open | Tile::LowStep))
         {
             self.goal = None;
             self.route = None;
@@ -248,6 +248,13 @@ impl NavigationEngine {
         }
         let next = route.positions.get(self.cursor + 1).copied();
         let from = route.positions[self.cursor];
+        let landing = next.map(|to| (to, tile(to)));
+        if landing
+            .is_some_and(|(to, end)| !crate::planner::low_step_access(from, to, || tile(from), end))
+        {
+            self.replan();
+            return (self.state(), NavigationStep::Hold);
+        }
         if let Some(to) = next
             && parkour_span(from, to).is_some()
         {
@@ -275,8 +282,8 @@ impl NavigationEngine {
             }
             return (self.state(), NavigationStep::Hold);
         }
-        match next.map(|pos| (pos, tile(pos))) {
-            Some((next, Tile::Open))
+        match landing {
+            Some((next, Tile::Open | Tile::LowStep))
                 if level_diagonal_clear(route.positions[self.cursor], next, &tile) =>
             {
                 (self.state(), NavigationStep::MoveTo(next))

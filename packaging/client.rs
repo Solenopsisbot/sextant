@@ -35,6 +35,17 @@ impl Hooks for SextantMod {
         waypoints::reset_client_death();
     }
 
+    fn right_click_block(
+        &self,
+        host: HostSide<'_>,
+        event: &mut mod_api::RightClickBlockEvent<'_>,
+    ) -> Flow {
+        if matches!(host, HostSide::Client(_)) {
+            waypoints::bed_click(host, event.click);
+        }
+        Flow::Continue
+    }
+
     fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
         if let HostSide::Client(client) = host {
             tick_client_player(client, event);

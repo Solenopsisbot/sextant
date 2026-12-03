@@ -151,6 +151,8 @@ impl std::fmt::Display for Goal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     Open,
+    /// A passable cell with a bed or bottom slab under the player’s feet.
+    LowStep,
     Air,
     /// Clear body space with a known empty cell for a new supporting block.
     Bridgeable,
@@ -161,6 +163,24 @@ pub enum Tile {
         cost: u32,
     },
     Blocked,
+}
+
+// Raised floors support ordinary steps. Bridge, shaft, and parkour moves
+// require the level takeoff/landing geometry they were planned against.
+pub(crate) fn low_step_access(
+    from: Position,
+    to: Position,
+    start: impl FnOnce() -> Tile,
+    end: Tile,
+) -> bool {
+    if from.y == to.y
+        && from.x.abs_diff(to.x) <= 1
+        && from.z.abs_diff(to.z) <= 1
+        && matches!(end, Tile::Open | Tile::LowStep)
+    {
+        return true;
+    }
+    end != Tile::LowStep && start() != Tile::LowStep
 }
 
 /// The player's body sweeps both side columns when crossing a level corner.
@@ -214,7 +234,7 @@ impl Grid {
     }
 
     pub(crate) fn is_open(&self, position: Position) -> bool {
-        self.tile(position) == Tile::Open
+        matches!(self.tile(position), Tile::Open | Tile::LowStep)
     }
 
     fn is_air(&self, position: Position) -> bool {
@@ -409,7 +429,7 @@ impl Planner {
 
     fn entry_cost(&self, tile: Tile, from: Position, to: Position) -> Option<i64> {
         match tile {
-            Tile::Open => Some(0),
+            Tile::Open | Tile::LowStep => Some(0),
             Tile::Bridgeable
                 if self.settings.allow_place
                     && ((self.settings.allow_jump && from.offset(0, 1, 0) == Some(to))
@@ -467,7 +487,7 @@ impl Planner {
         }
         if !partial && let Goal::Toward(Coordinates::Position(target)) = goal {
             let reachable = match grid.tile(target) {
-                Tile::Open => true,
+                Tile::Open | Tile::LowStep => true,
                 Tile::Excavate { .. } => self.settings.may_excavate(),
                 Tile::Bridgeable => self.settings.allow_place && grid.placement_budget > 0,
                 _ => false,
@@ -510,8 +530,12 @@ impl Planner {
                 break;
             }
 
+            let start_tile = grid.tile(position);
             let mut consider = |next: Position| {
                 let tile = grid.tile(next);
+                if !low_step_access(position, next, || start_tile, tile) {
+                    return;
+                }
                 let shaft = grid.shafts.get(&position).filter(|s| s.landing == next);
                 let placed = point.placed + u32::from(shaft.is_none() && tile == Tile::Bridgeable);
                 if placed > grid.placement_budget {
@@ -733,6 +757,27 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn low_landings_can_be_approached_along_the_floor() {
+        let start = Position { x: 0, y: 0, z: 0 };
+        let landing = Position { x: 1, y: 1, z: 0 };
+        let approach = Position { x: 0, y: 1, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(landing, Tile::LowStep);
+        let planner = Planner::new(128);
+        assert!(
+            planner
+                .search(&grid, start, landing.into(), None, &mut None)
+                .is_err()
+        );
+        grid.set(approach, Tile::Open);
+        let route = planner
+            .search(&grid, approach, landing.into(), None, &mut None)
+            .unwrap();
+        assert_eq!(route.positions, [approach, landing]);
     }
 
     #[test]

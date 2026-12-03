@@ -115,6 +115,8 @@ pub struct NavigationSettings {
     pub blacklist_closest_on_failure: bool,
     #[serde(rename = "mineDropLoiterDurationMSThanksLouca")]
     pub mine_drop_loiter_ms: u64,
+    #[serde(rename = "doBedWaypoints")]
+    pub do_bed_waypoints: bool,
     #[serde(rename = "doDeathWaypoints")]
     pub do_death_waypoints: bool,
     #[serde(rename = "legitMine")]
@@ -181,6 +183,7 @@ impl Default for NavigationSettings {
             allow_lava: false,
             blacklist_closest_on_failure: true,
             mine_drop_loiter_ms: 250,
+            do_bed_waypoints: true,
             do_death_waypoints: true,
             legit_mine: false,
             max_fall_height: 3,
@@ -332,6 +335,7 @@ impl NavigationSettings {
             "mineDropLoiterDurationMSThanksLouca" => {
                 Some(SettingValue::Number(self.mine_drop_loiter_ms as f64))
             }
+            "doBedWaypoints" => Some(SettingValue::Bool(self.do_bed_waypoints)),
             "doDeathWaypoints" => Some(SettingValue::Bool(self.do_death_waypoints)),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
@@ -417,6 +421,7 @@ impl NavigationSettings {
             {
                 self.mine_drop_loiter_ms = n as u64
             }
+            ("doBedWaypoints", SettingValue::Bool(value)) => self.do_bed_waypoints = value,
             ("doDeathWaypoints", SettingValue::Bool(value)) => self.do_death_waypoints = value,
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
             ("maxFallHeightNoWater", SettingValue::Number(value))
@@ -513,6 +518,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowLava",
     "blacklistClosestOnFailure",
     "mineDropLoiterDurationMSThanksLouca",
+    "doBedWaypoints",
     "doDeathWaypoints",
     "legitMine",
     "maxFallHeightNoWater",

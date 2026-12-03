@@ -146,7 +146,7 @@ impl Collection {
         }
     }
 
-    fn edit(&self, f: impl FnOnce(&mut Entries)) -> io::Result<()> {
+    fn edit(&self, f: impl FnOnce(&mut Entries) -> bool) -> io::Result<()> {
         match &self.storage {
             Storage::Session(level) => {
                 let mut sessions = SESSIONS.lock().unwrap();
@@ -173,7 +173,9 @@ impl Collection {
                     .open(path.with_added_extension("sextant.lock"))?;
                 lock.lock()?;
                 let mut entries = read_file(path)?;
-                f(&mut entries);
+                if !f(&mut entries) {
+                    return Ok(());
+                }
                 let temporary = path.with_added_extension("sextant.tmp");
                 let mut output = File::create(&temporary)?;
                 serde_json::to_writer_pretty(&mut output, &entries)?;
@@ -195,7 +197,7 @@ impl Collection {
                 let key = self.key(&format!("death/{stamp}"));
                 if let std::collections::btree_map::Entry::Vacant(slot) = entries.entry(key) {
                     slot.insert(position);
-                    break;
+                    break true;
                 }
                 stamp += 1;
             }
@@ -239,11 +241,13 @@ impl Collection {
         if action == "clear" {
             if let [tag] = names {
                 self.edit(|entries| {
+                    let before = entries.len();
                     entries.retain(|k, _| {
                         !self
                             .name(k)
                             .is_some_and(|n| super::waypoint_matches_tag(n, tag))
-                    })
+                    });
+                    entries.len() != before
                 })?;
             }
             return Ok(None);
@@ -265,14 +269,10 @@ impl Collection {
         match action {
             "save" => {
                 if let Some(position) = current {
-                    self.edit(|entries| {
-                        entries.insert(key, position);
-                    })?;
+                    self.edit(|entries| entries.insert(key, position) != Some(position))?;
                 }
             }
-            "delete" => self.edit(|entries| {
-                entries.remove(&key);
-            })?,
+            "delete" => self.edit(|entries| entries.remove(&key).is_some())?,
             "go" | "goal" | "goto" | "info" => {
                 let matches = self.read(|entries| {
                     if let Some(&pos) = entries.get(&key) {
@@ -347,6 +347,61 @@ thread_local! {
 
 pub(super) fn reset_client_death() -> bool {
     DEATH_SCREEN_HANDLED.take()
+}
+
+/// Capture the interaction before the bed handles sleep, sets spawn, or explodes.
+pub(super) fn bed_click(side: mod_api::HostSide<'_>, click: &mod_api::BlockClick<'_>) {
+    let (host, player): (&dyn Host, Option<PlayerRef>) = match &side {
+        mod_api::HostSide::Client(client) => (&**client, client.local_player()),
+        mod_api::HostSide::Server(server) => (&**server, server.player(click.player)),
+    };
+    let Some(player) = player.filter(|player| player.uuid() == click.player) else {
+        return;
+    };
+    let Some(level) = player.level(host) else {
+        return;
+    };
+    if !crate::observation::bed_at(host, level, click.pos)
+        || !super::navigation_settings().do_bed_waypoints
+    {
+        return;
+    }
+    let [x, y, z] = click.pos;
+    let mut position = Position { x, y, z };
+    // Both halves of a vanilla bed identify the same bed. Retain the clicked
+    // position for tagged blocks without vanilla's two-part state.
+    if level.block_property(host, click.pos, "part").as_deref() == Some("foot") {
+        let facing = level.block_property(host, click.pos, "facing");
+        let step = match facing.as_deref() {
+            Some("north") => (0, -1),
+            Some("south") => (0, 1),
+            Some("east") => (1, 0),
+            Some("west") => (-1, 0),
+            _ => (0, 0),
+        };
+        if let Some(head) = position.offset(step.0, 0, step.1)
+            && level
+                .block_property(host, [head.x, head.y, head.z], "part")
+                .as_deref()
+                == Some("head")
+            && level.block_property(host, [head.x, head.y, head.z], "facing") == facing
+            && level.block(host, [head.x, head.y, head.z]) == level.block(host, click.pos)
+        {
+            position = head;
+        }
+    }
+    let collection = match side {
+        mod_api::HostSide::Client(client) => Collection::client(client, player),
+        mod_api::HostSide::Server(server) => Collection::server(server, player),
+    };
+    if let Some(collection) = collection {
+        let key = collection.key(&format!("bed/{}_{}_{}", position.x, position.y, position.z));
+        if let Err(error) =
+            collection.edit(|entries| entries.insert(key, position) != Some(position))
+        {
+            eprintln!("Sextant waypoint save failed: {error}");
+        }
+    }
 }
 
 fn record(collection: Option<Collection>, position: Position) -> bool {
