@@ -1,6 +1,8 @@
 //! Sparse, per-player records of notable blocks in observed terrain.
+use crate::landmark_store::{Blocks, Store};
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use mod_api::{BlockKey, Host, LevelRef, PlayerRef, Text, text::TextClick};
 
@@ -8,26 +10,43 @@ use crate::control::{FindReport, Landmark};
 use crate::{Position, block_position, localized_text, observation::block_key};
 
 type Key = (Option<u128>, LevelRef);
-type Surveys = HashMap<Key, Arc<Mutex<Survey>>>;
+type Slot = Arc<OnceLock<Mutex<Survey>>>;
+type Surveys = HashMap<Key, Slot>;
 static SURVEYS: LazyLock<Mutex<Surveys>> = LazyLock::new(Mutex::default);
 
 #[derive(Default)]
 struct Survey {
-    blocks: HashMap<Position, BlockKey>,
-    tracked: HashMap<BlockKey, bool>,
-    layer: usize,
+    blocks: Blocks,
+    tracked: HashMap<BlockKey, Option<Arc<str>>>,
+    store: Option<Store>,
+    near_layer: usize,
+    wide_layer: usize,
+    scan_wide: bool,
+    last_chunk: Option<(i32, i32)>,
 }
 
-fn survey(key: Key) -> Arc<Mutex<Survey>> {
-    SURVEYS.lock().unwrap().entry(key).or_default().clone()
+fn current(key: Key) -> Option<Slot> {
+    SURVEYS.lock().unwrap().get(&key).cloned()
+}
+
+fn remove_surveys(mut matches: impl FnMut(Option<u128>) -> bool) {
+    // A store joins its outstanding write and saves remaining observations on drop.
+    // Release the shared map before doing this I/O.
+    let removed: Vec<_> = SURVEYS
+        .lock()
+        .unwrap()
+        .extract_if(|(owner, _), _| matches(*owner))
+        .collect();
+    drop(removed);
 }
 
 pub(super) fn forget(scope: Option<u128>) {
     crate::control_hub().forget_find_results(scope);
-    SURVEYS
-        .lock()
-        .unwrap()
-        .retain(|(owner, _), _| *owner != scope);
+    remove_surveys(|owner| owner == scope);
+}
+
+pub(super) fn stop_server() {
+    remove_surveys(|owner| owner.is_some());
 }
 
 fn tracked(id: &str) -> bool {
@@ -71,14 +90,20 @@ impl Survey {
         let Some(block) = level.block(host, [pos.x, pos.y, pos.z]) else {
             return;
         };
-        if *self
+        let id = self
             .tracked
             .entry(block)
-            .or_insert_with(|| block.id(host).is_some_and(tracked))
-        {
-            self.blocks.insert(pos, block);
+            .or_insert_with(|| block.id(host).filter(|name| tracked(name)).map(Arc::from));
+        if self.blocks.get(&pos) == id.as_ref() {
+            return;
+        }
+        if let Some(id) = id {
+            self.blocks.insert(pos, id.clone());
         } else {
             self.blocks.remove(&pos);
+        }
+        if let Some(store) = &mut self.store {
+            store.changed(pos, id.clone());
         }
     }
 
@@ -88,24 +113,21 @@ impl Survey {
         level: LevelRef,
         center: Position,
         wanted: &[&str],
-    ) -> Vec<(Position, BlockKey)> {
-        let accepts = |key: BlockKey| {
-            key.id(host)
-                .is_some_and(|id| wanted.contains(&block_key(id)))
-        };
+    ) -> Vec<(Position, Arc<str>)> {
+        let accepts = |id: &str| wanted.contains(&block_key(id));
         let candidates: Vec<_> = self
             .blocks
             .iter()
-            .filter_map(|(&pos, &key)| accepts(key).then_some(pos))
+            .filter_map(|(&pos, key)| accepts(key).then_some(pos))
             .collect();
         let mut found = Vec::new();
         for pos in candidates {
             // Preserve the last observation while unloaded. A readable replacement supersedes it.
             self.observe(host, level, pos);
-            if let Some(&key) = self.blocks.get(&pos)
+            if let Some(key) = self.blocks.get(&pos)
                 && accepts(key)
             {
-                found.push((pos, key));
+                found.push((pos, key.clone()));
             }
         }
         found.sort_unstable_by_key(|&(p, _)| {
@@ -121,12 +143,45 @@ impl Survey {
 
 // Sweep one horizontal 16x16 layer per tick, visiting the player's height first.
 // The independent cursor prevents a second player or side advancing the first one's survey.
-pub(super) fn tick(host: &dyn Host, scope: Option<u128>, level: LevelRef, center: Position) {
+pub(super) fn tick(
+    host: &dyn Host,
+    scope: Option<u128>,
+    level: LevelRef,
+    center: Position,
+    root: impl FnOnce() -> Option<PathBuf>,
+) {
     if !crate::live_settings().chunk_caching {
+        if let Some(slot) = current((scope, level))
+            && let Some(cache) = slot.get()
+            && let Some(store) = &mut cache.lock().unwrap().store
+        {
+            store.tick();
+        }
         return;
     }
-    let handle = survey((scope, level));
-    let mut cache = handle.lock().unwrap();
+    let slot = SURVEYS
+        .lock()
+        .unwrap()
+        .entry((scope, level))
+        .or_default()
+        .clone();
+    let cache = slot.get_or_init(|| {
+        let mut cache = Survey::default();
+        if let Some(dir) = root()
+            && let Some(dimension) = level.dimension().id(host)
+        {
+            let owner = scope.map_or_else(|| "client".to_owned(), |id| format!("player-{id}"));
+            let (store, blocks) =
+                Store::open(dir.join(crate::world_data::digest(dimension)).join(owner));
+            cache.store = Some(store);
+            cache.blocks = blocks;
+        }
+        Mutex::new(cache)
+    });
+    let mut cache = cache.lock().unwrap();
+    if let Some(store) = &mut cache.store {
+        store.tick();
+    }
     const CHUNKS: [(i32, i32); 9] = [
         (0, 0),
         (0, -1),
@@ -138,20 +193,43 @@ pub(super) fn tick(host: &dyn Host, scope: Option<u128>, level: LevelRef, center
         (-1, 1),
         (-1, -1),
     ];
-    let (cx, cz) = CHUNKS[cache.layer % CHUNKS.len()];
-    let layer = (cache.layer / CHUNKS.len()) as i32;
-    let dy = if layer % 2 == 0 {
-        -layer / 2
+    let chunk = (center.x >> 4, center.z >> 4);
+    if cache.last_chunk.replace(chunk) != Some(chunk) {
+        cache.near_layer = 0;
+    }
+    // Alternate a frequently refreshed band near the player with a sweep of the
+    // dimension's entire build height. A moving player cannot reset the wide cursor.
+    let wide = cache
+        .scan_wide
+        .then(|| level.height(host))
+        .flatten()
+        .filter(|(_, h)| *h > 0);
+    cache.scan_wide = !cache.scan_wide;
+    let (column, y) = if let Some((bottom, height)) = wide {
+        let step = cache.wide_layer;
+        cache.wide_layer = (step + 1) % (CHUNKS.len() * height as usize);
+        (
+            step % CHUNKS.len(),
+            bottom.saturating_add((step / CHUNKS.len()) as i32),
+        )
     } else {
-        (layer + 1) / 2
+        let step = cache.near_layer;
+        cache.near_layer = (step + 1) % (CHUNKS.len() * 17);
+        let distance = (step / CHUNKS.len()) as i32;
+        let dy = if distance % 2 == 0 {
+            -distance / 2
+        } else {
+            (distance + 1) / 2
+        };
+        (step % CHUNKS.len(), center.y.saturating_add(dy))
     };
-    cache.layer = (cache.layer + 1) % (CHUNKS.len() * 17);
+    let (cx, cz) = CHUNKS[column];
     let origin = Position {
         x: center.x & !15,
-        y: center.y,
+        y,
         z: center.z & !15,
     };
-    if let Some(corner) = origin.offset(cx * 16, dy, cz * 16)
+    if let Some(corner) = origin.offset(cx * 16, 0, cz * 16)
         && level.block(host, [corner.x, corner.y, corner.z]).is_some()
     {
         for x in corner.x..=corner.x.saturating_add(15) {
@@ -168,11 +246,17 @@ pub(super) fn locations(
     level: LevelRef,
     center: Position,
     block: &str,
-) -> Vec<(Position, BlockKey)> {
+) -> Vec<(Position, Arc<str>)> {
     if !crate::live_settings().chunk_caching {
         return Vec::new();
     }
-    survey((scope, level))
+    let Some(slot) = current((scope, level)) else {
+        return Vec::new();
+    };
+    let Some(cache) = slot.get() else {
+        return Vec::new();
+    };
+    cache
         .lock()
         .unwrap()
         .matches(host, level, center, &[block_key(block)])
@@ -208,8 +292,13 @@ pub(super) fn find(
     else {
         return FindReport::WorldUnavailable;
     };
-    let handle = survey((scope, level));
-    let mut cache = handle.lock().unwrap();
+    let Some(slot) = current((scope, level)) else {
+        return FindReport::WorldUnavailable;
+    };
+    let Some(cache) = slot.get() else {
+        return FindReport::WorldUnavailable;
+    };
+    let mut cache = cache.lock().unwrap();
     // Refresh the immediate neighborhood so a newly placed landmark is available on demand.
     for x in -8..=8 {
         for y in -8..=8 {
@@ -231,11 +320,9 @@ pub(super) fn find(
         .into_iter()
         .skip((page - 1) * 8)
         .take(8)
-        .filter_map(|(position, block)| {
-            Some(Landmark {
-                position,
-                block: block.id(host)?.to_owned(),
-            })
+        .map(|(position, block)| Landmark {
+            position,
+            block: block.to_string(),
         })
         .collect();
     FindReport::Matches {

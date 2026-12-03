@@ -5,6 +5,10 @@ struct SextantMod;
 
 #[mod_api::sunrise_mod]
 impl Hooks for SextantMod {
+    fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientStoppingEvent) {
+        landmarks::forget(None);
+    }
+
     fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
         ensure_control_server();
     }

@@ -5,6 +5,10 @@ struct SextantMod;
 
 #[mod_api::sunrise_mod]
 impl Hooks for SextantMod {
+    fn server_stopping(&self, _host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppingEvent) {
+        landmarks::stop_server();
+    }
+
     fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
         ensure_control_server();
     }

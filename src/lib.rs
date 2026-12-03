@@ -14,6 +14,7 @@ pub mod control;
 mod farm;
 mod follow;
 mod inventory;
+mod landmark_store;
 mod landmarks;
 use observation::{BlockSearch, SearchMode};
 use planner::jump_required;
@@ -29,6 +30,7 @@ pub mod server;
 pub mod settings;
 pub mod transform;
 mod waypoints;
+mod world_data;
 
 pub use blueprint::{Blueprint, BlueprintBlock, BuildAction};
 pub use commands::{CLIENT_USAGES, CommandSpec, command_catalog};
@@ -676,6 +678,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
     let previous_dig = CLIENT_DIG_TARGET.take();
     CLIENT_NAVIGATION_JUMP.set(false);
     release_client_actions(client);
+    if let Some((level, pos)) = event
+        .player
+        .level(client)
+        .zip(event.player.entity().position(client))
+    {
+        landmarks::tick(client, None, level, block_position(pos), || {
+            world_data::client_root(client, event.player, "landmarks")
+        });
+    }
     if let Some(request) = take_pending_client_request() {
         match request.kind {
             RequestKind::Stop => {
@@ -791,9 +802,6 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         return;
     };
     let level = event.player.level(client);
-    if let Some(level) = level {
-        landmarks::tick(client, None, level, block_position(current));
-    }
     if ACTIVE_PAUSED.get() {
         set_client_sprint(client, false);
         update_agent_state(current, [0.0; 3], None);
@@ -1212,6 +1220,15 @@ fn tick_server_player_inner(
 ) {
     let previous_dig = excavation.progress.take();
     let player_id = event.player.uuid();
+    if let Some((level, pos)) = event
+        .player
+        .level(server)
+        .zip(event.player.entity().position(server))
+    {
+        landmarks::tick(server, Some(player_id), level, block_position(pos), || {
+            world_data::server_root(server, "landmarks")
+        });
+    }
     if let Some(request) = take_pending_request_for(player_id) {
         match request.kind {
             RequestKind::Stop => {
@@ -1350,9 +1367,6 @@ fn tick_server_player_inner(
         return;
     };
     let level = event.player.level(server);
-    if let Some(level) = level {
-        landmarks::tick(server, Some(player_id), level, block_position(current));
-    }
     if ACTIVE_PAUSED.get() {
         let _ = entity.set_sprinting(server, false);
         set_server_jumping(server, entity, false);

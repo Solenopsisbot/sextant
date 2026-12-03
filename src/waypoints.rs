@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::world_data;
 use mod_api::{ClientHost, Host, LevelRef, PlayerRef, ServerHost, Text};
-use sha1::{Digest, Sha1};
 
 use crate::{ActiveTask, BlockSearch, Position, localized_text};
 
@@ -28,10 +28,6 @@ pub(super) struct Collection {
     player: Option<u128>,
 }
 
-fn digest(key: &str) -> String {
-    format!("{:x}", Sha1::digest(key.as_bytes()))
-}
-
 impl Collection {
     pub(super) fn client(host: &dyn ClientHost, player: PlayerRef) -> Option<Self> {
         Self::client_in_dimension(host, player, None)
@@ -44,37 +40,13 @@ impl Collection {
     ) -> Option<Self> {
         let level = player.level(host)?;
         Self::open(host, level, dimension, None, || {
-            let session = host.client_session().client_server()?;
-            if session.integrated_local {
-                let folder = Path::new(session.save_folder?);
-                if folder.file_name().map(Path::new) != Some(folder) {
-                    return None;
-                }
-                Some(
-                    host.instance_dir()
-                        .join("saves")
-                        .join(folder)
-                        .join("sunrise-mod-data/sextant/waypoints"),
-                )
-            } else {
-                let address = session.address?;
-                // The SDK redacts friend invite addresses. They cannot identify a particular save.
-                if address.is_empty() || address.starts_with("Friend's world") {
-                    return None;
-                }
-                Some(
-                    host.instance_dir()
-                        .join("sunrise-mod-data/sextant/waypoints/servers")
-                        .join(digest(address))
-                        .join(player.uuid().to_string()),
-                )
-            }
+            world_data::client_root(host, player, "waypoints")
         })
     }
 
     pub(super) fn server(host: &dyn ServerHost, player: PlayerRef) -> Option<Self> {
         Self::open(host, player.level(host)?, None, Some(player.uuid()), || {
-            Some(host.world_dir()?.join("sunrise-mod-data/sextant/waypoints"))
+            world_data::server_root(host, "waypoints")
         })
     }
 
@@ -99,7 +71,7 @@ impl Collection {
                     || "client.json".into(),
                     |uuid| format!("player-{uuid}.json"),
                 );
-                Storage::File(root.join(digest(dimension)).join(filename))
+                Storage::File(root.join(world_data::digest(dimension)).join(filename))
             }
             _ if dimension.is_none() || dimension == current => Storage::Session(level),
             _ => return None,
