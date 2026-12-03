@@ -22,11 +22,36 @@ impl Hooks for SextantMod {
         landmarks::stop_server();
     }
 
+    fn client_setup(
+        &self,
+        host: &mut dyn mod_api::ClientSetupContext,
+        _event: &mut mod_api::ClientSetupEvent,
+    ) {
+        goal_display::resolve_beams(host.render_assets());
+    }
+
+    fn client_resources_reloaded(
+        &self,
+        host: &dyn mod_api::ClientReloadHost,
+        _event: &mut mod_api::ClientResourcesReloadedEvent,
+    ) {
+        goal_display::resolve_beams(host.render_assets());
+    }
+
+    fn register_render_pipelines(
+        &self,
+        _context: &mod_api::RegistrationContext,
+        event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+    ) {
+        goal_display::register_beam(event);
+    }
+
     fn submit_custom_geometry(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
     ) {
+        goal_display::draw(host, event.view, event.draw);
         path_display::draw(event.draw);
     }
 
@@ -61,6 +86,9 @@ impl Hooks for SextantMod {
         _host: &mut dyn ClientHost,
         _event: &mut mod_api::ClientPlayerLoggingOutEvent,
     ) {
+        *client_player_state()
+            .lock()
+            .expect("Sextant client player state poisoned") = ServerPlayerState::default();
         waypoints::reset_client_death();
         clipboard::forget(None);
         landmarks::forget(None);

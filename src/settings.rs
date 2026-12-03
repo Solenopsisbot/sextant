@@ -162,10 +162,19 @@ impl BlockList {
     }
 }
 
-/// How the client draws the remaining movements of its current route.
+/// Appearance of the client’s selected goal and remaining route.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PathDisplay {
+    pub render_goal: bool,
+    pub render_goal_animated: bool,
+    pub render_goal_ignore_depth: bool,
+    #[serde(rename = "renderGoalXZBeacon")]
+    pub render_goal_xz_beacon: bool,
+    pub color_goal_box: [u8; 3],
+    pub color_inverted_goal_box: [u8; 3],
+    pub goal_render_line_width_pixels: f32,
+    pub y_level_box_size: f64,
     pub render_path: bool,
     pub render_path_as_line: bool,
     pub render_path_ignore_depth: bool,
@@ -177,6 +186,14 @@ pub struct PathDisplay {
 impl Default for PathDisplay {
     fn default() -> Self {
         Self {
+            render_goal: true,
+            render_goal_animated: true,
+            render_goal_ignore_depth: true,
+            render_goal_xz_beacon: false,
+            color_goal_box: [0, 255, 0],
+            color_inverted_goal_box: [255, 0, 0],
+            goal_render_line_width_pixels: 3.0,
+            y_level_box_size: 15.0,
             render_path: true,
             render_path_as_line: false,
             render_path_ignore_depth: true,
@@ -502,7 +519,7 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
-            "buildRepeat" | "colorCurrentPath" => {
+            "buildRepeat" | "colorCurrentPath" | "colorGoalBox" | "colorInvertedGoalBox" => {
                 let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
                 let value = [parts.next()??, parts.next()??, parts.next()??];
                 parts
@@ -552,7 +569,11 @@ impl NavigationSettings {
     }
 
     pub fn validate(&self) -> Result<(), SettingError> {
-        if !self.path_display.path_render_line_width_pixels.is_finite()
+        if !self.path_display.goal_render_line_width_pixels.is_finite()
+            || self.path_display.goal_render_line_width_pixels <= 0.0
+            || self.path_display.y_level_box_size < 0.0
+            || !(self.path_display.y_level_box_size as f32).is_finite()
+            || !self.path_display.path_render_line_width_pixels.is_finite()
             || self.path_display.path_render_line_width_pixels <= 0.0
             || !self.jump_penalty.is_finite()
             || self.jump_penalty < 0.0
@@ -589,6 +610,26 @@ impl NavigationSettings {
 
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "renderGoal" => Some(SettingValue::Bool(self.path_display.render_goal)),
+            "renderGoalAnimated" => {
+                Some(SettingValue::Bool(self.path_display.render_goal_animated))
+            }
+            "renderGoalIgnoreDepth" => Some(SettingValue::Bool(
+                self.path_display.render_goal_ignore_depth,
+            )),
+            "renderGoalXZBeacon" => {
+                Some(SettingValue::Bool(self.path_display.render_goal_xz_beacon))
+            }
+            "colorGoalBox" => Some(SettingValue::Vector(
+                self.path_display.color_goal_box.map(i32::from),
+            )),
+            "colorInvertedGoalBox" => Some(SettingValue::Vector(
+                self.path_display.color_inverted_goal_box.map(i32::from),
+            )),
+            "goalRenderLineWidthPixels" => Some(SettingValue::Number(f64::from(
+                self.path_display.goal_render_line_width_pixels,
+            ))),
+            "yLevelBoxSize" => Some(SettingValue::Number(self.path_display.y_level_box_size)),
             "renderPath" => Some(SettingValue::Bool(self.path_display.render_path)),
             "renderPathAsLine" => Some(SettingValue::Bool(self.path_display.render_path_as_line)),
             "renderPathIgnoreDepth" => Some(SettingValue::Bool(
@@ -708,6 +749,16 @@ impl NavigationSettings {
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
         let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
+            ("renderGoal", SettingValue::Bool(value)) => self.path_display.render_goal = value,
+            ("renderGoalAnimated", SettingValue::Bool(value)) => {
+                self.path_display.render_goal_animated = value
+            }
+            ("renderGoalIgnoreDepth", SettingValue::Bool(value)) => {
+                self.path_display.render_goal_ignore_depth = value
+            }
+            ("renderGoalXZBeacon", SettingValue::Bool(value)) => {
+                self.path_display.render_goal_xz_beacon = value
+            }
             ("renderPath", SettingValue::Bool(value)) => self.path_display.render_path = value,
             ("renderPathAsLine", SettingValue::Bool(value)) => {
                 self.path_display.render_path_as_line = value
@@ -716,15 +767,31 @@ impl NavigationSettings {
                 self.path_display.render_path_ignore_depth = value
             }
             ("fadePath", SettingValue::Bool(value)) => self.path_display.fade_path = value,
-            ("colorCurrentPath", SettingValue::Vector(rgb))
-                if rgb.iter().all(|c| (0..=255).contains(c)) =>
-            {
-                self.path_display.color_current_path = rgb.map(|c| c as u8);
+            (
+                name @ ("colorCurrentPath" | "colorGoalBox" | "colorInvertedGoalBox"),
+                SettingValue::Vector(rgb),
+            ) if rgb.iter().all(|c| (0..=255).contains(c)) => {
+                let target = match name {
+                    "colorGoalBox" => &mut self.path_display.color_goal_box,
+                    "colorInvertedGoalBox" => &mut self.path_display.color_inverted_goal_box,
+                    _ => &mut self.path_display.color_current_path,
+                };
+                *target = rgb.map(|c| c as u8);
             }
-            ("pathRenderLineWidthPixels", SettingValue::Number(width))
-                if (width as f32).is_finite() && (width as f32) > 0.0 =>
+            (
+                name @ ("goalRenderLineWidthPixels" | "pathRenderLineWidthPixels"),
+                SettingValue::Number(width),
+            ) if (width as f32).is_finite() && (width as f32) > 0.0 => {
+                if name == "goalRenderLineWidthPixels" {
+                    self.path_display.goal_render_line_width_pixels = width as f32;
+                } else {
+                    self.path_display.path_render_line_width_pixels = width as f32;
+                }
+            }
+            ("yLevelBoxSize", SettingValue::Number(size))
+                if size >= 0.0 && (size as f32).is_finite() =>
             {
-                self.path_display.path_render_line_width_pixels = width as f32;
+                self.path_display.y_level_box_size = size
             }
             ("chatControl", SettingValue::Bool(value)) => self.chat_control = value,
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
@@ -932,6 +999,14 @@ impl NavigationSettings {
 }
 
 const SETTING_NAMES: &[&str] = &[
+    "renderGoal",
+    "renderGoalAnimated",
+    "renderGoalIgnoreDepth",
+    "renderGoalXZBeacon",
+    "colorGoalBox",
+    "colorInvertedGoalBox",
+    "goalRenderLineWidthPixels",
+    "yLevelBoxSize",
     "renderPath",
     "renderPathAsLine",
     "renderPathIgnoreDepth",

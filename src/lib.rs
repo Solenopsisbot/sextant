@@ -21,6 +21,7 @@ mod landmark_store;
 mod landmarks;
 use observation::{BlockSearch, SearchMode};
 use planner::jump_required;
+mod goal_display;
 mod mine_quantity;
 mod mining;
 pub mod navigation;
@@ -2927,7 +2928,7 @@ fn route_progress_text(player: Option<u128>) -> Text {
     };
     match remaining {
         Some(remaining) => {
-            Text::translate("sextant.eta", vec![Text::literal(&remaining.to_string())])
+            localized_text("sextant.eta", vec![Text::literal(&remaining.to_string())])
         }
         None => Text::translate("sextant.eta.none", Vec::new()),
     }
@@ -2948,7 +2949,7 @@ fn process_text(player: Option<u128>) -> Text {
 
 fn paused_text() -> Text {
     let paused = ACTIVE_PAUSED.get();
-    Text::translate(
+    localized_text(
         "sextant.paused",
         vec![Text::literal(if paused { "true" } else { "false" })],
     )
@@ -3156,7 +3157,7 @@ fn apply_client_settings_list(client: &mut dyn ClientHost) {
     for name in NavigationSettings::names() {
         if let Some(value) = settings.get(name) {
             let value = value.to_string();
-            let _ = client.chat_line(Text::translate(
+            let _ = client.chat_line(localized_text(
                 "sextant.setting.value",
                 vec![Text::literal(*name), Text::literal(&value)],
             ));
@@ -3254,7 +3255,7 @@ fn apply_server_settings_list(server: &mut dyn ServerHost, player: mod_api::Play
             let value = value.to_string();
             let _ = player.tell(
                 server,
-                Text::translate(
+                localized_text(
                     "sextant.setting.value",
                     vec![Text::literal(*name), Text::literal(&value)],
                 ),
@@ -3305,7 +3306,7 @@ fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) 
     }
     let _ = player.tell(
         server,
-        Text::translate("sextant.rendered", vec![Text::literal(&resent.to_string())]),
+        localized_text("sextant.rendered", vec![Text::literal(&resent.to_string())]),
     );
 }
 
@@ -3318,7 +3319,7 @@ fn apply_server_look(server: &mut dyn ServerHost, player: mod_api::PlayerRef, ar
 fn setting_value_text(name: &str) -> Option<Text> {
     let value = navigation_settings().get(name)?;
     let value = value.to_string();
-    Some(Text::translate(
+    Some(localized_text(
         "sextant.setting.value",
         vec![Text::literal(name), Text::literal(&value)],
     ))
@@ -3340,7 +3341,7 @@ fn status_text(position: Option<[f64; 3]>) -> Text {
         .get()
         .map_or_else(|| "none".to_owned(), |goal| goal.to_string());
     let task = active_task_name().unwrap_or_else(|| "none".to_owned());
-    Text::translate(
+    localized_text(
         "sextant.status",
         vec![
             Text::literal(&position),
@@ -4167,11 +4168,11 @@ fn start_path(scope: Option<u128>) {
 
 fn invert_goal(scope: Option<u128>) -> Text {
     let Some(goal) = ACTIVE_GOAL.get() else {
-        return Text::translate("sextant.goal.none", Vec::new());
+        return localized_text("sextant.goal.none", Vec::new());
     };
     let goal = goal.inverted();
     begin_goal_for_scope(goal, scope);
-    Text::translate(
+    localized_text(
         "sextant.goal.changed",
         vec![Text::literal(&goal.to_string())],
     )

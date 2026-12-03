@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "type": "minecraft:single",
+      "resource": "minecraft:entity/beacon/beacon_beam",
+      "sprite": "sextant:block/goal_beam"
+    }
+  ]
+}

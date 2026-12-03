@@ -27,7 +27,7 @@ def wait_for(game, condition, description, timeout=30):
         try:
             if condition():
                 return
-        except (FileNotFoundError, ConnectionRefusedError):
+        except (FileNotFoundError, ConnectionRefusedError, socket.timeout):
             pass
         time.sleep(0.1)
     raise TimeoutError(description)
