@@ -10,6 +10,7 @@ use building::{CellAction, Edit, Supply};
 pub mod commands;
 pub mod config;
 pub mod control;
+mod farm;
 mod follow;
 mod inventory;
 use observation::{BlockSearch, SearchMode};
@@ -99,7 +100,7 @@ enum ActiveTask {
         target: Option<Position>,
         last_scan: Option<Instant>,
         remaining: Option<u32>,
-        range: i32,
+        field: Option<farm::Field>,
     },
     Axis {
         step: [i32; 3],
@@ -1614,23 +1615,38 @@ fn resolve_find_task(
             target_crop,
             target,
             last_scan,
-            range,
+            field,
             ..
         } => {
             if last_scan.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
                 return;
             }
-            *last_scan = Some(Instant::now());
             if target.is_none() {
-                *target = observation::find_mature_crop_matching(
-                    host,
-                    level,
-                    current_block,
-                    *range,
-                    crop,
-                    |id| settings.can_break(id),
-                );
-                if crop == "*" {
+                if let Some(field) = field {
+                    if !field.contains(current_block) {
+                        ACTIVE_GOAL.set(Some(field.center.into()));
+                        return;
+                    }
+                    match field.scan(host, level, current_block, crop, &settings) {
+                        farm::Scan::Found(position) => *target = Some(position),
+                        farm::Scan::Pending => return,
+                        farm::Scan::Exhausted => {
+                            *last_scan = Some(Instant::now());
+                            return;
+                        }
+                    }
+                } else {
+                    *last_scan = Some(Instant::now());
+                    *target = observation::find_mature_crop_matching(
+                        host,
+                        level,
+                        current_block,
+                        FIND_RADIUS,
+                        crop,
+                        |id| settings.can_break(id),
+                    );
+                }
+                if matches!(crop.as_str(), "*" | "all") {
                     if let Some(found) = *target {
                         if let Some(block) = level
                             .block(host, [found.x, found.y, found.z])
@@ -2167,7 +2183,8 @@ fn dig_server_block(
         };
         rate
     };
-    if !rate.is_finite() || rate <= 0.0 {
+    // A zero-hardness crop gives positive infinity (speed / hardness) and breaks in one tick.
+    if rate.is_nan() || rate <= 0.0 {
         return BreakResult::Denied;
     }
     let progress = rate
@@ -3119,37 +3136,20 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
                 scope,
             );
         }
-        "farm" if args.len() >= 2 && args.first().is_some_and(|value| value == "range") => {
-            let Some((crop, range)) = farm_range_arguments(&args[1..]) else {
-                return;
-            };
-            begin_task_for_scope(
-                ActiveTask::Farm {
-                    crop,
-                    target_crop: None,
-                    target: None,
-                    last_scan: None,
-                    remaining: None,
-                    range,
-                },
-                scope,
-            );
-        }
-        "farm" if args.len() <= 2 => {
-            let Some((crop, remaining)) = farm_arguments(args) else {
-                return;
-            };
-            begin_task_for_scope(
-                ActiveTask::Farm {
-                    crop,
-                    target_crop: None,
-                    target: None,
-                    last_scan: None,
-                    remaining,
-                    range: FIND_RADIUS,
-                },
-                scope,
-            );
+        "farm" => {
+            if args
+                .first()
+                .is_some_and(|value| value == "range" || value.parse::<i32>().is_ok())
+            {
+                let params = if args[0] == "range" { &args[1..] } else { args };
+                if let (Some((crop, radius)), Some(center)) =
+                    (farm_range_arguments(params), current)
+                {
+                    start_farm(crop, None, Some(farm::Field::new(center, radius)), scope);
+                }
+            } else if let Some((crop, count)) = farm_arguments(args) {
+                start_farm(crop, count, None, scope);
+            }
         }
         "portal" if args.len() == 3 => {
             let Some(target) = parse_position(args) else {
@@ -4062,35 +4062,52 @@ fn mine_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
 
 fn farm_arguments(args: &[String]) -> Option<(String, Option<u32>)> {
     match args {
-        [] => Some(("*".to_owned(), None)),
-        [crop] => crop
-            .parse::<u32>()
-            .ok()
-            .filter(|count| *count > 0)
-            .map_or_else(
-                || Some((crop.clone(), None)),
-                |count| Some(("*".to_owned(), Some(count))),
-            ),
-        [crop, count] => {
-            if let Some(count) = count.parse::<u32>().ok().filter(|count| *count > 0) {
-                return Some((crop.clone(), Some(count)));
-            }
-            if let Some(count) = crop.parse::<u32>().ok().filter(|count| *count > 0) {
-                return Some(("*".to_owned(), Some(count)));
-            }
-            None
+        [] => Some(("*".into(), None)),
+        [crop]
+            if matches!(crop.as_str(), "*" | "all") || observation::crop_spec(crop).is_some() =>
+        {
+            Some((crop.clone(), None))
+        }
+        [crop, count]
+            if matches!(crop.as_str(), "*" | "all") || observation::crop_spec(crop).is_some() =>
+        {
+            Some((
+                crop.clone(),
+                Some(count.parse().ok().filter(|n: &u32| *n > 0)?),
+            ))
         }
         _ => None,
     }
 }
 
+fn start_farm(
+    crop: String,
+    remaining: Option<u32>,
+    field: Option<farm::Field>,
+    scope: Option<u128>,
+) {
+    begin_task_for_scope(
+        ActiveTask::Farm {
+            crop,
+            target_crop: None,
+            target: None,
+            last_scan: None,
+            remaining,
+            field,
+        },
+        scope,
+    );
+}
+
+fn farm_radius(value: &str) -> Option<i32> {
+    value.parse().ok().filter(|r| (1..=128).contains(r))
+}
+
 fn farm_range_arguments(args: &[String]) -> Option<(String, i32)> {
-    let range = args.first()?.parse::<i32>().ok()?;
-    if !(1..=128).contains(&range) {
-        return None;
-    }
+    let range = farm_radius(args.first()?)?;
     let crop = args.get(1).cloned().unwrap_or_else(|| "*".to_owned());
-    (args.len() <= 2).then_some((crop, range))
+    (args.len() <= 2 && (crop == "*" || crop == "all" || observation::crop_spec(&crop).is_some()))
+        .then_some((crop, range))
 }
 
 fn should_sprint(settings: &NavigationSettings, delta: [f64; 3]) -> bool {
@@ -4759,18 +4776,12 @@ mod tests {
     #[test]
     fn farm_discovers_supported_crops_when_crop_is_omitted() {
         assert_eq!(farm_arguments(&[]), Some(("*".to_owned(), None)));
-        assert_eq!(
-            farm_arguments(&["3".to_owned()]),
-            Some(("*".to_owned(), Some(3)))
-        );
+        assert_eq!(farm_arguments(&["3".to_owned()]), None);
         assert_eq!(
             farm_arguments(&["wheat".to_owned(), "3".to_owned()]),
             Some(("wheat".to_owned(), Some(3)))
         );
-        assert_eq!(
-            farm_arguments(&["3".to_owned(), "wheat".to_owned()]),
-            Some(("*".to_owned(), Some(3)))
-        );
+        assert_eq!(farm_arguments(&["3".to_owned(), "wheat".to_owned()]), None);
     }
 
     #[test]
@@ -5251,7 +5262,7 @@ mod tests {
             target: Some(Position { x: 1, y: 2, z: 3 }),
             last_scan: Some(Instant::now()),
             remaining: Some(2),
-            range: FIND_RADIUS,
+            field: None,
         }));
         finish_block_task();
         assert!(matches!(

@@ -204,6 +204,26 @@ impl Collection {
         })
     }
 
+    fn matches(&self, name: &str) -> io::Result<Vec<(String, Position)>> {
+        let key = self.key(name);
+        if self.name(&key) != Some(name) {
+            return Ok(Vec::new());
+        }
+        self.read(|entries| {
+            if let Some(&pos) = entries.get(&key) {
+                return vec![(name.to_owned(), pos)];
+            }
+            entries
+                .iter()
+                .filter_map(|(key, &position)| {
+                    let full = self.name(key)?;
+                    let (tag, short) = full.split_once('/')?;
+                    (tag == name || short == name).then(|| (full.to_owned(), position))
+                })
+                .collect()
+        })
+    }
+
     pub(super) fn command(
         &self,
         name: &str,
@@ -219,6 +239,34 @@ impl Collection {
                 None => return Ok(None),
             },
         };
+        if name == "farm" {
+            let radius = super::farm_radius(action);
+            let [selector] = names else { return Ok(None) };
+            if let Some(radius) = radius {
+                let matches = self.matches(selector)?;
+                if let [(_, position)] = matches.as_slice() {
+                    super::start_farm(
+                        "*".into(),
+                        None,
+                        Some(super::farm::Field::new(*position, radius)),
+                        self.player,
+                    );
+                } else if matches.is_empty() {
+                    return Ok(Some(none()));
+                } else {
+                    let names = matches
+                        .into_iter()
+                        .map(|(key, _)| key)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Ok(Some(waypoint_text(
+                        "sextant.waypoints.list",
+                        vec![Text::literal(&names)],
+                    )));
+                }
+            }
+            return Ok(None);
+        }
         if action == "list" && names.len() <= 1 {
             let list = self.read(|entries| {
                 entries
@@ -274,19 +322,7 @@ impl Collection {
             }
             "delete" => self.edit(|entries| entries.remove(&key).is_some())?,
             "go" | "goal" | "goto" | "info" => {
-                let matches = self.read(|entries| {
-                    if let Some(&pos) = entries.get(&key) {
-                        return vec![(name.clone(), pos)];
-                    }
-                    entries
-                        .iter()
-                        .filter_map(|(key, &position)| {
-                            let full = self.name(key)?;
-                            let (tag, short) = full.split_once('/')?;
-                            (tag == name || short == name).then(|| (full.to_owned(), position))
-                        })
-                        .collect()
-                })?;
+                let matches = self.matches(&name)?;
                 if matches.len() > 1 {
                     let mut choices = Text::literal("");
                     for (key, pos) in matches {
@@ -500,6 +536,7 @@ fn read_file(path: &Path) -> io::Result<Entries> {
 pub(super) fn handles(name: &str, args: &[String], current: Option<Position>) -> bool {
     match name {
         "waypoint" | "waypoints" | "wp" => true,
+        "farm" => args.len() == 2 && super::farm_radius(&args[0]).is_some(),
         "home" | "sethome" => args.len() <= 1,
         "goto" | "go" => args.len() == 1 && super::parse_coordinate_goal(args, current).is_none(),
         _ => false,

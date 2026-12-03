@@ -94,7 +94,7 @@ Use `#set buildSubstitutes stone->bricks,andesite` to prefer bricks and use ande
 `litematica` and `schematica` accept JSON, Sponge schematic, and gzip-compressed `.litematic` files through their
 compatibility spellings. Litematic regions, block-state properties, negative region sizes, and packed palette data
 are decoded into the same validated placement stream.
-`farm [crop] [count]` finds a mature supported vanilla crop, discovering the nearest supported crop when the crop is omitted. `farm range <blocks> [crop]` bounds that scan to the requested loaded-world radius. It includes overworld crops, nether wart, stems, torchflowers,
+`farm [crop] [count]` finds a mature supported vanilla crop, discovering the nearest supported crop when the crop is omitted. Use `#farm 8` to harvest mature crops within eight blocks of your starting position. Use `#farm 8 orchard` to center the field on a saved waypoint. A tagged name such as `user/orchard` selects an exact match. The radius (1–128 blocks) includes the boundary and stays fixed as you walk. `farm range <radius> [crop]` applies the same boundary to a particular crop. It includes overworld crops, nether wart, stems, torchflowers,
 pitcher crops, and sweet berries, harvests it through the player destroy path, collects the drop into inventory, and
 replants it from a matching seed or crop item when available. An omitted count repeats
 until stopped. `craft <item>` uses
@@ -179,6 +179,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

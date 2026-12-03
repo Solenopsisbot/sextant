@@ -308,29 +308,13 @@ pub(crate) fn find_mature_crop_matching(
     crop: &str,
     allowed: impl Fn(&str) -> bool,
 ) -> Option<Position> {
-    let requested = crop.strip_prefix("minecraft:").unwrap_or(crop);
     let mut nearest = None;
     let mut nearest_distance = i64::MAX;
     for x in center.x - radius..=center.x + radius {
         for y in center.y - radius..=center.y + radius {
             for z in center.z - radius..=center.z + radius {
                 let position = Position { x, y, z };
-                let Some(actual) = level.block(host, [x, y, z]) else {
-                    continue;
-                };
-                let Some(id) = actual.id(host) else {
-                    continue;
-                };
-                if !allowed(id) {
-                    continue;
-                }
-                let Some((_block, maximum_age, _seed)) = mature_crop_spec(requested, id) else {
-                    continue;
-                };
-                let age = level
-                    .block_property(host, [x, y, z], "age")
-                    .and_then(|value| value.parse::<u8>().ok());
-                if age != Some(maximum_age) {
+                if !is_mature_crop(host, level, position, crop, &allowed) {
                     continue;
                 }
                 let distance = i64::from((x - center.x).abs())
@@ -344,6 +328,27 @@ pub(crate) fn find_mature_crop_matching(
         }
     }
     nearest
+}
+
+pub(super) fn is_mature_crop(
+    host: &dyn Host,
+    level: LevelRef,
+    position: Position,
+    crop: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> bool {
+    let pos = [position.x, position.y, position.z];
+    let Some(id) = level.block(host, pos).and_then(|block| block.id(host)) else {
+        return false;
+    };
+    let Some((_, age, _)) = mature_crop_spec(crop, id) else {
+        return false;
+    };
+    allowed(id)
+        && level
+            .block_property(host, pos, "age")
+            .and_then(|value| value.parse::<u8>().ok())
+            == Some(age)
 }
 
 /// Returns the canonical crop block, mature age, and planting item for a supported vanilla crop.
