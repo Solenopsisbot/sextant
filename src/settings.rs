@@ -366,6 +366,10 @@ pub struct NavigationSettings {
     pub do_death_waypoints: bool,
     #[serde(rename = "chunkCaching")]
     pub chunk_caching: bool,
+    #[serde(rename = "minYLevelWhileMining")]
+    pub min_y_level_while_mining: i32,
+    #[serde(rename = "maxYLevelWhileMining")]
+    pub max_y_level_while_mining: i32,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
@@ -469,6 +473,8 @@ impl Default for NavigationSettings {
             do_bed_waypoints: true,
             do_death_waypoints: true,
             chunk_caching: true,
+            min_y_level_while_mining: 0,
+            max_y_level_while_mining: 2031,
             legit_mine: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
@@ -815,6 +821,12 @@ impl NavigationSettings {
             "doBedWaypoints" => Some(SettingValue::Bool(self.do_bed_waypoints)),
             "doDeathWaypoints" => Some(SettingValue::Bool(self.do_death_waypoints)),
             "chunkCaching" => Some(SettingValue::Bool(self.chunk_caching)),
+            "minYLevelWhileMining" => {
+                Some(SettingValue::Number(self.min_y_level_while_mining.into()))
+            }
+            "maxYLevelWhileMining" => {
+                Some(SettingValue::Number(self.max_y_level_while_mining.into()))
+            }
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "maxFallHeightNoWater" => Some(SettingValue::Number(self.max_fall_height as f64)),
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
@@ -1107,12 +1119,19 @@ impl NavigationSettings {
             {
                 self.world_exploring_chunk_offset = value as i32
             }
-            ("axisHeight", SettingValue::Number(value))
-                if value.is_finite()
-                    && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
-                    && value.fract() == 0.0 =>
+            (
+                name @ ("axisHeight" | "minYLevelWhileMining" | "maxYLevelWhileMining"),
+                SettingValue::Number(value),
+            ) if value.is_finite()
+                && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
+                && value.fract() == 0.0 =>
             {
-                self.axis_height = value as i32
+                let field = match name {
+                    "minYLevelWhileMining" => &mut self.min_y_level_while_mining,
+                    "maxYLevelWhileMining" => &mut self.max_y_level_while_mining,
+                    _ => &mut self.axis_height,
+                };
+                *field = value as i32
             }
             (name, _) if self.get(name).is_some() => return Err(SettingError::InvalidValue),
             _ => return Err(SettingError::Unknown),
@@ -1223,6 +1242,8 @@ const SETTING_NAMES: &[&str] = &[
     "doDeathWaypoints",
     "chunkCaching",
     "legitMine",
+    "minYLevelWhileMining",
+    "maxYLevelWhileMining",
     "maxFallHeightNoWater",
     "maxSearchNodes",
     "followRadius",

@@ -1723,6 +1723,16 @@ fn resolve_find_task(
                 stop_navigation_for_scope(scope);
                 return;
             }
+            if search.target.is_some_and(|target| {
+                level.height(host).is_none_or(|bounds| {
+                    !observation::mining_heights(bounds, &live_settings()).contains(&target.y)
+                })
+            }) {
+                search.target = None;
+                search.last_scan = None;
+                ACTIVE_GOAL.set(None);
+                stop_navigation_for_scope(scope);
+            }
             // A mined floor can disappear before navigation reports arrival again.
             if let Some(target) = search.target
                 && block_id_at(host, level, target)
@@ -1817,8 +1827,12 @@ fn resolve_find_task(
                             .filter(|id| !settings.can_break(id))
                             .map(|id| observation::block_key(id).to_owned()),
                     );
+                    let Some(bounds) = level.height(host) else {
+                        return;
+                    };
                     SearchMode::Mine {
                         exposed: settings.legit_mine,
+                        heights: observation::mining_heights(bounds, &settings),
                     }
                 } else {
                     SearchMode::Find

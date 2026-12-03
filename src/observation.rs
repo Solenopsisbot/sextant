@@ -43,13 +43,26 @@ pub fn find_block(
         blacklist,
         SearchMode::Mine {
             exposed: legit_mine,
+            heights: i32::MIN..=i32::MAX,
         },
     )
 }
 
 pub(crate) enum SearchMode {
-    Mine { exposed: bool },
+    Mine {
+        exposed: bool,
+        heights: std::ops::RangeInclusive<i32>,
+    },
     Find,
+}
+
+pub(crate) fn mining_heights(
+    (bottom, height): (i32, i32),
+    settings: &NavigationSettings,
+) -> std::ops::RangeInclusive<i32> {
+    let min = bottom.saturating_add(settings.min_y_level_while_mining.max(0));
+    let top = bottom.saturating_add(height.saturating_sub(1));
+    min..=top.min(settings.max_y_level_while_mining)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,9 +143,15 @@ impl BlockSearch {
                 p,
             )
         };
+        let mut low = center.y.saturating_sub(radius);
+        let mut high = center.y.saturating_add(radius);
+        if let SearchMode::Mine { heights, .. } = &mode {
+            low = low.max(*heights.start());
+            high = high.min(*heights.end());
+        }
         let mut best = None;
         for x in center.x.saturating_sub(radius)..=center.x.saturating_add(radius) {
-            for y in center.y.saturating_sub(radius)..=center.y.saturating_add(radius) {
+            for y in low..=high {
                 for z in center.z.saturating_sub(radius)..=center.z.saturating_add(radius) {
                     let pos = Position { x, y, z };
                     let Some(id) = level.block(host, [x, y, z]).and_then(|b| b.id(host)) else {
@@ -144,7 +163,7 @@ impl BlockSearch {
                     if let Some(candidates) = &mut vein {
                         candidates.insert(pos);
                     } else if !self.rejected.contains(&pos)
-                        && (!matches!(mode, SearchMode::Mine { exposed: true })
+                        && (!matches!(mode, SearchMode::Mine { exposed: true, .. })
                             || has_known_air_face(host, level, pos))
                     {
                         let candidate = rank(pos);
