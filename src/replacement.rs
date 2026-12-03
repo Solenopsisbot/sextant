@@ -1,0 +1,98 @@
+//! Restrict a selection build to matching source block states.
+use std::sync::Arc;
+
+use mod_api::prelude::BlockStatesHost;
+use mod_api::{BlockKey, BlockState, Host, HostBlockStates, StateConstraint, Text};
+
+use crate::{Position, localized_text, selections, start_selection_cells};
+
+#[derive(Debug)]
+struct Source {
+    block: BlockKey,
+    constraints: Vec<StateConstraint>,
+}
+
+impl Source {
+    fn parse(host: &dyn Host, text: &str) -> Option<Self> {
+        // Parse with the same registry and property validation used by /setblock.
+        let block = BlockStatesHost::block_state_id(host, text)?.block();
+        let mut constraints = Vec::new();
+        if let Some((_, suffix)) = text.split_once('[') {
+            for pair in suffix
+                .strip_suffix(']')?
+                .split(',')
+                .filter(|s| !s.is_empty())
+            {
+                let (name, value) = pair.split_once('=')?;
+                constraints.push(StateConstraint::new(name, value));
+            }
+        }
+        Some(Self { block, constraints })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Replacement {
+    sources: Arc<[Source]>,
+    pub(super) digging: Option<Position>,
+}
+
+impl Replacement {
+    pub(super) fn accepts(
+        &self,
+        host: &dyn Host,
+        pos: Position,
+        actual: BlockState,
+        empty: bool,
+    ) -> bool {
+        // Breaking and placing span ticks. Recognize the air left by this edit,
+        // while checking a new occupant against the original source selectors.
+        (empty && self.digging == Some(pos))
+            || self.sources.iter().any(|s| {
+                s.block == actual.block()
+                    && (s.constraints.is_empty()
+                        || host.block_states().matches(actual, s.block, &s.constraints)
+                            == Some(Ok(true)))
+            })
+    }
+}
+
+pub(super) fn handles(name: &str, args: &[String]) -> bool {
+    matches!(name, "sel" | "selection" | "s")
+        && matches!(args.first().map(String::as_str), Some("replace" | "r"))
+}
+
+pub(super) fn start(host: &dyn Host, scope: Option<u128>, args: &[String]) -> Result<(), Text> {
+    // The native command's greedy text argument and chat/API argument arrays
+    // use the same grammar: one or more source selectors, then a destination.
+    let mut blocks = args
+        .iter()
+        .skip(1)
+        .flat_map(|v| v.split_whitespace())
+        .collect::<Vec<_>>();
+    let Some(destination) = blocks.pop().filter(|_| !blocks.is_empty()) else {
+        return Err(localized_text("sextant.replace.usage", vec![]));
+    };
+    let invalid = |name: &str| localized_text("sextant.replace.invalid", vec![Text::literal(name)]);
+    BlockStatesHost::block_state_id(host, destination).ok_or_else(|| invalid(destination))?;
+    let sources = blocks
+        .into_iter()
+        .map(|v| Source::parse(host, v).ok_or_else(|| invalid(v)))
+        .collect::<Result<Arc<[_]>, _>>()?;
+    let regions = selections::regions(scope);
+    if regions.is_empty() {
+        return Err(localized_text("sextant.selection.none", vec![]));
+    }
+    let cells = selections::positions(&regions, "set", "y")
+        .ok_or_else(|| localized_text("sextant.replace.size", vec![]))?;
+    start_selection_cells(
+        scope,
+        cells,
+        destination,
+        Some(Replacement {
+            sources,
+            digging: None,
+        }),
+    );
+    Ok(())
+}

@@ -75,6 +75,8 @@ can track the nearest entity matching any of several registry types.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
 selections through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,
 and `sel hcylinder` generate bounded solid or hollow shape tasks inside each cuboid.
+Use `#sel replace dirt grass_block bricks` to replace dirt and grass blocks with bricks in all completed selections. `#sel r` is the short form. A bare source ID matches every state of that block. A source such as `oak_log[axis=x]` matches only the listed properties. The last argument is the destination, which may also include properties or be air. Replacement uses the builder’s inventory, breaking, and placement settings.
+
 Use `#sel copy` (or `#sel cp`) to copy all completed cuboids relative to your feet. Move to a new anchor and run `#sel paste` (or `#sel p`). Both commands also accept three absolute or `~` coordinates. For example, `#sel paste ~8 ~ ~` places the snapshot eight blocks east of where a paste at your feet would go. Copy captures block states and air from loaded blocks. Overlapping cells are copied once and gaps between cuboids are skipped. Paste uses the builder’s normal placement, inventory and breaking rules. Each player keeps a clipboard until disconnect. A failed copy preserves the previous snapshot. Container inventories and entities are outside the copied block states.
 
 `sel expand`, `sel contract`, and `sel shift` take `all`, `oldest`, or `newest` (short forms `a`, `o`, `n`), a direction, and a distance. For example, `#sel contract newest east 2` moves the west face of the newest cuboid two blocks east. Omitting the selector applies the transform to all cuboids. `#sel undo` cancels a pending first corner or reopens the latest cuboid so you can choose its second corner again. `#sel clear` discards every selection. `#sel cleararea` builds air inside the selected cells.
@@ -193,6 +195,7 @@ python3 tools/test_column_crops.py --client /path/to/sunrise-client --resources 
 python3 tools/test_replant.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_replace.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources

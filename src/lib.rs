@@ -21,6 +21,7 @@ mod mining;
 pub mod navigation;
 pub mod observation;
 pub mod planner;
+mod replacement;
 mod selections;
 pub mod server;
 pub mod settings;
@@ -136,6 +137,7 @@ enum ActiveTask {
     },
     Build {
         placements: Arc<[BuildPlacement]>,
+        replacement: Option<replacement::Replacement>,
         index: usize,
     },
     Surface {
@@ -725,6 +727,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
             }
+            RequestKind::Command { name, args } if replacement::handles(&name, &args) => {
+                if let Err(text) = replacement::start(client, None, &args) {
+                    let _ = client.chat_line(text);
+                }
+            }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(client, event.player, None, &args);
                 let _ = client.chat_line(text);
@@ -876,7 +883,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             } else {
                 dig_client_block(client, event.player, position, previous_dig);
             }
-        } else if let Some(placement) = active_build_target() {
+        } else if let Some((placement, replacement)) = active_build_target() {
             if let Some(level) = level {
                 let pos = placement.position;
                 let settings = navigation_settings();
@@ -886,6 +893,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     &placement,
                     &settings,
                     Supply::Client(event.player),
+                    replacement.as_ref(),
                 ) {
                     CellAction::Skip => {
                         ACTIVE_GOAL.set(None);
@@ -904,6 +912,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                             .and_then(|eye| building::break_point(client, level, eye, pos))
                         {
                             dig_client_block_at(client, event.player, pos, point, previous_dig);
+                            if CLIENT_DIG_TARGET.get() == Some(pos) {
+                                remember_replacement_dig(pos);
+                            }
                         }
                         ACTIVE_GOAL.set(None);
                     }
@@ -1263,6 +1274,11 @@ fn tick_server_player_inner(
             RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
                 apply_server_render(server, event.player);
             }
+            RequestKind::Command { name, args } if replacement::handles(&name, &args) => {
+                if let Err(text) = replacement::start(server, Some(player_id), &args) {
+                    let _ = event.player.tell(server, text);
+                }
+            }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(server, event.player, Some(player_id), &args);
                 let _ = event.player.tell(server, text);
@@ -1417,13 +1433,14 @@ fn tick_server_player_inner(
             } else {
                 false
             }
-        } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
+        } else if let (Some((placement, filter)), Some(level)) = (build.as_ref(), level) {
             match building::cell_action(
                 server,
                 level,
                 placement,
                 &navigation_settings(),
                 Supply::Server(event.player),
+                filter.as_ref(),
             ) {
                 CellAction::Skip => true,
                 CellAction::Edit { from, .. } if from != block_position(current) => {
@@ -1448,6 +1465,7 @@ fn tick_server_player_inner(
                     BreakResult::Denied => true,
                     BreakResult::Waiting => false,
                     BreakResult::Broken => {
+                        remember_replacement_dig(placement.position);
                         ACTIVE_GOAL.set(None);
                         false
                     }
@@ -1458,7 +1476,7 @@ fn tick_server_player_inner(
                 }
             }
         } else {
-            true
+            build.is_none()
         };
         if complete {
             let _ = entity.set_sprinting(server, false);
@@ -1581,7 +1599,9 @@ fn resolve_find_task(
     if let Some(goal) = ACTIVE_GOAL.get() {
         let task = task_slot.borrow();
         let loaded_destination = match task.as_ref() {
-            Some(ActiveTask::Build { placements, index }) => {
+            Some(ActiveTask::Build {
+                placements, index, ..
+            }) => {
                 placements.get(*index).is_some_and(|cell| {
                     let pos = cell.position;
                     // A build stance is always outside the cell. An exact goal here
@@ -1820,7 +1840,11 @@ fn resolve_find_task(
             }
             current_block
         }
-        ActiveTask::Build { placements, index } => {
+        ActiveTask::Build {
+            placements,
+            index,
+            replacement,
+        } => {
             // Skip a bounded run of satisfied cells so large air volumes cost
             // neither a tick per cell nor an unbounded full-volume scan.
             let start = *index;
@@ -1838,7 +1862,14 @@ fn resolve_find_task(
                 } else {
                     Supply::Client(actor)
                 };
-                let action = building::cell_action(host, level, placement, &settings, supply);
+                let action = building::cell_action(
+                    host,
+                    level,
+                    placement,
+                    &settings,
+                    supply,
+                    replacement.as_ref(),
+                );
                 match action {
                     CellAction::Skip => *index += 1,
                     CellAction::Unloaded => break placement.position,
@@ -2081,10 +2112,27 @@ fn tick_client_planting(
     Some(step)
 }
 
-fn active_build_target() -> Option<BuildPlacement> {
-    match &*active_task().borrow() {
-        Some(ActiveTask::Build { placements, index }) => placements.get(*index).cloned(),
-        _ => None,
+fn active_build_target() -> Option<(BuildPlacement, Option<replacement::Replacement>)> {
+    let slot = active_task();
+    let task = slot.borrow();
+    let ActiveTask::Build {
+        placements,
+        index,
+        replacement,
+    } = task.as_ref()?
+    else {
+        return None;
+    };
+    Some((placements.get(*index)?.clone(), replacement.clone()))
+}
+
+fn remember_replacement_dig(position: Position) {
+    if let Some(ActiveTask::Build {
+        replacement: Some(filter),
+        ..
+    }) = active_task().borrow_mut().as_mut()
+    {
+        filter.digging = Some(position);
     }
 }
 
@@ -2153,7 +2201,10 @@ fn place_build_block(
 fn advance_build_task() {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
-    let Some(ActiveTask::Build { placements, index }) = task.as_mut() else {
+    let Some(ActiveTask::Build {
+        placements, index, ..
+    }) = task.as_mut()
+    else {
         return;
     };
     *index = index.saturating_add(1);
@@ -3125,6 +3176,7 @@ fn queue_blueprint(
         begin_task_for_scope(
             ActiveTask::Build {
                 placements: placements.into(),
+                replacement: None,
                 index: 0,
             },
             scope,
@@ -3529,6 +3581,15 @@ fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str, axis: &st
     if cells.is_empty() {
         return;
     }
+    start_selection_cells(scope, cells, block, None);
+}
+
+fn start_selection_cells(
+    scope: Option<u128>,
+    cells: Vec<Position>,
+    block: &str,
+    replacement: Option<replacement::Replacement>,
+) {
     let placements = cells
         .into_iter()
         .map(|position| BuildPlacement {
@@ -3539,6 +3600,7 @@ fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str, axis: &st
     begin_task_for_scope(
         ActiveTask::Build {
             placements,
+            replacement,
             index: 0,
         },
         scope,

@@ -76,6 +76,7 @@ pub(super) fn cell_action(
     placement: &super::BuildPlacement,
     settings: &NavigationSettings,
     supply: Supply,
+    replacement: Option<&crate::replacement::Replacement>,
 ) -> CellAction {
     let wanted = placement
         .block
@@ -93,6 +94,9 @@ pub(super) fn cell_action(
         return CellAction::Unloaded;
     };
     let empty = observation::is_air_id(existing);
+    if replacement.is_some_and(|filter| !filter.accepts(host, placement.position, actual, empty)) {
+        return CellAction::Skip;
+    }
     if (settings.build_ignore_existing && !empty)
         || (settings.ok_if_water && existing == "minecraft:water")
     {
