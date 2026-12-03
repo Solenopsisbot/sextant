@@ -525,6 +525,21 @@ fn select_stance(
         .or_else(|| (!failed.contains(&above)).then_some(above))
 }
 
+// The walking surface of these blocks is just below the next grid layer.
+pub(crate) fn soil_height(host: &dyn Host, level: LevelRef, position: Position) -> Option<f64> {
+    let at = [position.x, position.y, position.z];
+    let block = level.block(host, at)?;
+    if !matches!(
+        block.id(host)?,
+        "minecraft:farmland" | "minecraft:soul_sand"
+    ) {
+        return None;
+    }
+    level
+        .block_floor_height(host, at)
+        .filter(|height| matches!(height, 0.9375 | 0.875))
+}
+
 pub(crate) fn walk_tile(
     host: &dyn Host,
     level: LevelRef,
@@ -643,6 +658,15 @@ impl<'a> WalkTerrain<'a> {
         }
         match level.block_floor_height(host, [position.x, position.y, position.z]) {
             Some(0.0) => Tile::Open,
+            Some(height)
+                if height < 0.0
+                    && position
+                        .offset(0, -1, 0)
+                        .and_then(|soil| soil_height(host, level, soil))
+                        .is_some() =>
+            {
+                Tile::LowStep
+            }
             Some(f64::NEG_INFINITY)
                 if self.bridges
                     && position.offset(0, -1, 0).is_some_and(|below| {

@@ -151,7 +151,7 @@ impl std::fmt::Display for Goal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     Open,
-    /// A passable cell with a bed or bottom slab under the player’s feet.
+    /// A walkable cell on a partial-height surface, including beds, slabs and planting soil.
     LowStep,
     Air,
     /// Clear body space with a known empty cell for a new supporting block.

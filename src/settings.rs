@@ -215,6 +215,10 @@ pub struct NavigationSettings {
     pub blacklist_closest_on_failure: bool,
     #[serde(rename = "mineDropLoiterDurationMSThanksLouca")]
     pub mine_drop_loiter_ms: u64,
+    #[serde(rename = "replantCrops")]
+    pub replant_crops: bool,
+    #[serde(rename = "replantNetherWart")]
+    pub replant_nether_wart: bool,
     #[serde(rename = "doBedWaypoints")]
     pub do_bed_waypoints: bool,
     #[serde(rename = "doDeathWaypoints")]
@@ -290,6 +294,8 @@ impl Default for NavigationSettings {
             allow_lava: false,
             blacklist_closest_on_failure: true,
             mine_drop_loiter_ms: 250,
+            replant_crops: true,
+            replant_nether_wart: false,
             do_bed_waypoints: true,
             do_death_waypoints: true,
             legit_mine: false,
@@ -459,6 +465,8 @@ impl NavigationSettings {
             "mineDropLoiterDurationMSThanksLouca" => {
                 Some(SettingValue::Number(self.mine_drop_loiter_ms as f64))
             }
+            "replantCrops" => Some(SettingValue::Bool(self.replant_crops)),
+            "replantNetherWart" => Some(SettingValue::Bool(self.replant_nether_wart)),
             "doBedWaypoints" => Some(SettingValue::Bool(self.do_bed_waypoints)),
             "doDeathWaypoints" => Some(SettingValue::Bool(self.do_death_waypoints)),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
@@ -556,6 +564,8 @@ impl NavigationSettings {
             {
                 self.mine_drop_loiter_ms = n as u64
             }
+            ("replantCrops", SettingValue::Bool(value)) => self.replant_crops = value,
+            ("replantNetherWart", SettingValue::Bool(value)) => self.replant_nether_wart = value,
             ("doBedWaypoints", SettingValue::Bool(value)) => self.do_bed_waypoints = value,
             ("doDeathWaypoints", SettingValue::Bool(value)) => self.do_death_waypoints = value,
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
@@ -660,6 +670,8 @@ const SETTING_NAMES: &[&str] = &[
     "allowLava",
     "blacklistClosestOnFailure",
     "mineDropLoiterDurationMSThanksLouca",
+    "replantCrops",
+    "replantNetherWart",
     "doBedWaypoints",
     "doDeathWaypoints",
     "legitMine",

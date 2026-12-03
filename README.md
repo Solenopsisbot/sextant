@@ -96,7 +96,7 @@ compatibility spellings. Litematic regions, block-state properties, negative reg
 are decoded into the same validated placement stream.
 `farm [crop] [count]` finds a mature supported vanilla crop, discovering the nearest supported crop when the crop is omitted. Use `#farm 8` to harvest mature crops within eight blocks of your starting position. Use `#farm 8 orchard` to center the field on a saved waypoint. A tagged name such as `user/orchard` selects an exact match. The radius (1–128 blocks) includes the boundary and stays fixed as you walk. `farm range <radius> [crop]` applies the same boundary to a particular crop. It includes overworld crops, nether wart, stems, torchflowers,
 pitcher crops, and sweet berries, harvests it through the player destroy path, collects the drop into inventory, and
-replants it from a matching seed or crop item when available. An omitted count repeats
+replants ordinary crops from a matching seed or crop item when available. Clients plant by aiming at the soil and using the selected seed. Planting uses the hotbar and includes main storage with `allowInventory`. Use `#set replantCrops false` for harvest only. Nether wart is harvested by default. To replant it on soul sand, keep `replantCrops` on and set `replantNetherWart true`. An omitted count repeats
 until stopped. `craft <item>` uses
 Sunrise's vanilla recipe transfer path in the open crafting screen, with an optional `all` argument for the
 shift-style maximum transfer.
@@ -179,6 +179,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_replant.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources

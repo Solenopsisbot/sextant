@@ -101,6 +101,7 @@ enum ActiveTask {
         last_scan: Option<Instant>,
         remaining: Option<u32>,
         field: Option<farm::Field>,
+        planting: Option<farm::Planting>,
     },
     Axis {
         step: [i32; 3],
@@ -771,6 +772,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
         return;
     }
     let level = event.player.level(client);
+    let collecting = match tick_client_planting(client, event.player, level) {
+        Some(farm::PlantStep::Wait) => {
+            set_client_sprint(client, false);
+            update_agent_state(current, [0.0; 3], None);
+            return;
+        }
+        Some(farm::PlantStep::Collect) => true,
+        _ => false,
+    };
     let rotation = event.player.entity().rotation(client);
     resolve_find_task(
         HostSide::Client(client),
@@ -824,8 +834,25 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 .flatten()
                 .unwrap_or([0.0; 3])
         };
-    if arrived {
-        if let Some((position, wanted)) = active_client_break_target() {
+    if arrived && !collecting {
+        if let (Some(level), Some((pos, crop))) = (level, active_farm_target()) {
+            if observation::is_mature_crop(client, level, pos, crop, |_| true) {
+                if navigation_settings().can_break(crop) {
+                    dig_client_block(client, event.player, pos, previous_dig);
+                } else {
+                    skip_denied_target();
+                }
+            } else if previous_dig == Some(pos)
+                && block_id_at(client, level, pos).is_some_and(observation::is_air_id)
+            {
+                if let Some(ActiveTask::Farm { planting, .. }) = active_task().borrow_mut().as_mut()
+                {
+                    *planting = Some(farm::Planting::new(level, pos, crop));
+                }
+            } else {
+                skip_denied_target();
+            }
+        } else if let Some((position, wanted)) = active_client_break_target() {
             if level.is_some_and(|level| {
                 client_target_is_gone(client, level, position, wanted.as_deref())
             }) {
@@ -890,15 +917,6 @@ fn active_client_break_target() -> Option<(Position, Option<String>)> {
         Some(ActiveTask::Mine { search, .. }) => search
             .target
             .map(|target| (target, Some(search.block.clone()))),
-        Some(ActiveTask::Farm {
-            crop,
-            target_crop,
-            target: Some(target),
-            ..
-        }) => {
-            let crop = target_crop.as_deref().unwrap_or(crop);
-            observation::crop_spec(crop).map(|(block, _, _)| (*target, Some(block.to_owned())))
-        }
         Some(ActiveTask::ClearArea {
             target: Some(target),
             ..
@@ -1360,7 +1378,15 @@ fn tick_server_player_inner(
         let mine = active_mine_target();
         let farm = active_farm_target();
         let build = active_build_target();
-        let complete = if let Some(block) = mine {
+        let stale_crop = farm.is_some_and(|(pos, crop)| {
+            level.is_none_or(|level| {
+                !observation::is_mature_crop(server, level, pos, crop, |_| true)
+            })
+        });
+        let complete = if stale_crop {
+            skip_denied_target();
+            false
+        } else if let Some(block) = mine {
             if let Some(level) = level {
                 match dig_server_block(
                     server,
@@ -1428,7 +1454,7 @@ fn tick_server_player_inner(
             let _ = entity.set_sprinting(server, false);
             set_server_jumping(server, entity, false);
             if let (Some((position, crop)), Some(level)) = (farm.as_ref(), level) {
-                replant_crop(server, level, event.player, *position, crop);
+                farm::replant_server(server, level, event.player, *position, crop);
             }
             ACTIVE_GOAL.set(None);
             if mine.is_some() {
@@ -1883,15 +1909,18 @@ fn finish_block_task() {
             target_crop,
             last_scan,
             remaining,
+            planting,
             ..
         }) => {
             if let Some(remaining) = remaining {
                 if *remaining <= 1 {
+                    ACTIVE_PATHING.set(false);
                     *task = None;
                     return;
                 }
                 *remaining -= 1;
             }
+            *planting = None;
             *target = None;
             *target_crop = None;
             *last_scan = None;
@@ -1970,67 +1999,44 @@ fn active_mine_target() -> Option<Position> {
     }
 }
 
-fn active_farm_target() -> Option<(Position, String)> {
+fn active_farm_target() -> Option<(Position, &'static str)> {
     match &*active_task().borrow() {
         Some(ActiveTask::Farm {
             crop,
             target_crop,
             target: Some(target),
             ..
-        }) => Some((*target, target_crop.as_deref().unwrap_or(crop).to_owned())),
+        }) => Some((
+            *target,
+            observation::crop_spec(target_crop.as_deref().unwrap_or(crop))?.0,
+        )),
         _ => None,
     }
 }
 
-fn replant_crop(
-    server: &mut dyn ServerHost,
-    level: LevelRef,
+fn tick_client_planting(
+    client: &mut dyn ClientHost,
     player: mod_api::PlayerRef,
-    position: Position,
-    crop: &str,
-) {
-    let Some((block, _maximum_age, seed)) = observation::crop_spec(crop) else {
-        return;
+    level: Option<LevelRef>,
+) -> Option<farm::PlantStep> {
+    let task_slot = active_task();
+    let mut task = task_slot.borrow_mut();
+    let Some(ActiveTask::Farm {
+        planting: Some(plot),
+        ..
+    }) = task.as_mut()
+    else {
+        return None;
     };
-    let Some((slot, stack)) = find_seed_slot(server, player, seed) else {
-        return;
-    };
-    let state_name = format!("minecraft:{block}[age=0]");
-    let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(server, &state_name) else {
-        return;
-    };
-    let Ok(true) = level.set_block(
-        server,
-        [position.x, position.y, position.z],
-        state,
-        mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS,
-    ) else {
-        return;
-    };
-    let replacement = if stack.count() > 1 {
-        let mut stack = stack;
-        if stack.set_count(stack.count() - 1).is_err() {
-            return;
-        }
-        Some(stack)
-    } else {
-        None
-    };
-    let _ = player.set_inventory_slot(server, slot, replacement);
-}
-
-fn find_seed_slot(
-    server: &mut dyn ServerHost,
-    player: mod_api::PlayerRef,
-    seed: &str,
-) -> Option<(u32, mod_api::ItemStack)> {
-    player.with_inventory(server, |inventory| {
-        inventory.iter().find_map(|(slot, stack)| {
-            let id = stack.item().id(server)?;
-            let id = id.strip_prefix("minecraft:").unwrap_or(id);
-            (id == seed).then(|| Some((slot, stack.project()?)))?
-        })
-    })?
+    let step = plot.tick(client, player, level);
+    if matches!(step, farm::PlantStep::Collect) {
+        ACTIVE_GOAL.set(Some(plot.position.into()));
+    } else if matches!(step, farm::PlantStep::Done) {
+        drop(task);
+        ACTIVE_GOAL.set(None);
+        finish_block_task();
+    }
+    Some(step)
 }
 
 fn active_build_target() -> Option<BuildPlacement> {
@@ -2328,7 +2334,13 @@ fn planned_step(
         };
     };
     let grounded = player.entity().on_ground(host) == Some(true);
-    let current_block = if client_placement && grounded {
+    let standing_on_soil = grounded
+        && current[1] - f64::from(current_block.y) >= 0.875
+        && observation::soil_height(host, level, current_block)
+            .is_some_and(|height| (f64::from(current_block.y) + height - current[1]).abs() < 0.001);
+    let current_block = if standing_on_soil {
+        current_block.offset(0, 1, 0).unwrap_or(current_block)
+    } else if client_placement && grounded {
         bridge::supported_origin(host, level, current, current_block)
     } else {
         current_block
@@ -2419,9 +2431,12 @@ fn planned_step(
         },
         NavigationStep::Arrived => {
             let mut relative = current;
-            if terrain.tile(current_block) == Tile::LowStep {
+            if standing_on_soil {
+                relative[1] = f64::from(current_block.y);
+            } else if terrain.tile(current_block) == Tile::LowStep {
                 relative[1] -= level
                     .block_floor_height(host, [current_block.x, current_block.y, current_block.z])
+                    .filter(|h| h.is_finite())
                     .unwrap_or(0.0);
             }
             if let Goal::Toward(Coordinates::Height { y }) = target {
@@ -4093,6 +4108,7 @@ fn start_farm(
             target: None,
             last_scan: None,
             remaining,
+            planting: None,
             field,
         },
         scope,
@@ -5263,6 +5279,7 @@ mod tests {
             last_scan: Some(Instant::now()),
             remaining: Some(2),
             field: None,
+            planting: None,
         }));
         finish_block_task();
         assert!(matches!(

@@ -1,5 +1,7 @@
 //! A bounded farm stays anchored as the player moves between crops.
-use mod_api::{Host, LevelRef};
+use mod_api::{
+    BlockFace, ClientHost, CrosshairTarget, Host, HostTransaction, LevelRef, PlayerRef, ServerHost,
+};
 use std::sync::Arc;
 
 use crate::{Position, observation, settings::NavigationSettings};
@@ -110,6 +112,169 @@ pub(super) enum Scan {
     Found(Position),
     Pending,
     Exhausted,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Planting {
+    level: LevelRef,
+    pub position: Position,
+    crop: &'static str,
+    ticks: u8,
+}
+
+pub(super) enum PlantStep {
+    Wait,
+    Collect,
+    Done,
+}
+
+fn can_plant(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: Position,
+    crop: &str,
+    settings: &NavigationSettings,
+) -> bool {
+    if !settings.replant_crops || crop == "nether_wart" && !settings.replant_nether_wart {
+        return false;
+    }
+    let soil = match crop {
+        "nether_wart" => "minecraft:supports_nether_wart",
+        "melon_stem" | "pumpkin_stem" => "minecraft:supports_stem_crops",
+        "sweet_berry_bush" => "minecraft:supports_vegetation",
+        _ => "minecraft:supports_crops",
+    };
+    let Some(below) = pos.offset(0, -1, 0) else {
+        return false;
+    };
+    super::block_id_at(host, level, pos).is_some_and(observation::is_air_id)
+        && level
+            .block(host, [below.x, below.y, below.z])
+            .is_some_and(|block| host.block_in_tag(block, soil) == Some(true))
+}
+
+fn seed_slot(
+    host: &dyn Host,
+    player: PlayerRef,
+    crop: &str,
+    settings: &NavigationSettings,
+) -> Option<u32> {
+    let (_, _, seed) = observation::crop_spec(crop)?;
+    let seed = host.item_key(&mod_api::Identifier::parse(seed).ok()?)?;
+    let limit = if settings.allow_inventory { 36 } else { 9 };
+    player.with_inventory(host, |inv| {
+        inv.iter()
+            .find_map(|(slot, stack)| (slot < limit && stack.item() == seed).then_some(slot))
+    })?
+}
+
+impl Planting {
+    pub fn new(level: LevelRef, position: Position, crop: &'static str) -> Self {
+        Self {
+            level,
+            position,
+            crop,
+            ticks: 0,
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        client: &mut dyn ClientHost,
+        player: PlayerRef,
+        level: Option<LevelRef>,
+    ) -> PlantStep {
+        // Allow pickup delay and delayed block/inventory updates, then move on if the plot stays empty.
+        self.ticks += 1;
+        let settings = super::navigation_settings();
+        if self.ticks > 60
+            || level != Some(self.level)
+            || !can_plant(client, self.level, self.position, self.crop, &settings)
+        {
+            return PlantStep::Done;
+        }
+        let pos = self.position;
+        let Some(slot) = seed_slot(client, player, self.crop, &settings) else {
+            if matches!(
+                observation::walk_tile(client, self.level, pos, &settings),
+                super::Tile::Open | super::Tile::LowStep
+            ) {
+                return PlantStep::Collect;
+            }
+            return PlantStep::Wait;
+        };
+        let Some(hotbar) =
+            super::inventory::client_hotbar_slot(client, player, slot as u8, &settings)
+        else {
+            return PlantStep::Wait;
+        };
+        if player.selected_slot(client) != Some(usize::from(hotbar)) {
+            let _ = client.select_hotbar_slot(hotbar);
+            return PlantStep::Wait;
+        }
+        // Aim inside the soil so shortened blocks such as farmland and soul sand are hit.
+        let point = [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) - 0.2,
+            f64::from(pos.z) + 0.5,
+        ];
+        if super::aim_at_point(client, player, point)
+            && matches!(client.crosshair_target(), Some(CrosshairTarget::Block {pos:hit, hit: face,..}) if [hit.x,hit.y,hit.z]==[pos.x,pos.y-1,pos.z] && face.face == [0,1,0])
+        {
+            super::set_client_key(client, "key.use", true);
+        }
+        PlantStep::Wait
+    }
+}
+
+pub(super) fn replant_server(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    player: PlayerRef,
+    pos: Position,
+    crop: &str,
+) {
+    let settings = super::navigation_settings();
+    if !can_plant(host, level, pos, crop, &settings) {
+        return;
+    }
+    let Some(slot) = seed_slot(host, player, crop, &settings) else {
+        return;
+    };
+    let Some(mut stack) = player
+        .with_inventory(host, |inv| inv.get(slot)?.project())
+        .flatten()
+    else {
+        return;
+    };
+    let at = [pos.x, pos.y, pos.z];
+    if player.may_use_item_at(host, at, BlockFace::Up, &stack) != Some(true) {
+        return;
+    }
+    let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(
+        host,
+        &format!("minecraft:{crop}[age=0]"),
+    ) else {
+        return;
+    };
+    let creative = player.is_creative(host) == Some(true);
+    // Inventory writes roll back if Sunrise refuses the placement.
+    let _ = host.transaction(|host, _| {
+        if !creative {
+            let remainder = if stack.count() > 1 {
+                stack.set_count(stack.count() - 1).map_err(|_| ())?;
+                Some(stack)
+            } else {
+                None
+            };
+            player
+                .set_inventory_slot(host, slot, remainder)
+                .map_err(|_| ())?;
+        }
+        player
+            .place_block(host, level, at, state, true)
+            .map_err(|_| ())
+    });
 }
 
 #[cfg(test)]
