@@ -2728,7 +2728,7 @@ fn planned_step(
             .is_some_and(|height| (f64::from(current_block.y) + height - current[1]).abs() < 0.001);
     let current_block = if standing_on_soil {
         current_block.offset(0, 1, 0).unwrap_or(current_block)
-    } else if client_placement && grounded {
+    } else if grounded {
         bridge::supported_origin(host, level, current, current_block)
     } else {
         current_block
@@ -2840,6 +2840,21 @@ fn planned_step(
                 };
             }
             parkour_step(current, from, to, grounded, can_sprint)
+        }
+        // At a turn the hitbox can still stand on the takeoff block while its
+        // center overhangs the void. Bring the center back over that support
+        // before jumping so the airborne route stays in its planned columns.
+        NavigationStep::MoveTo(next)
+            if grounded
+                && next.y > current_block.y
+                && (current[0].floor() as i32 != current_block.x
+                    || current[2].floor() as i32 != current_block.z) =>
+        {
+            PlayerStep::Motion {
+                delta: navigation::direct_step(current, current_block),
+                jump: false,
+                arrived: false,
+            }
         }
         NavigationStep::MoveTo(next) => PlayerStep::Motion {
             delta: navigation::direct_step(current, next),

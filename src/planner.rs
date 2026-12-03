@@ -192,22 +192,30 @@ pub(crate) fn low_step_access(
     end != Tile::LowStep && start() != Tile::LowStep
 }
 
-/// The player's body sweeps both side columns when crossing a level corner.
-pub(crate) fn level_diagonal_clear(
+/// A diagonal sweeps both flank columns at the higher floor. The lower
+/// endpoint also needs headroom for the player to rise out of or drop into it.
+pub(crate) fn diagonal_clear(
     from: Position,
     to: Position,
     tile: impl Fn(Position) -> Tile,
 ) -> bool {
-    from.y != to.y
-        || from.x == to.x
-        || from.z == to.z
-        || (matches!(
-            tile(Position { x: to.x, ..from }),
-            Tile::Air | Tile::Bridgeable | Tile::Open
-        ) && matches!(
-            tile(Position { z: to.z, ..from }),
-            Tile::Air | Tile::Bridgeable | Tile::Open
-        ))
+    if from.x == to.x || from.z == to.z {
+        return true;
+    }
+    let y = from.y.max(to.y);
+    let clear = |p| matches!(tile(p), Tile::Air | Tile::Bridgeable | Tile::Open);
+    let lower = if from.y < to.y { from } else { to };
+    (from.y == to.y || clear(Position { y, ..lower }))
+        && clear(Position {
+            x: to.x,
+            y,
+            z: from.z,
+        })
+        && clear(Position {
+            x: from.x,
+            y,
+            z: to.z,
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,6 +576,9 @@ impl Planner {
                 let Some(action_cost) = action_cost else {
                     return;
                 };
+                if !diagonal_clear(position, next, |p| grid.tile(p)) {
+                    return;
+                }
                 let pillar = tile == Tile::Bridgeable && position.offset(0, 1, 0) == Some(next);
                 let jump = pillar || jump_required(position, next, &self.settings);
                 let next_cost = walked
@@ -668,9 +679,7 @@ impl Planner {
             }
         }
         for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
-            if let Some(next) = start.offset(x, 0, z)
-                && level_diagonal_clear(start, next, |pos| grid.tile(pos))
-            {
+            if let Some(next) = start.offset(x, 0, z) {
                 visit(next);
             }
             if self.settings.allow_jump
@@ -1030,6 +1039,12 @@ mod tests {
         let mut descend_grid = Grid::new();
         descend_grid.set(descend_start, Tile::Open);
         descend_grid.set(descend, Tile::Open);
+
+        for grid in [&mut ascend_grid, &mut descend_grid] {
+            grid.set(Position { x: 1, y: 1, z: 0 }, Tile::Air);
+            grid.set(Position { x: 0, y: 1, z: 1 }, Tile::Air);
+        }
+        descend_grid.set(Position { y: 1, ..descend }, Tile::Air);
 
         let mut settings = NavigationSettings::default();
         assert_eq!(

@@ -1,6 +1,6 @@
 use crate::planner::{
     Coordinates, Grid, HighwayLine, PlanError, Planner, Position, Route, Shaft, Tile,
-    level_diagonal_clear, parkour_clear, parkour_span,
+    diagonal_clear, parkour_clear, parkour_span,
 };
 use crate::settings::NavigationSettings;
 
@@ -297,7 +297,7 @@ impl NavigationEngine {
         }
         match landing {
             Some((next, Tile::Open | Tile::LowStep))
-                if level_diagonal_clear(route.positions[self.cursor], next, &tile) =>
+                if diagonal_clear(route.positions[self.cursor], next, &tile) =>
             {
                 (self.state(), NavigationStep::MoveTo(next))
             }
@@ -719,6 +719,41 @@ mod tests {
             grid.set(other, Tile::Open);
             assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(other));
             assert_eq!(engine.tick(&grid, other).1, NavigationStep::MoveTo(goal));
+        }
+    }
+
+    #[test]
+    fn raised_diagonals_recheck_both_flanks_and_lower_endpoint_headroom() {
+        let low = Position { x: 3, y: 15, z: 4 };
+        let high = Position { x: 4, y: 16, z: 5 };
+        let clearance = [
+            Position { y: high.y, ..low },
+            Position { z: low.z, ..high },
+            Position { x: low.x, ..high },
+        ];
+        let settings = NavigationSettings {
+            allow_diagonal_ascend: true,
+            allow_diagonal_descend: true,
+            ..Default::default()
+        };
+        for (from, to) in [(low, high), (high, low)] {
+            for obstruction in clearance {
+                let mut grid = Grid::new();
+                grid.set(low, Tile::Open);
+                grid.set(high, Tile::Open);
+                for cell in clearance {
+                    grid.set(cell, Tile::Air);
+                }
+                let mut engine = NavigationEngine::new(&settings);
+                engine.set_goal(to.into());
+                assert_eq!(engine.tick(&grid, from).1, NavigationStep::MoveTo(to));
+                grid.set(obstruction, Tile::Blocked);
+                assert_eq!(engine.tick(&grid, from).1, NavigationStep::Hold);
+                assert_eq!(
+                    Planner::from_settings(&settings).plan(&grid, from, to),
+                    Err(PlanError::Unreachable)
+                );
+            }
         }
     }
 

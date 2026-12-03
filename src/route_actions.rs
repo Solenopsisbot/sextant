@@ -81,9 +81,28 @@ pub(crate) fn forecast(
         if !fluids {
             continue;
         }
-        if from.y == to.y && from.x != to.x && from.z != to.z {
-            body(Position { x: to.x, ..from }, false);
-            body(Position { z: to.z, ..from }, false);
+        if from.x != to.x && from.z != to.z {
+            let y = from.y.max(to.y);
+            body(
+                Position {
+                    x: to.x,
+                    y,
+                    z: from.z,
+                },
+                false,
+            );
+            body(
+                Position {
+                    x: from.x,
+                    y,
+                    z: to.z,
+                },
+                false,
+            );
+            if from.y != to.y {
+                let lower = if from.y < to.y { from } else { to };
+                body(Position { y, ..lower }, false);
+            }
         } else if let Some(span) = parkour_span(from, to) {
             let dx = (to.x - from.x).signum();
             let dz = (to.z - from.z).signum();
