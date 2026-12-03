@@ -79,6 +79,16 @@ pub struct NavigationSettings {
     pub block_placement_penalty: f64,
     #[serde(rename = "jumpPenalty")]
     pub jump_penalty: f64,
+    #[serde(rename = "buildIgnoreExisting")]
+    pub build_ignore_existing: bool,
+    #[serde(rename = "buildSkipBlocks")]
+    pub build_skip_blocks: BlockList,
+    #[serde(rename = "buildIgnoreBlocks")]
+    pub build_ignore_blocks: BlockList,
+    #[serde(rename = "okIfAir")]
+    pub ok_if_air: BlockList,
+    #[serde(rename = "okIfWater")]
+    pub ok_if_water: bool,
     #[serde(rename = "allowPlace")]
     pub allow_place: bool,
     #[serde(rename = "allowInventory")]
@@ -165,6 +175,11 @@ impl Default for NavigationSettings {
                     .to_vec(),
             )
             .unwrap(),
+            build_ignore_existing: false,
+            build_skip_blocks: BlockList::default(),
+            build_ignore_blocks: BlockList::default(),
+            ok_if_air: BlockList::default(),
+            ok_if_water: false,
             allow_place: true,
             allow_inventory: false,
             ticks_between_inventory_moves: 1,
@@ -242,6 +257,9 @@ impl NavigationSettings {
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
             "acceptableThrowawayItems"
+            | "buildSkipBlocks"
+            | "buildIgnoreBlocks"
+            | "okIfAir"
             | "allowBreakAnyway"
             | "blocksToDisallowBreaking"
             | "blocksToAvoidBreaking" => {
@@ -311,6 +329,11 @@ impl NavigationSettings {
             )),
             "jumpPenalty" => Some(SettingValue::Number(self.jump_penalty)),
             "blockPlacementPenalty" => Some(SettingValue::Number(self.block_placement_penalty)),
+            "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
+            "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
+            "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
+            "okIfAir" => Some(SettingValue::Blocks(self.ok_if_air.clone())),
+            "okIfWater" => Some(SettingValue::Bool(self.ok_if_water)),
             "allowPlace" => Some(SettingValue::Bool(self.allow_place)),
             "ticksBetweenInventoryMoves" => Some(SettingValue::Number(
                 self.ticks_between_inventory_moves as f64,
@@ -387,6 +410,13 @@ impl NavigationSettings {
             ("blockPlacementPenalty", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
                 self.block_placement_penalty = n
             }
+            ("buildIgnoreExisting", SettingValue::Bool(value)) => {
+                self.build_ignore_existing = value
+            }
+            ("buildSkipBlocks", SettingValue::Blocks(value)) => self.build_skip_blocks = value,
+            ("buildIgnoreBlocks", SettingValue::Blocks(value)) => self.build_ignore_blocks = value,
+            ("okIfAir", SettingValue::Blocks(value)) => self.ok_if_air = value,
+            ("okIfWater", SettingValue::Bool(value)) => self.ok_if_water = value,
             ("allowPlace", SettingValue::Bool(value)) => self.allow_place = value,
             ("ticksBetweenInventoryMoves", SettingValue::Number(value))
                 if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
@@ -500,6 +530,11 @@ const SETTING_NAMES: &[&str] = &[
     "acceptableThrowawayItems",
     "blockPlacementPenalty",
     "jumpPenalty",
+    "buildIgnoreExisting",
+    "buildSkipBlocks",
+    "buildIgnoreBlocks",
+    "okIfAir",
+    "okIfWater",
     "allowPlace",
     "allowInventory",
     "ticksBetweenInventoryMoves",

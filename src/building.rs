@@ -2,7 +2,75 @@
 use crate::observation::{self, WalkTerrain};
 use crate::planner::Tile;
 use crate::{NavigationSettings, Position};
-use mod_api::{BlockFace, ClientHost, CrosshairTarget, Host, LevelRef, PlayerRef};
+use mod_api::{BlockFace, ClientHost, CrosshairTarget, Host, HostBlockStates, LevelRef, PlayerRef};
+
+/// Re-evaluated on arrival because either settings or terrain can change en route.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CellAction {
+    Skip,
+    Break,
+    Place(mod_api::BlockState),
+    Unloaded,
+}
+
+pub(super) fn cell_action(
+    host: &dyn Host,
+    level: LevelRef,
+    placement: &super::BuildPlacement,
+    settings: &NavigationSettings,
+) -> CellAction {
+    use mod_api::prelude::BlockStatesHost;
+    let wanted = placement
+        .block
+        .split('[')
+        .next()
+        .unwrap_or(&placement.block);
+    if settings.build_skip_blocks.contains(wanted) {
+        return CellAction::Skip;
+    }
+    let Position { x, y, z } = placement.position;
+    let Some(actual) = level.block_state(host, [x, y, z]) else {
+        return CellAction::Unloaded;
+    };
+    let Some(existing) = actual.block().id(host) else {
+        return CellAction::Unloaded;
+    };
+    let empty = observation::is_air_id(existing);
+    if (settings.build_ignore_existing && !empty)
+        || (settings.ok_if_water && existing == "minecraft:water")
+    {
+        return CellAction::Skip;
+    }
+    let to_air = settings.ok_if_air.contains(wanted);
+    if to_air
+        || matches!(
+            observation::block_key(wanted),
+            "air" | "void_air" | "cave_air"
+        )
+    {
+        if empty
+            || !settings.can_break(existing)
+            || (!to_air && settings.build_ignore_blocks.contains(existing))
+        {
+            return CellAction::Skip;
+        }
+        return CellAction::Break;
+    }
+    let Some(expected) = BlockStatesHost::block_state_id(host, &placement.block) else {
+        return CellAction::Skip;
+    };
+    if actual == expected || !settings.allow_place {
+        return CellAction::Skip;
+    }
+    if !empty && !settings.can_break(existing) {
+        return CellAction::Skip;
+    }
+    if empty || host.block_states().replaceable(actual) == Some(true) {
+        CellAction::Place(expected)
+    } else {
+        CellAction::Break
+    }
+}
 
 struct Support {
     block: [i32; 3],

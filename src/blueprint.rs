@@ -147,24 +147,22 @@ impl Blueprint {
             let name = names
                 .get(&palette_index)
                 .ok_or_else(|| format!("schematic block {index} palette index is out of range"))?;
-            if !is_air_block(name) {
-                let relative = [
-                    index % width,
-                    index / (width * length),
-                    (index / width) % length,
-                ];
-                let mut coords = offset;
-                for (coord, delta) in coords.iter_mut().zip(relative) {
-                    *coord = coord
-                        .checked_add(delta)
-                        .ok_or("schematic Offset overflow")?;
-                }
-                let [x, y, z] = coords;
-                blocks.push(BlueprintBlock {
-                    offset: Position { x, y, z },
-                    block: name.clone(),
-                });
+            let relative = [
+                index % width,
+                index / (width * length),
+                (index / width) % length,
+            ];
+            let mut coords = offset;
+            for (coord, delta) in coords.iter_mut().zip(relative) {
+                *coord = coord
+                    .checked_add(delta)
+                    .ok_or("schematic Offset overflow")?;
             }
+            let [x, y, z] = coords;
+            blocks.push(BlueprintBlock {
+                offset: Position { x, y, z },
+                block: name.clone(),
+            });
         }
         if cursor != data.len() {
             return Err("extra schematic block data".to_owned());
@@ -204,6 +202,9 @@ impl Blueprint {
             decoded.push((name, region, origin, size));
         }
         let mut blocks = Vec::new();
+        // Overlapping regions can describe the same cell. Preserve a solid
+        // block when another region covers it with air.
+        let mut occupied = (decoded.len() > 1).then(std::collections::HashMap::new);
         for (name, region, origin, size) in decoded {
             let palette = region
                 .get("BlockStatePalette")
@@ -231,30 +232,47 @@ impl Blueprint {
                 let Some(block) = palette.get(palette_index) else {
                     continue;
                 };
-                if is_air_block(block) {
-                    continue;
-                }
                 let x = index % dimensions[0];
                 let z = (index / dimensions[0]) % dimensions[2];
                 let y = index / (dimensions[0] * dimensions[2]);
                 let x = i32::try_from(x).map_err(|_| "litematic x index overflow".to_owned())?;
                 let y = i32::try_from(y).map_err(|_| "litematic y index overflow".to_owned())?;
                 let z = i32::try_from(z).map_err(|_| "litematic z index overflow".to_owned())?;
+                let offset = Position {
+                    x: origin[0]
+                        .checked_add(x)
+                        .and_then(|value| value.checked_sub(minimum[0]))
+                        .ok_or_else(|| "litematic x position overflow".to_owned())?,
+                    y: origin[1]
+                        .checked_add(y)
+                        .and_then(|value| value.checked_sub(minimum[1]))
+                        .ok_or_else(|| "litematic y position overflow".to_owned())?,
+                    z: origin[2]
+                        .checked_add(z)
+                        .and_then(|value| value.checked_sub(minimum[2]))
+                        .ok_or_else(|| "litematic z position overflow".to_owned())?,
+                };
+                if let Some(occupied) = &mut occupied {
+                    if let Some(&slot) = occupied.get(&offset) {
+                        let previous: &mut BlueprintBlock = &mut blocks[slot];
+                        if is_air_block(block) {
+                            continue;
+                        }
+                        if !is_air_block(&previous.block) {
+                            return Err(format!(
+                                "litematic has duplicate solid blocks at {offset:?}"
+                            ));
+                        }
+                        previous.block.clone_from(block);
+                        continue;
+                    }
+                    occupied.insert(offset, blocks.len());
+                }
+                if blocks.len() == 1_000_000 {
+                    return Err("litematic exceeds the build volume limit".into());
+                }
                 blocks.push(BlueprintBlock {
-                    offset: Position {
-                        x: origin[0]
-                            .checked_add(x)
-                            .and_then(|value| value.checked_sub(minimum[0]))
-                            .ok_or_else(|| "litematic x position overflow".to_owned())?,
-                        y: origin[1]
-                            .checked_add(y)
-                            .and_then(|value| value.checked_sub(minimum[1]))
-                            .ok_or_else(|| "litematic y position overflow".to_owned())?,
-                        z: origin[2]
-                            .checked_add(z)
-                            .and_then(|value| value.checked_sub(minimum[2]))
-                            .ok_or_else(|| "litematic z position overflow".to_owned())?,
-                    },
+                    offset,
                     block: block.clone(),
                 });
             }
@@ -796,10 +814,19 @@ mod tests {
             let schematic = Blueprint::parse_sponge(&Nbt::Compound(root)).unwrap();
             assert_eq!(
                 schematic.blocks,
-                [BlueprintBlock {
-                    block: "minecraft:oak_log[axis=z]".into(),
-                    offset: expected
-                }]
+                [
+                    BlueprintBlock {
+                        block: "minecraft:air".into(),
+                        offset: Position {
+                            z: expected.z - 1,
+                            ..expected
+                        }
+                    },
+                    BlueprintBlock {
+                        block: "minecraft:oak_log[axis=z]".into(),
+                        offset: expected
+                    }
+                ]
             );
         }
     }
@@ -839,7 +866,12 @@ mod tests {
         );
         region.insert("BlockStates".to_owned(), Nbt::LongArray(vec![4]));
         let mut regions = std::collections::BTreeMap::new();
-        regions.insert("region".to_owned(), Nbt::Compound(region));
+        // These empty regions overlap the solid region in both load orders.
+        let mut empty_region = region.clone();
+        empty_region.insert("BlockStates".to_owned(), Nbt::LongArray(vec![0]));
+        regions.insert("first".to_owned(), Nbt::Compound(empty_region.clone()));
+        regions.insert("middle".to_owned(), Nbt::Compound(region));
+        regions.insert("third".to_owned(), Nbt::Compound(empty_region));
         let root = Nbt::Compound(
             [("Regions".to_owned(), Nbt::Compound(regions))]
                 .into_iter()
@@ -847,9 +879,10 @@ mod tests {
         );
 
         let blueprint = Blueprint::parse_litematic(root).unwrap();
-        assert_eq!(blueprint.blocks.len(), 1);
-        assert_eq!(blueprint.blocks[0].offset, Position { x: 1, y: 0, z: 0 });
-        assert_eq!(blueprint.blocks[0].block, "minecraft:stone[axis=x]");
+        assert_eq!(blueprint.blocks.len(), 2);
+        assert_eq!(blueprint.blocks[0].block, "minecraft:air");
+        assert_eq!(blueprint.blocks[1].offset, Position { x: 1, y: 0, z: 0 });
+        assert_eq!(blueprint.blocks[1].block, "minecraft:stone[axis=x]");
     }
 
     #[test]

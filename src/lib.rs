@@ -6,6 +6,7 @@
 pub mod blueprint;
 mod bridge;
 mod building;
+use building::CellAction;
 pub mod commands;
 pub mod config;
 pub mod control;
@@ -841,30 +842,24 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             if let Some(level) = level {
                 let pos = placement.position;
                 let settings = navigation_settings();
-                let expected =
-                    mod_api::prelude::BlockStatesHost::block_state_id(client, &placement.block);
-                let existing = block_id_at(client, level, pos);
-                let occupied = existing.is_some_and(|id| !observation::is_air_id(id));
-                if expected.is_none()
-                    || level.block_state(client, [pos.x, pos.y, pos.z]) == expected
-                    || !settings.allow_place
-                    || occupied && existing.is_some_and(|id| !settings.can_break(id))
-                {
-                    ACTIVE_GOAL.set(None);
-                    advance_build_task();
-                } else if occupied {
-                    dig_client_block(client, event.player, pos, previous_dig);
-                    // Choose a support face again once the obstructing block is gone.
-                    ACTIVE_GOAL.set(None);
-                } else if existing.is_some() {
-                    building::place(
+                match building::cell_action(client, level, &placement, &settings) {
+                    CellAction::Skip => {
+                        ACTIVE_GOAL.set(None);
+                        advance_build_task();
+                    }
+                    CellAction::Break => {
+                        dig_client_block(client, event.player, pos, previous_dig);
+                        ACTIVE_GOAL.set(None);
+                    }
+                    CellAction::Place(_) => building::place(
                         client,
                         event.player,
                         level,
                         pos,
                         &placement.block,
                         &settings,
-                    );
+                    ),
+                    CellAction::Unloaded => ACTIVE_GOAL.set(None),
                 }
             }
         } else {
@@ -1361,10 +1356,31 @@ fn tick_server_player_inner(
                 false
             }
         } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
-            if !navigation_settings().allow_place {
-                true
-            } else {
-                place_build_block(server, level, event.player, placement)
+            match building::cell_action(server, level, placement, &navigation_settings()) {
+                CellAction::Skip => true,
+                CellAction::Place(state) => {
+                    place_build_block(server, level, event.player, placement, state)
+                }
+                CellAction::Break => match dig_server_block(
+                    server,
+                    event.player,
+                    level,
+                    placement.position,
+                    false,
+                    previous_dig,
+                    excavation,
+                ) {
+                    BreakResult::Denied => true,
+                    BreakResult::Waiting => false,
+                    BreakResult::Broken => {
+                        ACTIVE_GOAL.set(None);
+                        false
+                    }
+                },
+                CellAction::Unloaded => {
+                    ACTIVE_GOAL.set(None);
+                    false
+                }
             }
         } else {
             true
@@ -1485,8 +1501,26 @@ fn resolve_find_task(
             }
         }
     }
-    if ACTIVE_GOAL.get().is_some() {
-        return;
+    if let Some(goal) = ACTIVE_GOAL.get() {
+        let task = task_slot.borrow();
+        let loaded_destination = match task.as_ref() {
+            Some(ActiveTask::Build { placements, index }) => {
+                placements.get(*index).is_some_and(|cell| {
+                    let pos = cell.position;
+                    // A build stance is always outside the cell. An exact goal here
+                    // was used to approach an unloaded chunk. Recheck before the
+                    // movement planner can excavate or enter the newly loaded cell.
+                    goal == Goal::from(pos)
+                        && level.block_state(host, [pos.x, pos.y, pos.z]).is_some()
+                })
+            }
+            _ => false,
+        };
+        if !loaded_destination {
+            return;
+        }
+        ACTIVE_GOAL.set(None);
+        stop_navigation_for_scope(scope);
     }
     let current_block = Position {
         x: current[0].floor() as i32,
@@ -1686,38 +1720,38 @@ fn resolve_find_task(
             current_block
         }
         ActiveTask::Build { placements, index } => {
-            let Some(placement) = placements.get(*index) else {
-                return;
-            };
-            let Some(existing) = block_id_at(host, level, placement.position) else {
-                ACTIVE_GOAL.set(Some(placement.position.into()));
-                return;
-            };
-            let pos = placement.position;
-            let actual = level.block_state(host, [pos.x, pos.y, pos.z]);
-            let expected =
-                mod_api::prelude::BlockStatesHost::block_state_id(host, &placement.block);
-            if expected.is_none()
-                || actual == expected
-                || !settings.allow_place
-                || (!observation::is_air_id(existing) && !settings.can_break(existing))
-            {
-                drop(task_state);
-                advance_build_task();
-                return;
+            // Skip a bounded run of satisfied cells so large air volumes cost
+            // neither a tick per cell nor an unbounded full-volume scan.
+            let start = *index;
+            loop {
+                let Some(placement) = placements.get(*index) else {
+                    *task_state = None;
+                    ACTIVE_PATHING.set(false);
+                    return;
+                };
+                if *index - start == 64 {
+                    return;
+                }
+                let action = building::cell_action(host, level, placement, &settings);
+                match action {
+                    CellAction::Skip => *index += 1,
+                    CellAction::Unloaded => break placement.position,
+                    CellAction::Break | CellAction::Place(_) => {
+                        let Some(stance) = building::stance(
+                            host,
+                            level,
+                            current_block,
+                            placement.position,
+                            &settings,
+                            &placement.block,
+                            action == CellAction::Break,
+                        ) else {
+                            return;
+                        };
+                        break stance;
+                    }
+                }
             }
-            let Some(stance) = building::stance(
-                host,
-                level,
-                current_block,
-                pos,
-                &settings,
-                &placement.block,
-                !observation::is_air_id(existing),
-            ) else {
-                return;
-            };
-            stance
         }
         ActiveTask::Surface { target } => {
             if target.is_none() {
@@ -1964,30 +1998,8 @@ fn place_build_block(
     level: LevelRef,
     player: mod_api::PlayerRef,
     placement: &BuildPlacement,
+    state: mod_api::BlockState,
 ) -> bool {
-    let Some(state) = mod_api::prelude::BlockStatesHost::block_state_id(server, &placement.block)
-    else {
-        return true;
-    };
-    if level
-        .block_state(
-            server,
-            [
-                placement.position.x,
-                placement.position.y,
-                placement.position.z,
-            ],
-        )
-        .is_some_and(|existing| existing == state)
-    {
-        return true;
-    }
-    let Some(existing) = block_id_at(server, level, placement.position) else {
-        return false;
-    };
-    if !observation::is_air_id(existing) && !navigation_settings().can_break(existing) {
-        return true;
-    }
     let block_name = placement
         .block
         .split_once('[')
@@ -1997,9 +2009,7 @@ fn place_build_block(
         None
     } else {
         let Some(material) = find_seed_slot(server, player, block_name) else {
-            ACTIVE_GOAL.set(None);
-            active_task().replace(None);
-            return true;
+            return false;
         };
         Some(material)
     };
