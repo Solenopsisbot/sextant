@@ -9,6 +9,14 @@ impl Hooks for SextantMod {
         ensure_control_server();
     }
 
+    fn player_logged_out(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerLoggedOutEvent<'_>,
+    ) {
+        clipboard::forget(Some(event.player));
+    }
+
     fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
         waypoints::server_death(host, event.player);
     }

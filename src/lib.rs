@@ -6,6 +6,7 @@
 pub mod blueprint;
 mod bridge;
 mod building;
+mod clipboard;
 use building::{CellAction, Edit, Supply};
 pub mod commands;
 pub mod config;
@@ -567,11 +568,14 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
                 let Some(player) = invocation.player() else {
                     return Err(player_required());
                 };
-                let values = invocation
-                    .arguments
-                    .iter()
-                    .filter_map(|argument| command_argument_text(&argument.value))
-                    .collect();
+                let mut values = Vec::new();
+                for argument in &invocation.arguments {
+                    if let CommandArgumentValue::Vec3(pos) = &argument.value {
+                        values.extend(pos.map(|axis| axis.floor().to_string()));
+                    } else if let Some(value) = command_argument_text(&argument.value) {
+                        values.push(value);
+                    }
+                }
                 let args = command_path_arguments(&invocation.literals, values);
                 enqueue_server_request(
                     player.uuid(),
@@ -732,6 +736,10 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             }
             RequestKind::Command { name, args } if name == "elytra" => {
                 apply_client_elytra(client, event.player, &args);
+            }
+            RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
+                let text = clipboard::command(client, event.player, None, &args);
+                let _ = client.chat_line(text);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "sel" | "selection" | "s") && args == ["get"] =>
@@ -1266,6 +1274,10 @@ fn tick_server_player_inner(
             }
             RequestKind::Command { name, args } if name == "render" && args.is_empty() => {
                 apply_server_render(server, event.player);
+            }
+            RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
+                let text = clipboard::command(server, event.player, Some(player_id), &args);
+                let _ = event.player.tell(server, text);
             }
             RequestKind::Command { name, args }
                 if matches!(name.as_str(), "sel" | "selection" | "s") && args == ["get"] =>
@@ -3091,6 +3103,15 @@ fn start_blueprint(
     let settings = navigation_settings();
     let blueprint =
         Blueprint::from_argument(source, host, settings.schematic_fallback_extension.as_ref())?;
+    queue_blueprint(&blueprint, origin, scope, &settings)
+}
+
+fn queue_blueprint(
+    blueprint: &Blueprint,
+    origin: Position,
+    scope: Option<u128>,
+    settings: &NavigationSettings,
+) -> Result<(), String> {
     let placements: Vec<_> = blueprint
         .oriented_actions(
             origin,
@@ -3154,7 +3175,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
                 scope,
             );
         }
-        "sel" if (1..=4).contains(&args.len()) => apply_selection_command(args, scope),
+
         "cleararea" if args.len() == 1 && args[0] == "selection" => {
             let Some((min, max)) = selection_bounds(scope) else {
                 return;
@@ -3347,7 +3368,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
         }
         "modified" | "mod" | "baritone" | "modifiedsettings" if args.is_empty() => {}
         "sel" | "selection" | "s" if (1..=4).contains(&args.len()) => {
-            apply_selection_command(args, scope)
+            apply_selection_command(args, scope, current)
         }
         name if args.is_empty() => toggle_setting(name),
         name if args.len() == 1 => {
@@ -3430,7 +3451,7 @@ fn waypoint_matches_tag(name: &str, tag: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-fn apply_selection_command(args: &[String], scope: Option<u128>) {
+fn apply_selection_command(args: &[String], scope: Option<u128>, current: Option<Position>) {
     let Some(action) = args.first().map(String::as_str) else {
         return;
     };
@@ -3477,9 +3498,9 @@ fn apply_selection_command(args: &[String], scope: Option<u128>) {
         return;
     }
     let position = if args.len() == 4 {
-        parse_position(&args[1..])
+        parse_relative_position(&args[1..], current)
     } else {
-        remembered_position(scope)
+        current
     };
     let Some(position) = position else {
         return;
@@ -3529,25 +3550,24 @@ fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &st
     );
 }
 
+fn selection_volume(min: Position, max: Position) -> Option<usize> {
+    let width = i64::from(max.x) - i64::from(min.x) + 1;
+    let height = i64::from(max.y) - i64::from(min.y) + 1;
+    let depth = i64::from(max.z) - i64::from(min.z) + 1;
+    let volume = width.checked_mul(height)?.checked_mul(depth)?;
+    (1..=MAX_SELECTION_BUILD_BLOCKS)
+        .contains(&volume)
+        .then_some(volume as usize)
+}
+
 fn selection_build_placements(
     min: Position,
     max: Position,
     mode: &str,
     block: &str,
 ) -> Option<Vec<BuildPlacement>> {
-    let width = i64::from(max.x) - i64::from(min.x) + 1;
-    let height = i64::from(max.y) - i64::from(min.y) + 1;
-    let depth = i64::from(max.z) - i64::from(min.z) + 1;
-    let Some(volume) = width
-        .checked_mul(height)
-        .and_then(|value| value.checked_mul(depth))
-    else {
-        return None;
-    };
-    if !(1..=MAX_SELECTION_BUILD_BLOCKS).contains(&volume) {
-        return None;
-    }
-    let mut placements = Vec::with_capacity(volume as usize);
+    let volume = selection_volume(min, max)?;
+    let mut placements = Vec::with_capacity(volume);
     for y in min.y..=max.y {
         for z in min.z..=max.z {
             for x in min.x..=max.x {
@@ -3582,18 +3602,7 @@ fn selection_shape_placements(
     block: &str,
     axis: &str,
 ) -> Option<Vec<BuildPlacement>> {
-    let width = i64::from(max.x) - i64::from(min.x) + 1;
-    let height = i64::from(max.y) - i64::from(min.y) + 1;
-    let depth = i64::from(max.z) - i64::from(min.z) + 1;
-    let Some(volume) = width
-        .checked_mul(height)
-        .and_then(|value| value.checked_mul(depth))
-    else {
-        return None;
-    };
-    if !(1..=MAX_SELECTION_BUILD_BLOCKS).contains(&volume) {
-        return None;
-    }
+    selection_volume(min, max)?;
     let hollow = matches!(mode, "hsphere" | "hcylinder");
     let shape = match mode {
         "sphere" | "hsphere" => Shape::Sphere,

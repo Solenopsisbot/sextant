@@ -1,5 +1,13 @@
 {
   "sextant.build.error": "Could not load schematic: %1$s",
+  "sextant.clipboard.anchor": "Use your current position or supply three coordinates.",
+  "sextant.clipboard.empty": "Copy a selection before pasting.",
+  "sextant.clipboard.copy": "Copied %1$s blocks.",
+  "sextant.clipboard.paste": "Building the copied selection.",
+  "sextant.clipboard.range": "The selection is too far from the copy anchor.",
+  "sextant.clipboard.size": "The selection exceeds the copy volume limit.",
+  "sextant.clipboard.unloaded": "Every source block must be loaded to copy a selection.",
+  "sextant.selection.none": "Set both corners of a selection first.",
   "sextant.command.invalid": "Invalid Sextant command.",
   "sextant.help": "Sextant commands: goto, goal, stop, mine, farm, build, explore, follow, tunnel, surface, axis, find, portal, mount, elytra, craft, waypoint, set, get, reload, render.",
   "sextant.version": "Sextant 2.0.0",

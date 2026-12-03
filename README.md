@@ -75,6 +75,8 @@ can track the nearest entity matching any of several registry types.
 `sel set <block>`, `sel walls <block>`, and `sel shell <block>` build deterministic placement tasks from the completed
 selection through the same inventory and block-update path as `build`. `sel sphere`, `sel hsphere`, `sel cylinder`,
 and `sel hcylinder` generate bounded solid or hollow shape tasks from that selection.
+Use `#sel copy` (or `#sel cp`) to copy the completed cuboid relative to your feet. Move to a new anchor and run `#sel paste` (or `#sel p`). Both commands also accept three absolute or `~` coordinates. For example, `#sel paste ~8 ~ ~` places the snapshot eight blocks east of where a paste at your feet would go. Copy captures block states and air from loaded blocks. Paste uses the builder’s normal placement, inventory and breaking rules. Each player keeps a clipboard until disconnect. A failed copy preserves the previous snapshot. Container inventories and entities are outside the copied block states.
+
 `sel expand`, `sel contract`, and `sel shift` transform the current selection by a cardinal or vertical direction.
 `tunnel` repeatedly breaks a two-block-high column in the player’s facing direction through the authoritative server
 path. `tunnel <height> <width> <length>` clears a finite volume in deterministic depth, width, and height order.
@@ -191,6 +193,7 @@ python3 tools/test_column_crops.py --client /path/to/sunrise-client --resources 
 python3 tools/test_replant.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

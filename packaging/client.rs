@@ -33,6 +33,7 @@ impl Hooks for SextantMod {
         _event: &mut mod_api::ClientPlayerLoggingOutEvent,
     ) {
         waypoints::reset_client_death();
+        clipboard::forget(None);
     }
 
     fn right_click_block(
