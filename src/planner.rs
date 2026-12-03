@@ -35,6 +35,7 @@ impl Position {
 // sqrt(2) blocks horizontally, while a cardinal step covers one.
 const CARDINAL_COST: i64 = 1_000;
 const DIAGONAL_COST: i64 = 1_414;
+const COST_PER_TICK: u64 = 300;
 
 fn movement_cost(differences: [u32; 3]) -> i64 {
     let [x, y, z] = differences.map(i64::from);
@@ -282,10 +283,35 @@ impl Default for Grid {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub positions: Vec<Position>,
+    pub(crate) remaining_cost: Vec<u64>,
     pub(crate) shafts: HashMap<Position, Shaft>,
     pub(crate) bridges: HashSet<Position>,
     pub(crate) excavation_costs: HashMap<Position, u32>,
     pub(crate) actions: Vec<crate::route_actions::Marker>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RouteEta {
+    pub segment_ticks: u64,
+    pub goal_ticks: Option<u64>,
+}
+
+impl Route {
+    pub(crate) fn eta(&self, cursor: usize, goal: Goal) -> RouteEta {
+        let segment = self.remaining_cost[cursor];
+        let goal_ticks = match goal {
+            Goal::Toward(coords) => {
+                let end = *self.positions.last().expect("a route contains its start");
+                let beyond_segment = coords.distance(end) as u64;
+                Some((segment + beyond_segment).div_ceil(COST_PER_TICK))
+            }
+            Goal::Away { .. } => None,
+        };
+        RouteEta {
+            segment_ticks: segment.div_ceil(COST_PER_TICK),
+            goal_ticks,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -424,7 +450,8 @@ impl Planner {
 
     pub fn from_settings(settings: &NavigationSettings) -> Self {
         // Route costs use a thousand units per walking block, about 300 per tick.
-        let tick_cost = |ticks: f64| (ticks * 300.0).round().min(i32::MAX as f64) as i64;
+        let tick_cost =
+            |ticks: f64| (ticks * COST_PER_TICK as f64).round().min(i32::MAX as f64) as i64;
         Self {
             settings: settings.clone(),
             placement_penalty: tick_cost(settings.block_placement_penalty),
@@ -581,10 +608,10 @@ impl Planner {
                 }
                 let pillar = tile == Tile::Bridgeable && position.offset(0, 1, 0) == Some(next);
                 let jump = pillar || jump_required(position, next, &self.settings);
-                let next_cost = walked
-                    + movement_cost(position.differences(next))
+                let edge_cost = movement_cost(position.differences(next))
                     + action_cost
                     + if jump { self.jump_penalty } else { 0 };
+                let next_cost = walked + edge_cost;
                 let label = SearchPoint {
                     position: next,
                     placed,
@@ -598,7 +625,7 @@ impl Planner {
                     .is_some_and(|&earlier| earlier <= next_cost)
                 }) {
                     cost.insert(label, next_cost);
-                    came_from.insert(label, point);
+                    came_from.insert(label, (point, edge_cost));
                     frontier.push(Node {
                         point: label,
                         priority: next_cost + goal.score(next),
@@ -728,17 +755,23 @@ impl PartialOrd for Node {
 
 fn reconstruct(
     grid: &Grid,
-    came_from: &HashMap<SearchPoint, SearchPoint>,
+    came_from: &HashMap<SearchPoint, (SearchPoint, i64)>,
     start: SearchPoint,
     goal: SearchPoint,
 ) -> Route {
     let mut path = vec![goal.position];
+    let mut remaining_cost = vec![0];
+    let mut remaining = 0;
     let mut current = goal;
     while current != start {
-        current = came_from[&current];
+        let (previous, cost) = came_from[&current];
+        remaining += cost as u64;
+        remaining_cost.push(remaining);
+        current = previous;
         path.push(current.position);
     }
     path.reverse();
+    remaining_cost.reverse();
     let excavation_costs = path
         .iter()
         .filter_map(|p| match grid.tile(*p) {
@@ -761,6 +794,7 @@ fn reconstruct(
             .collect(),
         actions: Vec::new(),
         positions: path,
+        remaining_cost,
         excavation_costs,
     }
 }

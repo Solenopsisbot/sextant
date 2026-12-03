@@ -167,8 +167,7 @@ the next tick.
 `SEXTANT_WAYPOINTS_FILE` to use an explicit shared JSON file across worlds and dimensions. Existing files retain their client and per-player keys.
 The server-only `portal <dimension> <x> <y> <z>` form uses Sunrise’s dimension transfer path and retains
 the normal travel hooks.
-`eta` reports the number of planned route steps through in-game chat. The same value is available as `remaining` in
-control API state snapshots. `proc` reports the current task and remaining route steps.
+`#eta` estimates seconds to the end of the current route segment and to the active navigation goal. It uses the planner’s movement, digging, jump and placement costs for known terrain and estimates the remaining distance beyond the segment. Escape routes have an estimate for the segment only. A paused route reports travel time from where it paused. `proc` reports the current task and remaining route steps.
 
 ## Control API
 
@@ -191,7 +190,7 @@ and saves it to the instance settings file before acknowledging the change.
 Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status` request to read an individual
 server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
-steps after the current block. It is `null` while a goal has not been planned or is no longer active.
+steps after the current block. The `eta` object gives `segment_ticks` and `goal_ticks` in game ticks (20 per second at normal speed). For an open-ended escape, `goal_ticks` is `null`. Both `remaining` and `eta` are `null` when there is no planned movement.
 For a `go` request, supply `x`, `y`, and `z` for a block, just `x` and `z` for a column, or just `y` for a height. Use `"target":{"axis_height":120}` to request any highway at Y=120. Wrap the coordinates in `away_from` to start an escape directly, for example `"target":{"away_from":{"y":64}}`. The `goal` in state responses uses the same representation. For example, a targeted navigation request is
 
 ```json
@@ -252,6 +251,7 @@ python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /pa
 python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_eta.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmarks.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmark_restart.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_cache_commands.py --client /path/to/sunrise-client --resources /path/to/resources

@@ -105,6 +105,7 @@ pub struct AgentState {
     pub goal: Option<Goal>,
     pub pathing: bool,
     pub remaining: Option<usize>,
+    pub eta: Option<crate::RouteEta>,
     pub task: Option<String>,
     pub paused: bool,
 }
@@ -237,6 +238,7 @@ impl ControlHub {
             goal: state.goal,
             pathing: state.pathing,
             remaining: state.remaining,
+            eta: state.eta,
             task: state.task,
             paused: state.paused,
         }
@@ -264,6 +266,7 @@ pub enum ControlResponse {
         goal: Option<Goal>,
         pathing: bool,
         remaining: Option<usize>,
+        eta: Option<crate::RouteEta>,
         task: Option<String>,
         paused: bool,
     },
@@ -411,6 +414,7 @@ mod tests {
             goal: None,
             pathing: false,
             remaining: None,
+            eta: None,
             task: None,
             paused: false,
         });
@@ -424,6 +428,7 @@ mod tests {
                 goal: None,
                 pathing: false,
                 remaining: None,
+                eta: None,
                 task: None,
                 paused: false,
             }
@@ -441,6 +446,7 @@ mod tests {
                 goal: None,
                 pathing: false,
                 remaining: None,
+                eta: None,
                 task: None,
                 paused: false,
             },
@@ -453,6 +459,10 @@ mod tests {
                 goal: Some(Position { x: 8, y: 9, z: 10 }.into()),
                 pathing: true,
                 remaining: Some(4),
+                eta: Some(crate::RouteEta {
+                    segment_ticks: 16,
+                    goal_ticks: Some(94),
+                }),
                 task: Some("follow".to_owned()),
                 paused: true,
             },
@@ -467,6 +477,7 @@ mod tests {
                 goal: None,
                 pathing: false,
                 remaining: None,
+                eta: None,
                 task: None,
                 paused: false,
             }
@@ -481,6 +492,10 @@ mod tests {
                 goal: Some(Position { x: 8, y: 9, z: 10 }.into()),
                 pathing: true,
                 remaining: Some(4),
+                eta: Some(crate::RouteEta {
+                    segment_ticks: 16,
+                    goal_ticks: Some(94)
+                }),
                 task: Some("follow".to_owned()),
                 paused: true,
             }

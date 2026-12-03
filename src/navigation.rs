@@ -4,7 +4,7 @@ use crate::planner::{
 };
 use crate::settings::NavigationSettings;
 
-pub use crate::planner::Goal;
+pub use crate::planner::{Goal, RouteEta};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NavigationState {
@@ -91,6 +91,13 @@ impl NavigationEngine {
             .as_ref()
             .and_then(|r| r.positions.get(self.cursor..))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn progress(&self) -> Option<(usize, RouteEta)> {
+        let goal = self.goal?;
+        let route = self.route.as_ref()?;
+        let remaining = route.positions.len() - self.cursor - 1;
+        (remaining > 0).then(|| (remaining, route.eta(self.cursor, goal)))
     }
 
     pub(crate) fn remaining_actions(&self) -> &[crate::route_actions::Marker] {
@@ -349,6 +356,73 @@ mod tests {
             grid.set(Position { x, y: 0, z: 0 }, Tile::Open);
         }
         (grid, start, goal)
+    }
+
+    #[test]
+    fn eta_counts_planned_work_and_the_distance_beyond_the_segment() {
+        let (mut grid, start, end) = line();
+        let middle = Position { x: 1, ..start };
+        grid.set(
+            middle,
+            Tile::Excavate {
+                head_first: false,
+                cost: 3_000,
+            },
+        );
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        let distant = Position { x: 8, ..end };
+        engine.set_goal(distant.into());
+        assert_eq!(engine.progress(), None);
+        engine.tick_window(&grid, start, Some(2));
+        // Two blocks of walking plus ten ticks of digging. Six more blocks lie beyond the window.
+        assert_eq!(
+            engine.progress(),
+            Some((
+                2,
+                RouteEta {
+                    segment_ticks: 17,
+                    goal_ticks: Some(37)
+                }
+            ))
+        );
+        grid.set(middle, Tile::Open);
+        engine.tick_window(&grid, middle, Some(2));
+        assert_eq!(
+            engine.progress(),
+            Some((
+                1,
+                RouteEta {
+                    segment_ticks: 4,
+                    goal_ticks: Some(24)
+                }
+            ))
+        );
+        engine.set_goal(Goal::from(end));
+        engine.tick(&grid, middle);
+        assert_eq!(
+            engine.progress(),
+            Some((
+                1,
+                RouteEta {
+                    segment_ticks: 4,
+                    goal_ticks: Some(4)
+                }
+            ))
+        );
+        engine.set_goal(Goal::from(start).inverted());
+        engine.tick_window(&grid, start, Some(2));
+        assert_eq!(
+            engine.progress(),
+            Some((
+                2,
+                RouteEta {
+                    segment_ticks: 7,
+                    goal_ticks: None
+                }
+            ))
+        );
+        engine.stop();
+        assert_eq!(engine.progress(), None);
     }
 
     #[test]

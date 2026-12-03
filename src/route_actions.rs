@@ -168,6 +168,7 @@ mod tests {
         let raised = Position { y: 6, ..side };
         let route = Route {
             positions: vec![top, landing, side, raised],
+            remaining_cost: vec![5000, 2000, 1000, 0],
             shafts: [(top, Shaft { landing, cost: 8 })].into(),
             bridges: [raised].into(),
             excavation_costs: Default::default(),

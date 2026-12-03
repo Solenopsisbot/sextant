@@ -576,6 +576,10 @@ mod tests {
                 goal: None,
                 pathing: true,
                 remaining: Some(3),
+                eta: Some(crate::RouteEta {
+                    segment_ticks: 12,
+                    goal_ticks: Some(65),
+                }),
                 task: None,
                 paused: false,
             },
@@ -592,6 +596,11 @@ mod tests {
         assert!(body.contains("\"x\":4"));
         assert!(body.contains("\"pathing\":true"));
         assert!(body.contains("\"remaining\":3"));
+        let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            state["eta"],
+            serde_json::json!({"segment_ticks":12,"goal_ticks":65})
+        );
     }
 
     #[test]

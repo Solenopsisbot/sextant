@@ -45,7 +45,7 @@ pub use blueprint::{Blueprint, BlueprintBlock, BuildAction};
 pub use commands::{CLIENT_USAGES, CommandSpec, command_catalog};
 pub use config::SextantConfig;
 pub use control::{AgentState, ControlHub, ControlRequest, ControlResponse, RequestKind};
-pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep};
+pub use navigation::{Goal, NavigationEngine, NavigationState, NavigationStep, RouteEta};
 pub use planner::{Coordinates, Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
@@ -289,10 +289,6 @@ fn with_server_navigation<R>(
 
 fn stop_server_navigation(player: u128) {
     with_server_navigation(player, NavigationEngine::stop);
-}
-
-fn server_navigation_state(player: u128) -> NavigationState {
-    with_server_navigation(player, |navigation| navigation.state())
 }
 
 fn active_task() -> Rc<RefCell<Option<ActiveTask>>> {
@@ -3089,10 +3085,7 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
         y: (current[1] + moved[1]).floor() as i32,
         z: (current[2] + moved[2]).floor() as i32,
     });
-    let remaining = match player {
-        Some(player) => navigation_remaining_state(server_navigation_state(player)),
-        None => navigation_remaining(client_navigation()),
-    };
+    let progress = route_progress(player);
     if ACTIVE_GOAL.get().is_none() && active_task().borrow().is_none() {
         ACTIVE_PATHING.set(false);
     }
@@ -3101,7 +3094,8 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
         active: moved != [0.0; 3],
         goal: ACTIVE_GOAL.get(),
         pathing: ACTIVE_PATHING.get(),
-        remaining,
+        remaining: progress.map(|(steps, _)| steps),
+        eta: progress.map(|(_, eta)| eta),
         task: active_task_name(),
         paused: ACTIVE_PAUSED.get(),
     };
@@ -3111,42 +3105,31 @@ fn update_agent_state(current: [f64; 3], moved: [f64; 3], player: Option<u128>) 
     }
 }
 
-fn navigation_remaining(engine: &Mutex<NavigationEngine>) -> Option<usize> {
-    let state = engine
-        .lock()
-        .expect("Sextant navigation state poisoned")
-        .state();
-    navigation_remaining_state(state)
-}
-
-fn navigation_remaining_state(state: NavigationState) -> Option<usize> {
-    match state {
-        NavigationState::Walking { remaining, .. } => (remaining > 0).then_some(remaining),
-        NavigationState::Idle | NavigationState::Complete { .. } | NavigationState::Failed(_) => {
-            None
-        }
+fn route_progress(player: Option<u128>) -> Option<(usize, RouteEta)> {
+    match player {
+        Some(id) => with_server_navigation(id, |engine| engine.progress()),
+        None => client_navigation()
+            .lock()
+            .expect("Sextant navigation state poisoned")
+            .progress(),
     }
 }
 
 fn route_progress_text(player: Option<u128>) -> Text {
-    let remaining = match player {
-        Some(player) => navigation_remaining_state(server_navigation_state(player)),
-        None => navigation_remaining(client_navigation()),
+    let Some((_, eta)) = route_progress(player) else {
+        return localized_text("sextant.eta.none", vec![]);
     };
-    match remaining {
-        Some(remaining) => {
-            localized_text("sextant.eta", vec![Text::literal(&remaining.to_string())])
-        }
-        None => Text::translate("sextant.eta.none", Vec::new()),
+    let seconds = |ticks: u64| Text::literal(ticks.div_ceil(20).to_string());
+    let segment = seconds(eta.segment_ticks);
+    match eta.goal_ticks {
+        Some(goal) => localized_text("sextant.eta", vec![segment, seconds(goal)]),
+        None => localized_text("sextant.eta.unbounded", vec![segment]),
     }
 }
 
 fn process_text(player: Option<u128>) -> Text {
-    let remaining = match player {
-        Some(player) => navigation_remaining_state(server_navigation_state(player)),
-        None => navigation_remaining(client_navigation()),
-    }
-    .map_or_else(|| "none".to_owned(), |remaining| remaining.to_string());
+    let remaining =
+        route_progress(player).map_or_else(|| "none".to_owned(), |(steps, _)| steps.to_string());
     let task = active_task_name().unwrap_or_else(|| "idle".to_owned());
     Text::translate(
         "sextant.process",
