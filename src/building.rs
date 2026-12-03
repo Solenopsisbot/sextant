@@ -2,15 +2,72 @@
 use crate::observation::{self, WalkTerrain};
 use crate::planner::Tile;
 use crate::{NavigationSettings, Position};
-use mod_api::{BlockFace, ClientHost, CrosshairTarget, Host, HostBlockStates, LevelRef, PlayerRef};
+use mod_api::prelude::BlockStatesHost;
+use mod_api::{
+    BlockFace, BlockState, ClientHost, CrosshairTarget, Host, HostBlockStates, LevelRef, PlayerRef,
+};
 
 /// Re-evaluated on arrival because either settings or terrain can change en route.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CellAction {
     Skip,
-    Break,
-    Place(mod_api::BlockState),
+    Edit { from: Position, edit: Edit },
     Unloaded,
+    Wait,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edit {
+    Break,
+    Place(BlockState),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Supply {
+    Client(PlayerRef),
+    Server(PlayerRef),
+}
+
+impl Supply {
+    fn available(self, host: &dyn Host, state: BlockState, settings: &NavigationSettings) -> bool {
+        let (player, limit) = match self {
+            Self::Server(player) if player.is_creative(host) == Some(true) => {
+                return BlockStatesHost::block_item(host, state.block())
+                    .and_then(|item| item.id(host))
+                    .is_some_and(|id| id != "minecraft:air");
+            }
+            Self::Server(player) => (player, u32::MAX),
+            Self::Client(player) => (player, if settings.allow_inventory { 36 } else { 9 }),
+        };
+        material_slot(host, player, state, limit).is_some()
+    }
+}
+
+pub(super) fn material_slot(
+    host: &dyn Host,
+    player: PlayerRef,
+    state: BlockState,
+    limit: u32,
+) -> Option<u32> {
+    let item = BlockStatesHost::block_item(host, state.block())?;
+    player.with_inventory(host, |inv| {
+        inv.iter()
+            .find_map(|(slot, stack)| (slot < limit && stack.item() == item).then_some(slot))
+    })?
+}
+
+fn substitute_state(host: &dyn Host, block: &str, template: &str) -> Option<BlockState> {
+    let mut state = BlockStatesHost::block_state_id(host, block)?;
+    if let Some((_, properties)) = template.split_once('[') {
+        let metadata = host.block_states();
+        for property in properties.trim_end_matches(']').split(',') {
+            let (name, value) = property.split_once('=')?;
+            if let Ok(updated) = state.with(&metadata, name, value) {
+                state = updated;
+            }
+        }
+    }
+    Some(state)
 }
 
 pub(super) fn cell_action(
@@ -18,8 +75,8 @@ pub(super) fn cell_action(
     level: LevelRef,
     placement: &super::BuildPlacement,
     settings: &NavigationSettings,
+    supply: Supply,
 ) -> CellAction {
-    use mod_api::prelude::BlockStatesHost;
     let wanted = placement
         .block
         .split('[')
@@ -41,12 +98,29 @@ pub(super) fn cell_action(
     {
         return CellAction::Skip;
     }
+    let substitutions = settings.build_substitutes.choices(wanted);
+    let reachable = |edit| {
+        let (Supply::Client(player) | Supply::Server(player)) = supply;
+        let current = super::block_position(player.entity().position(host)?);
+        let from = stance(host, level, current, placement.position, settings, edit)?;
+        Some(CellAction::Edit { from, edit })
+    };
     let to_air = settings.ok_if_air.contains(wanted);
+    if !to_air
+        && settings
+            .build_valid_substitutes
+            .choices(wanted)
+            .iter()
+            .any(|block| observation::block_key(existing) == block)
+    {
+        return CellAction::Skip;
+    }
     if to_air
-        || matches!(
-            observation::block_key(wanted),
-            "air" | "void_air" | "cave_air"
-        )
+        || (substitutions.is_empty()
+            && matches!(
+                observation::block_key(wanted),
+                "air" | "void_air" | "cave_air"
+            ))
     {
         if empty
             || !settings.can_break(existing)
@@ -54,22 +128,45 @@ pub(super) fn cell_action(
         {
             return CellAction::Skip;
         }
-        return CellAction::Break;
+        return reachable(Edit::Break).unwrap_or(CellAction::Wait);
     }
-    let Some(expected) = BlockStatesHost::block_state_id(host, &placement.block) else {
+    if !settings.allow_place || (!empty && !settings.can_break(existing)) {
         return CellAction::Skip;
+    }
+
+    let replaceable = empty || host.block_states().replaceable(actual) == Some(true);
+    let prepare = |state| {
+        if !supply.available(host, state, settings) {
+            return None;
+        }
+        reachable(if replaceable {
+            Edit::Place(state)
+        } else {
+            Edit::Break
+        })
     };
-    if actual == expected || !settings.allow_place {
-        return CellAction::Skip;
+    if substitutions.is_empty() {
+        let Some(state) = BlockStatesHost::block_state_id(host, &placement.block) else {
+            return CellAction::Skip;
+        };
+        if actual == state {
+            return CellAction::Skip;
+        }
+        return prepare(state).unwrap_or(CellAction::Wait);
     }
-    if !empty && !settings.can_break(existing) {
-        return CellAction::Skip;
+    let mut next = None;
+    for block in substitutions {
+        let Some(state) = substitute_state(host, block, &placement.block) else {
+            continue;
+        };
+        if actual == state {
+            return CellAction::Skip;
+        }
+        if next.is_none() {
+            next = prepare(state);
+        }
     }
-    if empty || host.block_states().replaceable(actual) == Some(true) {
-        CellAction::Place(expected)
-    } else {
-        CellAction::Break
-    }
+    next.unwrap_or(CellAction::Wait)
 }
 
 struct Support {
@@ -78,19 +175,86 @@ struct Support {
     point: [f64; 3],
 }
 
+// Use a small patch of visible surface. A ray that only grazes a neighboring
+// block can change targets when its direction is converted to yaw and pitch.
+fn visible_point(
+    eye: [f64; 3],
+    center: [f64; 3],
+    u: usize,
+    v: usize,
+    visible: impl Fn([f64; 3]) -> bool,
+) -> Option<[f64; 3]> {
+    let margin = 1.0 / 64.0;
+    for (du, dv) in [
+        (0.0, 0.0),
+        (0.25, -0.25),
+        (-0.25, 0.25),
+        (0.25, 0.25),
+        (-0.25, -0.25),
+    ] {
+        let mut point = center;
+        point[u] += du;
+        point[v] += dv;
+        if (0..3).map(|i| (eye[i] - point[i]).powi(2)).sum::<f64>() > 4.5_f64.powi(2)
+            || !visible(point)
+        {
+            continue;
+        }
+        if [
+            (-margin, -margin),
+            (margin, -margin),
+            (-margin, margin),
+            (margin, margin),
+        ]
+        .into_iter()
+        .all(|(a, b)| {
+            let mut sample = point;
+            sample[u] += a;
+            sample[v] += b;
+            visible(sample)
+        }) {
+            return Some(point);
+        }
+    }
+    None
+}
+
+pub(super) fn break_point(
+    host: &dyn Host,
+    level: LevelRef,
+    eye: [f64; 3],
+    target: Position,
+) -> Option<[f64; 3]> {
+    let block = [target.x, target.y, target.z];
+    let center = block.map(|i| f64::from(i) + 0.5);
+    let delta: [f64; 3] = std::array::from_fn(|i| (center[i] - eye[i]).abs());
+    let (u, v) = if delta[0] >= delta[1] && delta[0] >= delta[2] {
+        (1, 2)
+    } else if delta[1] >= delta[2] {
+        (0, 2)
+    } else {
+        (0, 1)
+    };
+    visible_point(eye, center, u, v, |point| {
+        level
+            .clip(
+                host,
+                eye,
+                point,
+                mod_api::ClipBlock::Outline,
+                mod_api::ClipFluid::None,
+            )
+            .is_some_and(|hit| !hit.miss && hit.block == block)
+    })
+}
+
 fn support(
     host: &dyn Host,
     level: LevelRef,
     eye: [f64; 3],
     target: Position,
-    state: &str,
+    axis: Option<&str>,
 ) -> Option<Support> {
-    let axis = state.split_once('[').and_then(|(_, properties)| {
-        properties
-            .trim_end_matches(']')
-            .split(',')
-            .find_map(|property| property.strip_prefix("axis="))
-    });
     for (normal, face) in [
         ([0, 1, 0], BlockFace::Up),
         ([1, 0, 0], BlockFace::East),
@@ -109,21 +273,35 @@ fn support(
             continue;
         };
         let block = [anchor.x, anchor.y, anchor.z];
-        let point =
-            std::array::from_fn(|i| f64::from(block[i]) + 0.5 + f64::from(normal[i]) * 0.499);
-        if (0..3).map(|i| (eye[i] - point[i]).powi(2)).sum::<f64>() > 4.5_f64.powi(2) {
+        let Some(support_state) = level.block_state(host, block) else {
+            continue;
+        };
+        if support_state
+            .block()
+            .id(host)
+            .is_none_or(observation::is_air_id)
+        {
             continue;
         }
-        if level
-            .clip(
-                host,
-                eye,
-                point,
-                mod_api::ClipBlock::Outline,
-                mod_api::ClipFluid::None,
-            )
-            .is_some_and(|hit| !hit.miss && hit.block == block && hit.face == face)
-        {
+        let center: [f64; 3] =
+            std::array::from_fn(|i| f64::from(block[i]) + 0.5 + f64::from(normal[i]) * 0.499);
+        let (u, v) = match normal {
+            [0, _, 0] => (0, 2),
+            [0, 0, _] => (0, 1),
+            _ => (1, 2),
+        };
+        let visible = |point| {
+            level
+                .clip(
+                    host,
+                    eye,
+                    point,
+                    mod_api::ClipBlock::Outline,
+                    mod_api::ClipFluid::None,
+                )
+                .is_some_and(|hit| !hit.miss && hit.block == block && hit.face == face)
+        };
+        if let Some(point) = visible_point(eye, center, u, v, visible) {
             return Some(Support {
                 block,
                 normal,
@@ -134,15 +312,19 @@ fn support(
     None
 }
 
-pub(super) fn stance(
+fn stance(
     host: &dyn Host,
     level: LevelRef,
     current: Position,
     target: Position,
     settings: &NavigationSettings,
-    state: &str,
-    occupied: bool,
+    edit: Edit,
 ) -> Option<Position> {
+    let metadata = host.block_states();
+    let axis = match edit {
+        Edit::Place(state) => state.property(&metadata, "axis").ok().flatten(),
+        Edit::Break => None,
+    };
     let terrain = WalkTerrain::new(host, level, settings, None);
     let viable = |pos: Position| {
         if pos.x == target.x
@@ -159,22 +341,11 @@ pub(super) fn stance(
         if terrain.tile(pos) != Tile::Open {
             return false;
         }
-        if occupied {
-            let block = [target.x, target.y, target.z];
-            let center = block.map(|v| f64::from(v) + 0.5);
-            return (0..3).map(|i| (eye[i] - center[i]).powi(2)).sum::<f64>() <= 4.5_f64.powi(2)
-                && level
-                    .clip(
-                        host,
-                        eye,
-                        center,
-                        mod_api::ClipBlock::Outline,
-                        mod_api::ClipFluid::None,
-                    )
-                    .is_some_and(|hit| !hit.miss && hit.block == block)
-                && !(pos.x == target.x && pos.z == target.z);
+        if edit == Edit::Break {
+            return !(pos.x == target.x && pos.z == target.z)
+                && break_point(host, level, eye, target).is_some();
         }
-        support(host, level, eye, target, state).is_some()
+        support(host, level, eye, target, axis).is_some()
     };
     if viable(current) {
         return Some(current);
@@ -203,32 +374,21 @@ pub(super) fn place(
     player: PlayerRef,
     level: LevelRef,
     target: Position,
-    state: &str,
+    state: BlockState,
     settings: &NavigationSettings,
 ) {
     let Some(eye) = player.entity().eye_position(client) else {
         return;
     };
-    let Some(anchor) = support(client, level, eye, target, state) else {
+    let metadata = client.block_states();
+    let axis = state.property(&metadata, "axis").ok().flatten();
+    let Some(anchor) = support(client, level, eye, target, axis) else {
         return;
     };
-    let block = state.split('[').next().unwrap_or(state);
-    let wanted = observation::block_key(block);
-    let slot = player
-        .with_inventory(client, |inv| {
-            inv.iter().find_map(|(slot, stack)| {
-                (slot < if settings.allow_inventory { 36 } else { 9 }
-                    && stack
-                        .item()
-                        .id(client)
-                        .is_some_and(|id| observation::block_key(id) == wanted))
-                .then_some(slot as u8)
-            })
-        })
-        .flatten();
-    let Some(slot) =
-        slot.and_then(|slot| crate::inventory::client_hotbar_slot(client, player, slot, settings))
-    else {
+    let limit = if settings.allow_inventory { 36 } else { 9 };
+    let Some(slot) = material_slot(client, player, state, limit).and_then(|slot| {
+        crate::inventory::client_hotbar_slot(client, player, slot as u8, settings)
+    }) else {
         return;
     };
     if player.selected_slot(client) != Some(usize::from(slot)) {

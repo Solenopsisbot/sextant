@@ -89,6 +89,8 @@ Put a schematic in the Sunrise instance’s `schematics/` folder and run `#build
 The Sponge v3 reader places the block palette at the file’s signed offset from that origin and clears occupied cells marked as air. Clients use a visible support face and the matching inventory item. For a horizontal log, the builder needs a support face on the requested axis. Entity, block-entity and biome data are outside the block placement stream.
 Sponge and Litematic regions include their air cells. In JSON blueprints, only listed coordinates take part. Use `#set buildSkipBlocks air` to leave schematic air untouched, or `#set buildIgnoreBlocks gold_block` to preserve gold in otherwise empty cells. `buildSkipBlocks` matches the material requested by the schematic. `buildIgnoreExisting` preserves all occupied cells and fills missing blocks. `okIfAir` names schematic materials to clear, and `okIfWater` preserves existing water. Break restrictions apply to clearing and replacement. With `allowPlace` off, Sextant can still clear schematic air. All five builder settings are available in the HTTP and WebSocket controls.
 
+Use `#set buildSubstitutes stone->bricks,andesite` to prefer bricks and use andesite when the bricks run out. Sextant also tries the next choice when it cannot reach a suitable support face for the preferred material. Multiple rules share the same command, for example `stone->bricks,andesite,oak_log->birch_log`. Compatible block properties carry across, including a log’s axis. A builder waiting for materials resumes when the player restocks. `#set buildValidSubstitutes stone->gold_block` accepts an existing gold block wherever the schematic requests stone. Set either map to `{}` to clear it. In the settings API, use a JSON object such as `{"stone":["bricks","andesite"]}` for each map. Client builds look in the hotbar and include main storage when `allowInventory` is enabled.
+
 `litematica` and `schematica` accept JSON, Sponge schematic, and gzip-compressed `.litematic` files through their
 compatibility spellings. Litematic regions, block-state properties, negative region sizes, and packed palette data
 are decoded into the same validated placement stream.
@@ -177,6 +179,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

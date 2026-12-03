@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 /// Sorted resource locations. Settings snapshots share the list between player ticks.
@@ -16,22 +19,105 @@ impl TryFrom<Vec<String>> for BlockList {
 
     fn try_from(mut entries: Vec<String>) -> Result<Self, Self::Error> {
         for id in &mut entries {
-            let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id.as_str()));
-            let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
-            if namespace.is_empty()
-                || path.is_empty()
-                || !namespace.bytes().all(valid)
-                || !path.bytes().all(|b| valid(b) || b == b'/')
-            {
-                return Err("invalid block resource location");
-            }
-            if namespace == "minecraft" && id.contains(':') {
-                *id = path.to_owned();
-            }
+            normalize_block_id(id)?;
         }
         entries.sort_unstable();
         entries.dedup();
         Ok(Self(entries.into()))
+    }
+}
+
+fn normalize_block_id(id: &mut String) -> Result<(), &'static str> {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id.as_str()));
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
+    if namespace.is_empty()
+        || path.is_empty()
+        || !namespace.bytes().all(valid)
+        || !path.bytes().all(|b| valid(b) || b == b'/')
+    {
+        return Err("invalid block resource location");
+    }
+    if namespace == "minecraft" && id.contains(':') {
+        *id = path.to_owned();
+    }
+    Ok(())
+}
+
+/// Source block to ordered material choices. Keys use the same names as block list settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Vec<String>>")]
+pub struct BlockMap(Arc<BTreeMap<String, Vec<String>>>);
+
+impl TryFrom<BTreeMap<String, Vec<String>>> for BlockMap {
+    type Error = &'static str;
+
+    fn try_from(entries: BTreeMap<String, Vec<String>>) -> Result<Self, Self::Error> {
+        let mut normalized = BTreeMap::new();
+        for (mut source, mut choices) in entries {
+            normalize_block_id(&mut source)?;
+            if choices.is_empty() {
+                return Err("expected at least one substitute");
+            }
+            for choice in &mut choices {
+                normalize_block_id(choice)?;
+            }
+            if normalized.insert(source, choices).is_some() {
+                return Err("duplicate substitution source");
+            }
+        }
+        Ok(Self(Arc::new(normalized)))
+    }
+}
+
+impl Serialize for BlockMap {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
+impl BlockMap {
+    fn parse(value: &str) -> Option<Self> {
+        if matches!(value.trim(), "{}" | "[]" | "") {
+            return Some(Self::default());
+        }
+        let mut entries = BTreeMap::new();
+        let mut choices = None;
+        for token in value.split(',') {
+            let block = if let Some((source, first)) = token.split_once("->") {
+                let std::collections::btree_map::Entry::Vacant(entry) =
+                    entries.entry(source.trim().to_owned())
+                else {
+                    return None;
+                };
+                choices = Some(entry.insert(Vec::new()));
+                first
+            } else {
+                token
+            };
+            choices.as_mut()?.push(block.trim().to_owned());
+        }
+        Self::try_from(entries).ok()
+    }
+
+    pub(crate) fn choices(&self, source: &str) -> &[String] {
+        self.0
+            .get(source.strip_prefix("minecraft:").unwrap_or(source))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+impl std::fmt::Display for BlockMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("{}");
+        }
+        for (index, (source, choices)) in self.0.iter().enumerate() {
+            if index != 0 {
+                f.write_str(",")?;
+            }
+            write!(f, "{source}->{}", choices.join(","))?;
+        }
+        Ok(())
     }
 }
 
@@ -79,6 +165,10 @@ pub struct NavigationSettings {
     pub block_placement_penalty: f64,
     #[serde(rename = "jumpPenalty")]
     pub jump_penalty: f64,
+    #[serde(rename = "buildSubstitutes")]
+    pub build_substitutes: BlockMap,
+    #[serde(rename = "buildValidSubstitutes")]
+    pub build_valid_substitutes: BlockMap,
     #[serde(rename = "buildIgnoreExisting")]
     pub build_ignore_existing: bool,
     #[serde(rename = "buildSkipBlocks")]
@@ -175,6 +265,8 @@ impl Default for NavigationSettings {
                     .to_vec(),
             )
             .unwrap(),
+            build_substitutes: BlockMap::default(),
+            build_valid_substitutes: BlockMap::default(),
             build_ignore_existing: false,
             build_skip_blocks: BlockList::default(),
             build_ignore_blocks: BlockList::default(),
@@ -217,6 +309,7 @@ pub enum SettingValue {
     Bool(bool),
     Number(f64),
     Blocks(BlockList),
+    Map(BlockMap),
 }
 
 impl std::fmt::Display for SettingValue {
@@ -224,6 +317,7 @@ impl std::fmt::Display for SettingValue {
         match self {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Number(n) => write!(f, "{n}"),
+            Self::Map(map) => write!(f, "{map}"),
             Self::Blocks(items) if items.0.is_empty() => f.write_str("[]"),
             Self::Blocks(items) => f.write_str(&items.0.join(",")),
         }
@@ -256,6 +350,9 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "buildSubstitutes" | "buildValidSubstitutes" => {
+                BlockMap::parse(text).map(SettingValue::Map)
+            }
             "acceptableThrowawayItems"
             | "buildSkipBlocks"
             | "buildIgnoreBlocks"
@@ -329,6 +426,10 @@ impl NavigationSettings {
             )),
             "jumpPenalty" => Some(SettingValue::Number(self.jump_penalty)),
             "blockPlacementPenalty" => Some(SettingValue::Number(self.block_placement_penalty)),
+            "buildSubstitutes" => Some(SettingValue::Map(self.build_substitutes.clone())),
+            "buildValidSubstitutes" => {
+                Some(SettingValue::Map(self.build_valid_substitutes.clone()))
+            }
             "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
             "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
             "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
@@ -409,6 +510,10 @@ impl NavigationSettings {
             }
             ("blockPlacementPenalty", SettingValue::Number(n)) if n.is_finite() && n >= 0.0 => {
                 self.block_placement_penalty = n
+            }
+            ("buildSubstitutes", SettingValue::Map(value)) => self.build_substitutes = value,
+            ("buildValidSubstitutes", SettingValue::Map(value)) => {
+                self.build_valid_substitutes = value
             }
             ("buildIgnoreExisting", SettingValue::Bool(value)) => {
                 self.build_ignore_existing = value
@@ -530,6 +635,8 @@ const SETTING_NAMES: &[&str] = &[
     "acceptableThrowawayItems",
     "blockPlacementPenalty",
     "jumpPenalty",
+    "buildSubstitutes",
+    "buildValidSubstitutes",
     "buildIgnoreExisting",
     "buildSkipBlocks",
     "buildIgnoreBlocks",
@@ -579,6 +686,38 @@ pub(crate) fn canonical_name(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_maps_keep_priority_across_chat_and_json() {
+        let mut settings = NavigationSettings::default();
+        let value = NavigationSettings::parse_value(
+            "buildSubstitutes",
+            "minecraft:stone->granite,diorite,oak_log->minecraft:birch_log",
+        )
+        .unwrap();
+        settings.set("buildSubstitutes", value).unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            json["buildSubstitutes"],
+            serde_json::json!({"stone":["granite","diorite"],"oak_log":["birch_log"]})
+        );
+        let restored: NavigationSettings = serde_json::from_value(json).unwrap();
+        let printed = restored.get("buildSubstitutes").unwrap().to_string();
+        assert_eq!(
+            NavigationSettings::parse_value("buildSubstitutes", &printed),
+            settings.get("buildSubstitutes")
+        );
+        for invalid in [
+            "stone",
+            "a->",
+            "a->b,minecraft:a->c",
+            "a->b,a->c",
+            "a->b,!",
+            "a->b,",
+        ] {
+            assert!(NavigationSettings::parse_value("buildValidSubstitutes", invalid).is_none());
+        }
+    }
 
     #[test]
     fn block_lists_round_trip_and_disallow_takes_precedence() {

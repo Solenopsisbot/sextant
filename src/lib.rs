@@ -6,7 +6,7 @@
 pub mod blueprint;
 mod bridge;
 mod building;
-use building::CellAction;
+use building::{CellAction, Edit, Supply};
 pub mod commands;
 pub mod config;
 pub mod control;
@@ -842,24 +842,38 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
             if let Some(level) = level {
                 let pos = placement.position;
                 let settings = navigation_settings();
-                match building::cell_action(client, level, &placement, &settings) {
+                match building::cell_action(
+                    client,
+                    level,
+                    &placement,
+                    &settings,
+                    Supply::Client(event.player),
+                ) {
                     CellAction::Skip => {
                         ACTIVE_GOAL.set(None);
                         advance_build_task();
                     }
-                    CellAction::Break => {
-                        dig_client_block(client, event.player, pos, previous_dig);
+                    CellAction::Edit { from, .. } if from != block_position(current) => {
+                        ACTIVE_GOAL.set(Some(from.into()))
+                    }
+                    CellAction::Edit {
+                        edit: Edit::Break, ..
+                    } => {
+                        if let Some(point) = event
+                            .player
+                            .entity()
+                            .eye_position(client)
+                            .and_then(|eye| building::break_point(client, level, eye, pos))
+                        {
+                            dig_client_block_at(client, event.player, pos, point, previous_dig);
+                        }
                         ACTIVE_GOAL.set(None);
                     }
-                    CellAction::Place(_) => building::place(
-                        client,
-                        event.player,
-                        level,
-                        pos,
-                        &placement.block,
-                        &settings,
-                    ),
-                    CellAction::Unloaded => ACTIVE_GOAL.set(None),
+                    CellAction::Edit {
+                        edit: Edit::Place(state),
+                        ..
+                    } => building::place(client, event.player, level, pos, state, &settings),
+                    CellAction::Wait | CellAction::Unloaded => ACTIVE_GOAL.set(None),
                 }
             }
         } else {
@@ -934,8 +948,19 @@ fn dig_client_block(
     block: Position,
     previous: Option<Position>,
 ) {
+    let center = [block.x, block.y, block.z].map(|v| f64::from(v) + 0.5);
+    dig_client_block_at(client, player, block, center, previous);
+}
+
+fn dig_client_block_at(
+    client: &mut dyn ClientHost,
+    player: mod_api::PlayerRef,
+    block: Position,
+    point: [f64; 3],
+    previous: Option<Position>,
+) {
     let settings = navigation_settings();
-    if aim_at_block(client, player, block)
+    if aim_at_point(client, player, point)
         && matches!(client.crosshair_target(), Some(mod_api::CrosshairTarget::Block { pos, .. })
             if [pos.x, pos.y, pos.z] == [block.x, block.y, block.z])
         && let Some(level) = player.level(client)
@@ -1356,12 +1381,25 @@ fn tick_server_player_inner(
                 false
             }
         } else if let (Some(placement), Some(level)) = (build.as_ref(), level) {
-            match building::cell_action(server, level, placement, &navigation_settings()) {
+            match building::cell_action(
+                server,
+                level,
+                placement,
+                &navigation_settings(),
+                Supply::Server(event.player),
+            ) {
                 CellAction::Skip => true,
-                CellAction::Place(state) => {
-                    place_build_block(server, level, event.player, placement, state)
+                CellAction::Edit { from, .. } if from != block_position(current) => {
+                    ACTIVE_GOAL.set(Some(from.into()));
+                    false
                 }
-                CellAction::Break => match dig_server_block(
+                CellAction::Edit {
+                    edit: Edit::Place(state),
+                    ..
+                } => place_build_block(server, level, event.player, placement, state),
+                CellAction::Edit {
+                    edit: Edit::Break, ..
+                } => match dig_server_block(
                     server,
                     event.player,
                     level,
@@ -1377,7 +1415,7 @@ fn tick_server_player_inner(
                         false
                     }
                 },
-                CellAction::Unloaded => {
+                CellAction::Wait | CellAction::Unloaded => {
                     ACTIVE_GOAL.set(None);
                     false
                 }
@@ -1732,24 +1770,17 @@ fn resolve_find_task(
                 if *index - start == 64 {
                     return;
                 }
-                let action = building::cell_action(host, level, placement, &settings);
+                let supply = if scope.is_some() {
+                    Supply::Server(actor)
+                } else {
+                    Supply::Client(actor)
+                };
+                let action = building::cell_action(host, level, placement, &settings, supply);
                 match action {
                     CellAction::Skip => *index += 1,
                     CellAction::Unloaded => break placement.position,
-                    CellAction::Break | CellAction::Place(_) => {
-                        let Some(stance) = building::stance(
-                            host,
-                            level,
-                            current_block,
-                            placement.position,
-                            &settings,
-                            &placement.block,
-                            action == CellAction::Break,
-                        ) else {
-                            return;
-                        };
-                        break stance;
-                    }
+                    CellAction::Wait => return,
+                    CellAction::Edit { from, .. } => break from,
                 }
             }
         }
@@ -2000,18 +2031,19 @@ fn place_build_block(
     placement: &BuildPlacement,
     state: mod_api::BlockState,
 ) -> bool {
-    let block_name = placement
-        .block
-        .split_once('[')
-        .map_or(placement.block.as_str(), |(name, _)| name);
-    let block_name = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
     let material = if player.is_creative(server).unwrap_or(false) {
         None
     } else {
-        let Some(material) = find_seed_slot(server, player, block_name) else {
+        let Some(slot) = building::material_slot(server, player, state, u32::MAX) else {
             return false;
         };
-        Some(material)
+        let Some(stack) = player
+            .with_inventory(server, |inv| inv.get(slot)?.project())
+            .flatten()
+        else {
+            return false;
+        };
+        Some((slot, stack))
     };
     let original_stack = material.as_ref().map(|(_, stack)| stack.clone());
     if let Some((slot, stack)) = material.as_ref() {
@@ -3013,7 +3045,7 @@ fn start_blueprint(
 
 fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Option<Position>) {
     match name {
-        "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
+        "stop" | "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
             ACTIVE_GOAL.set(None);
             ACTIVE_PATHING.set(false);
             active_task().replace(None);
