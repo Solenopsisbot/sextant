@@ -85,8 +85,8 @@ path. `tunnel <height> <width> <length>` clears a finite volume in deterministic
 ```
 
 and places its validated blocks in deterministic support-first order on the server.
-Prefix a file path with `@` to load JSON or a Sponge `.schem` file, for example `build @house.schem`.
-Append `x y z` to choose an explicit blueprint origin. Without coordinates, the current player position is used.
+Put a schematic in the Sunrise instance’s `schematics/` folder and run `#build house.schem`. Add coordinates to set an origin, for example `#build house.schem ~3 ~ ~-1`. Without coordinates, building starts relative to the player’s feet. Server-directed builds read the server instance’s folder. Explicit paths such as `@house.schem` and inline JSON also work.
+The Sponge v3 reader places the block palette at the file’s signed offset from that origin and leaves air cells untouched. Clients use a visible support face and the matching inventory item. For a horizontal log, the builder needs a support face on the requested axis. Entity, block-entity and biome data are outside the block placement stream.
 `litematica` and `schematica` accept JSON, Sponge schematic, and gzip-compressed `.litematic` files through their
 compatibility spellings. Litematic regions, block-state properties, negative region sizes, and packed palette data
 are decoded into the same validated placement stream.
@@ -175,6 +175,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

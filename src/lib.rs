@@ -5,6 +5,7 @@
 
 pub mod blueprint;
 mod bridge;
+mod building;
 pub mod commands;
 pub mod config;
 pub mod control;
@@ -118,7 +119,7 @@ enum ActiveTask {
         target: Option<Position>,
     },
     Build {
-        placements: Vec<BuildPlacement>,
+        placements: Arc<[BuildPlacement]>,
         index: usize,
     },
     Surface {
@@ -510,6 +511,12 @@ fn register_server_commands(event: &mut RegisterCommandsEvent<'_>) {
                         args.push(value.to_string());
                     }
                 }
+                if args.len() == 1 && !blueprint.trim_start().starts_with('{') {
+                    let parts: Vec<_> = blueprint.split_whitespace().map(str::to_owned).collect();
+                    if parts.len() == 4 {
+                        args = parts;
+                    }
+                }
                 enqueue_server_request(
                     player.uuid(),
                     RequestKind::Command {
@@ -731,6 +738,15 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     let _ = client.chat_line(text);
                 }
             }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
+            {
+                let pos = event.player.entity().position(client).map(block_position);
+                if let Err(reason) = start_blueprint(&args, &client.instance_dir(), pos, None) {
+                    let text = Text::translate("sextant.build.error", vec![Text::literal(reason)]);
+                    let _ = client.chat_line(text);
+                }
+            }
             RequestKind::Command { name, args } => apply_command(
                 &name,
                 &args,
@@ -822,42 +838,32 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 dig_client_block(client, event.player, position, previous_dig);
             }
         } else if let Some(placement) = active_build_target() {
-            let settings = navigation_settings();
-            if !settings.allow_place
-                || level
-                    .and_then(|level| block_id_at(client, level, placement.position))
-                    .is_some_and(|id| !observation::is_air_id(id) && !settings.can_break(id))
-            {
-                ACTIVE_GOAL.set(None);
-                advance_build_task();
-            } else {
-                let placed = level
-                    .and_then(|level| {
-                        let expected = mod_api::prelude::BlockStatesHost::block_state_id(
-                            client,
-                            &placement.block,
-                        )?;
-                        Some(
-                            level.block_state(
-                                client,
-                                [
-                                    placement.position.x,
-                                    placement.position.y,
-                                    placement.position.z,
-                                ],
-                            ) == Some(expected),
-                        )
-                    })
-                    .unwrap_or(false);
-                if placed {
+            if let Some(level) = level {
+                let pos = placement.position;
+                let settings = navigation_settings();
+                let expected =
+                    mod_api::prelude::BlockStatesHost::block_state_id(client, &placement.block);
+                let existing = block_id_at(client, level, pos);
+                let occupied = existing.is_some_and(|id| !observation::is_air_id(id));
+                if expected.is_none()
+                    || level.block_state(client, [pos.x, pos.y, pos.z]) == expected
+                    || !settings.allow_place
+                    || occupied && existing.is_some_and(|id| !settings.can_break(id))
+                {
                     ACTIVE_GOAL.set(None);
                     advance_build_task();
-                } else {
-                    let _ = client_use_block(
+                } else if occupied {
+                    dig_client_block(client, event.player, pos, previous_dig);
+                    // Choose a support face again once the obstructing block is gone.
+                    ACTIVE_GOAL.set(None);
+                } else if existing.is_some() {
+                    building::place(
                         client,
                         event.player,
-                        placement.position,
-                        Some(&placement.block),
+                        level,
+                        pos,
+                        &placement.block,
+                        &settings,
                     );
                 }
             }
@@ -1227,6 +1233,17 @@ fn tick_server_player_inner(
                         event.player.entity().position(server).map(block_position),
                     ))
                 {
+                    let _ = event.player.tell(server, text);
+                }
+            }
+            RequestKind::Command { name, args }
+                if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
+            {
+                let pos = event.player.entity().position(server).map(block_position);
+                if let Err(reason) =
+                    start_blueprint(&args, &server.instance_dir(), pos, Some(player_id))
+                {
+                    let text = Text::translate("sextant.build.error", vec![Text::literal(reason)]);
                     let _ = event.player.tell(server, text);
                 }
             }
@@ -1672,11 +1689,35 @@ fn resolve_find_task(
             let Some(placement) = placements.get(*index) else {
                 return;
             };
-            Position {
-                x: placement.position.x,
-                y: placement.position.y.saturating_add(1),
-                z: placement.position.z,
+            let Some(existing) = block_id_at(host, level, placement.position) else {
+                ACTIVE_GOAL.set(Some(placement.position.into()));
+                return;
+            };
+            let pos = placement.position;
+            let actual = level.block_state(host, [pos.x, pos.y, pos.z]);
+            let expected =
+                mod_api::prelude::BlockStatesHost::block_state_id(host, &placement.block);
+            if expected.is_none()
+                || actual == expected
+                || !settings.allow_place
+                || (!observation::is_air_id(existing) && !settings.can_break(existing))
+            {
+                drop(task_state);
+                advance_build_task();
+                return;
             }
+            let Some(stance) = building::stance(
+                host,
+                level,
+                current_block,
+                pos,
+                &settings,
+                &placement.block,
+                !observation::is_air_id(existing),
+            ) else {
+                return;
+            };
+            stance
         }
         ActiveTask::Surface { target } => {
             if target.is_none() {
@@ -2012,6 +2053,7 @@ fn advance_build_task() {
     *index = index.saturating_add(1);
     if *index >= placements.len() {
         *task = None;
+        ACTIVE_PATHING.set(false);
     }
 }
 
@@ -2925,6 +2967,40 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
         .teleport_to_level(server, dimension, [x, y, z], None);
 }
 
+fn start_blueprint(
+    args: &[String],
+    instance: &std::path::Path,
+    current: Option<Position>,
+    scope: Option<u128>,
+) -> Result<(), String> {
+    let (source, coords) = args.split_first().ok_or("missing schematic")?;
+    let origin = if coords.is_empty() {
+        current
+    } else {
+        parse_relative_position(coords, current)
+    }
+    .ok_or("invalid build origin")?;
+    let blueprint = Blueprint::from_argument(source, instance)?;
+    let placements: Vec<_> = blueprint
+        .actions(origin)
+        .into_iter()
+        .map(|action| BuildPlacement {
+            position: action.position,
+            block: action.block.to_owned(),
+        })
+        .collect();
+    if !placements.is_empty() {
+        begin_task_for_scope(
+            ActiveTask::Build {
+                placements: placements.into(),
+                index: 0,
+            },
+            scope,
+        );
+    }
+    Ok(())
+}
+
 fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Option<Position>) {
     match name {
         "forcecancel" | "fc" | "cancel" | "c" if args.is_empty() => {
@@ -3000,40 +3076,6 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
                 },
                 scope,
             );
-        }
-        "build" | "litematica" | "schematica" if args.len() == 1 || args.len() == 4 => {
-            let blueprint = args[0]
-                .strip_prefix('@')
-                .map_or_else(|| Blueprint::parse(&args[0]), Blueprint::load);
-            let Ok(blueprint) = blueprint else {
-                return;
-            };
-            let origin = if args.len() == 4 {
-                let Some(origin) = parse_relative_position(&args[1..], remembered_position(scope))
-                else {
-                    return;
-                };
-                origin
-            } else {
-                remembered_position(scope).unwrap_or(Position { x: 0, y: 0, z: 0 })
-            };
-            let placements = blueprint
-                .actions(origin)
-                .into_iter()
-                .map(|action| BuildPlacement {
-                    position: action.position,
-                    block: action.block.to_owned(),
-                })
-                .collect::<Vec<_>>();
-            if !placements.is_empty() {
-                begin_task_for_scope(
-                    ActiveTask::Build {
-                        placements,
-                        index: 0,
-                    },
-                    scope,
-                );
-            }
         }
         "farm" if args.len() >= 2 && args.first().is_some_and(|value| value == "range") => {
             let Some((crop, range)) = farm_range_arguments(&args[1..]) else {
@@ -3364,7 +3406,7 @@ fn begin_selection_build(scope: Option<u128>, mode: &str, block: &str) {
     };
     begin_task_for_scope(
         ActiveTask::Build {
-            placements,
+            placements: placements.into(),
             index: 0,
         },
         scope,
@@ -3380,7 +3422,7 @@ fn begin_selection_shape(scope: Option<u128>, mode: &str, block: &str, axis: &st
     };
     begin_task_for_scope(
         ActiveTask::Build {
-            placements,
+            placements: placements.into(),
             index: 0,
         },
         scope,

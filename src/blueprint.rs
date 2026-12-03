@@ -32,6 +32,23 @@ impl Blueprint {
         Ok(blueprint)
     }
 
+    pub(crate) fn from_argument(argument: &str, instance: &Path) -> Result<Self, String> {
+        if let Some(path) = argument.strip_prefix('@') {
+            return Self::load(path);
+        }
+        if argument.trim_start().starts_with('{') {
+            return Self::parse(argument);
+        }
+        let path = Path::new(argument);
+        if path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("expected a filename in schematics/".to_owned());
+        }
+        Self::load(instance.join("schematics").join(path))
+    }
+
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let bytes = std::fs::read(path)
@@ -64,83 +81,93 @@ impl Blueprint {
             .map(|_| &root)
             .or_else(|| root.get("Schematic"))
             .ok_or_else(|| "schematic root is not a compound".to_owned())?;
-        let width = view
-            .get("Width")
-            .and_then(Nbt::as_i32)
-            .ok_or_else(|| "schematic missing Width".to_owned())?;
-        let height = view
-            .get("Height")
-            .and_then(Nbt::as_i32)
-            .ok_or_else(|| "schematic missing Height".to_owned())?;
-        let length = view
-            .get("Length")
-            .and_then(Nbt::as_i32)
-            .ok_or_else(|| "schematic missing Length".to_owned())?;
-        if width <= 0 || height <= 0 || length <= 0 {
-            return Err("schematic has invalid dimensions".to_owned());
+        Self::parse_sponge(view)
+    }
+
+    fn parse_sponge(view: &Nbt) -> Result<Self, String> {
+        let dimension = |key| match view.get(key) {
+            Some(Nbt::Short(value)) if *value != 0 => Ok(i32::from(*value as u16)),
+            Some(Nbt::Int(value)) if (1..=65535).contains(value) => Ok(*value),
+            _ => Err(format!("invalid schematic {key}")),
+        };
+        let width = dimension("Width")?;
+        let height = dimension("Height")?;
+        let length = dimension("Length")?;
+        let volume = i64::from(width) * i64::from(height) * i64::from(length);
+        if volume > 1_000_000 {
+            return Err("schematic exceeds the build volume limit".to_owned());
         }
-        let palette = view
+        let (container, data_key, offset) = if view.get("Version").and_then(Nbt::as_i32) == Some(3)
+        {
+            let offset = match view.get("Offset") {
+                None => [0; 3],
+                Some(Nbt::IntArray(values)) => values
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| "schematic Offset must contain three coordinates")?,
+                Some(_) => return Err("invalid schematic Offset".to_owned()),
+            };
+            let Some(blocks) = view.get("Blocks") else {
+                return Ok(Self {
+                    name: String::new(),
+                    blocks: Vec::new(),
+                });
+            };
+            (blocks, "Data", offset)
+        } else {
+            (view, "BlockData", [0; 3])
+        };
+        let palette = container
             .get("Palette")
             .and_then(Nbt::as_compound)
             .ok_or_else(|| "schematic has no block palette".to_owned())?;
-        let palette_len = palette
-            .values()
-            .filter_map(Nbt::as_i32)
-            .filter_map(|index| usize::try_from(index).ok())
-            .max()
-            .map_or(0, |index| index.saturating_add(1));
-        let mut names = vec![None; palette_len];
+        let mut names = std::collections::HashMap::with_capacity(palette.len());
         for (name, index) in palette {
             let index = index
                 .as_i32()
-                .and_then(|index| usize::try_from(index).ok())
-                .ok_or_else(|| "schematic palette index is not an integer".to_owned())?;
-            let slot = names
-                .get_mut(index)
-                .ok_or_else(|| "schematic palette index is out of range".to_owned())?;
-            *slot = Some(if name.contains(':') {
+                .and_then(|i| usize::try_from(i).ok())
+                .ok_or_else(|| "invalid schematic palette index".to_owned())?;
+            let state = if name.contains(':') {
                 name.clone()
             } else {
                 format!("minecraft:{name}")
-            });
+            };
+            if names.insert(index, state).is_some() {
+                return Err("duplicate schematic palette index".to_owned());
+            }
         }
-        let names = names
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| "schematic palette has gaps".to_owned())?;
-        let data = view
-            .get("BlockData")
+        let data = container
+            .get(data_key)
             .and_then(Nbt::as_bytes)
-            .ok_or_else(|| "schematic has no BlockData palette stream".to_owned())?;
-        let expected = usize::try_from(width)
-            .ok()
-            .and_then(|width| {
-                usize::try_from(height)
-                    .ok()
-                    .and_then(|height| width.checked_mul(height))
-            })
-            .and_then(|area| {
-                usize::try_from(length)
-                    .ok()
-                    .and_then(|length| area.checked_mul(length))
-            })
-            .ok_or_else(|| "schematic dimensions overflow".to_owned())?;
+            .ok_or_else(|| format!("schematic has no {data_key} palette stream"))?;
         let mut cursor = 0;
-        let mut blocks = Vec::with_capacity(expected);
-        for index in 0..expected {
+        let mut blocks = Vec::new();
+        for index in 0..volume as i32 {
             let palette_index = nbt::read_varint(data, &mut cursor)?;
             let name = names
-                .get(palette_index)
+                .get(&palette_index)
                 .ok_or_else(|| format!("schematic block {index} palette index is out of range"))?;
-            if name != "minecraft:air" {
-                let x = (index as i32) % width;
-                let z = (index as i32 / width) % length;
-                let y = index as i32 / (width * length);
+            if !is_air_block(name) {
+                let relative = [
+                    index % width,
+                    index / (width * length),
+                    (index / width) % length,
+                ];
+                let mut coords = offset;
+                for (coord, delta) in coords.iter_mut().zip(relative) {
+                    *coord = coord
+                        .checked_add(delta)
+                        .ok_or("schematic Offset overflow")?;
+                }
+                let [x, y, z] = coords;
                 blocks.push(BlueprintBlock {
                     offset: Position { x, y, z },
                     block: name.clone(),
                 });
             }
+        }
+        if cursor != data.len() {
+            return Err("extra schematic block data".to_owned());
         }
         let blueprint = Self {
             name: String::new(),
@@ -431,7 +458,7 @@ enum Nbt {
     String(String),
     List(Vec<Nbt>),
     Compound(std::collections::BTreeMap<String, Nbt>),
-    IntArray,
+    IntArray(Vec<i32>),
     LongArray(Vec<i64>),
 }
 
@@ -606,8 +633,16 @@ mod nbt {
                     if length < 0 {
                         return Err("negative NBT int-array length".to_owned());
                     }
-                    let _ = self.take((length as usize).saturating_mul(4))?;
-                    Ok(Nbt::IntArray)
+                    let bytes = self.take((length as usize).saturating_mul(4))?;
+                    Ok(Nbt::IntArray(
+                        bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(i32::from_be_bytes)
+                            .collect(),
+                    ))
                 }
                 12 => {
                     let length = self.i32()?;
@@ -642,6 +677,9 @@ mod nbt {
                 .get(*cursor)
                 .ok_or_else(|| "truncated schematic BlockData".to_owned())?;
             *cursor += 1;
+            if shift == 28 && byte > 7 {
+                return Err("invalid schematic palette index".to_owned());
+            }
             value |= u32::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return usize::try_from(value).map_err(|_| "BlockData index overflow".to_owned());
@@ -722,6 +760,48 @@ mod tests {
         assert_eq!(Blueprint::load_bytes(json).unwrap().blocks.len(), 1);
         let mut cursor = 0;
         assert_eq!(nbt::read_varint(&[0x80, 0x01], &mut cursor).unwrap(), 128);
+    }
+
+    #[test]
+    fn sponge_versions_decode_their_own_palette_stream_and_origin() {
+        let palette = Nbt::Compound(
+            [
+                ("minecraft:air".into(), Nbt::Int(2)),
+                ("oak_log[axis=z]".into(), Nbt::Int(180)),
+            ]
+            .into(),
+        );
+        for version in [2, 3] {
+            let mut root = std::collections::BTreeMap::from([
+                ("Version".to_owned(), Nbt::Int(version)),
+                ("Width".to_owned(), Nbt::Short(1)),
+                ("Length".to_owned(), Nbt::Short(2)),
+                ("Height".to_owned(), Nbt::Short(1)),
+            ]);
+            let data = Nbt::ByteArray(vec![2, 0xb4, 1]);
+            let expected = if version == 2 {
+                root.insert("Palette".into(), palette.clone());
+                root.insert("BlockData".into(), data);
+                Position { x: 0, y: 0, z: 1 }
+            } else {
+                root.insert("Offset".into(), Nbt::IntArray(vec![-2, 7, 9]));
+                root.insert(
+                    "Blocks".into(),
+                    Nbt::Compound(
+                        [("Palette".into(), palette.clone()), ("Data".into(), data)].into(),
+                    ),
+                );
+                Position { x: -2, y: 7, z: 10 }
+            };
+            let schematic = Blueprint::parse_sponge(&Nbt::Compound(root)).unwrap();
+            assert_eq!(
+                schematic.blocks,
+                [BlueprintBlock {
+                    block: "minecraft:oak_log[axis=z]".into(),
+                    offset: expected
+                }]
+            );
+        }
     }
 
     #[test]
