@@ -1,9 +1,11 @@
 //! Waypoints follow the open world, dimension, and submitting player.
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mod_api::{ClientHost, Host, LevelRef, PlayerRef, ServerHost, Text};
 use sha1::{Digest, Sha1};
@@ -32,8 +34,16 @@ fn digest(key: &str) -> String {
 
 impl Collection {
     pub(super) fn client(host: &dyn ClientHost, player: PlayerRef) -> Option<Self> {
+        Self::client_in_dimension(host, player, None)
+    }
+
+    fn client_in_dimension(
+        host: &dyn ClientHost,
+        player: PlayerRef,
+        dimension: Option<&str>,
+    ) -> Option<Self> {
         let level = player.level(host)?;
-        Self::open(host, level, None, || {
+        Self::open(host, level, dimension, None, || {
             let session = host.client_session().client_server()?;
             if session.integrated_local {
                 let folder = Path::new(session.save_folder?);
@@ -63,7 +73,7 @@ impl Collection {
     }
 
     pub(super) fn server(host: &dyn ServerHost, player: PlayerRef) -> Option<Self> {
-        Self::open(host, player.level(host)?, Some(player.uuid()), || {
+        Self::open(host, player.level(host)?, None, Some(player.uuid()), || {
             Some(host.world_dir()?.join("sunrise-mod-data/sextant/waypoints"))
         })
     }
@@ -71,6 +81,7 @@ impl Collection {
     fn open(
         host: &dyn Host,
         level: LevelRef,
+        dimension: Option<&str>,
         player: Option<u128>,
         root: impl FnOnce() -> Option<PathBuf>,
     ) -> Option<Self> {
@@ -81,7 +92,8 @@ impl Collection {
                 player,
             });
         }
-        let storage = match (level.dimension().id(host), root()) {
+        let current = level.dimension().id(host);
+        let storage = match (dimension.or(current), root()) {
             (Some(dimension), Some(root)) => {
                 let filename = player.map_or_else(
                     || "client.json".into(),
@@ -89,7 +101,8 @@ impl Collection {
                 );
                 Storage::File(root.join(digest(dimension)).join(filename))
             }
-            _ => Storage::Session(level),
+            _ if dimension.is_none() || dimension == current => Storage::Session(level),
+            _ => return None,
         };
         Some(Self {
             storage,
@@ -172,6 +185,23 @@ impl Collection {
         }
     }
 
+    fn record_death(&self, position: Position) -> io::Result<()> {
+        let mut stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.edit(|entries| {
+            loop {
+                let key = self.key(&format!("death/{stamp}"));
+                if let std::collections::btree_map::Entry::Vacant(slot) = entries.entry(key) {
+                    slot.insert(position);
+                    break;
+                }
+                stamp += 1;
+            }
+        })
+    }
+
     pub(super) fn command(
         &self,
         name: &str,
@@ -203,7 +233,7 @@ impl Collection {
             return Ok(Some(if list.is_empty() {
                 none()
             } else {
-                Text::translate("sextant.waypoints.list", vec![Text::literal(&list)])
+                waypoint_text("sextant.waypoints.list", vec![Text::literal(&list)])
             }));
         }
         if action == "clear" {
@@ -244,10 +274,45 @@ impl Collection {
                 entries.remove(&key);
             })?,
             "go" | "goal" | "goto" | "info" => {
-                let target = self.read(|entries| entries.get(&key).copied())?;
+                let matches = self.read(|entries| {
+                    if let Some(&pos) = entries.get(&key) {
+                        return vec![(name.clone(), pos)];
+                    }
+                    entries
+                        .iter()
+                        .filter_map(|(key, &position)| {
+                            let full = self.name(key)?;
+                            let (tag, short) = full.split_once('/')?;
+                            (tag == name || short == name).then(|| (full.to_owned(), position))
+                        })
+                        .collect()
+                })?;
+                if matches.len() > 1 {
+                    let mut choices = Text::literal("");
+                    for (key, pos) in matches {
+                        if !choices.children.is_empty() {
+                            choices.children.push(Text::literal(", "));
+                        }
+                        let mut choice =
+                            Text::literal(&format!("{key} ({} {} {})", pos.x, pos.y, pos.z));
+                        let prefix = if self.player.is_some() {
+                            "/sextant waypoint"
+                        } else {
+                            "#wp"
+                        };
+                        let verb = if action == "goto" { "go" } else { action };
+                        let selector = key.replacen('/', " ", 1);
+                        choice.style.click = Some(mod_api::text::TextClick::SuggestCommand(
+                            format!("{prefix} {verb} {selector}"),
+                        ));
+                        choices.children.push(choice);
+                    }
+                    return Ok(Some(waypoint_text("sextant.waypoints.list", vec![choices])));
+                }
+                let target = matches.first().map(|(_, position)| *position);
                 if action == "info" {
                     return Ok(Some(target.map_or_else(none, |pos| {
-                        Text::translate(
+                        waypoint_text(
                             "sextant.waypoint.info",
                             vec![
                                 Text::literal(&name),
@@ -257,7 +322,11 @@ impl Collection {
                     })));
                 }
                 if let Some(target) = target {
-                    super::begin_goal_for_scope(target, self.player);
+                    if action == "goal" {
+                        super::set_goal_only_for_scope(target, self.player);
+                    } else {
+                        super::begin_goal_for_scope(target, self.player);
+                    }
                 } else if action == "goto" {
                     super::begin_task_for_scope(
                         ActiveTask::Find(BlockSearch::new(name)),
@@ -271,8 +340,98 @@ impl Collection {
     }
 }
 
+thread_local! {
+    // Rebuilding the death screen and then cloning the player are one death.
+    static DEATH_SCREEN_HANDLED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn reset_client_death() -> bool {
+    DEATH_SCREEN_HANDLED.take()
+}
+
+fn record(collection: Option<Collection>, position: Position) -> bool {
+    let Some(collection) = collection else {
+        return false;
+    };
+    if let Err(error) = collection.record_death(position) {
+        eprintln!("Sextant waypoint save failed: {error}");
+        return false;
+    }
+    true
+}
+
+pub(super) fn death_screen(host: &dyn ClientHost) {
+    if DEATH_SCREEN_HANDLED.get() {
+        return;
+    }
+    if !super::navigation_settings().do_death_waypoints {
+        DEATH_SCREEN_HANDLED.set(true);
+        return;
+    }
+    if let Some(player) = host.local_player()
+        && let Some(position) = player.entity().position(host)
+    {
+        DEATH_SCREEN_HANDLED.set(record(
+            Collection::client(host, player),
+            super::block_position(position),
+        ));
+    }
+}
+
+pub(super) fn client_clone(host: &dyn ClientHost, died: bool) {
+    if reset_client_death() || !died || !super::navigation_settings().do_death_waypoints {
+        return;
+    }
+    // Immediate respawn can skip the screen. The recovery compass position comes
+    // from the respawn packet and can belong to a different dimension.
+    if let Some(player) = host.local_player()
+        && let Some(location) = player.last_death_location(host)
+    {
+        let pos = location.pos();
+        record(
+            Collection::client_in_dimension(host, player, Some(&location.dimension().to_string())),
+            Position {
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+            },
+        );
+    }
+}
+
+pub(super) fn server_death(host: &dyn ServerHost, uuid: u128) {
+    if super::navigation_settings().do_death_waypoints
+        && let Some(player) = host.player(uuid)
+        && let Some(location) = player.last_death_location(host)
+    {
+        let pos = location.pos();
+        record(
+            Collection::server(host, player),
+            Position {
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+            },
+        );
+    }
+}
+
+// A stock client on a modded server has no Sextant language pack. Keep the
+// key for clients that translate it, and carry the bundled English fallback.
+fn waypoint_text(key: &str, arguments: Vec<Text>) -> Text {
+    static ENGLISH: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../assets/sextant/lang/en_us.json"))
+            .expect("Sextant English translations")
+    });
+    Text::new(mod_api::text::TextContent::Translatable {
+        key: key.to_owned(),
+        fallback: ENGLISH.get(key).cloned(),
+        arguments,
+    })
+}
+
 fn none() -> Text {
-    Text::translate("sextant.waypoints.none", Vec::new())
+    waypoint_text("sextant.waypoints.none", Vec::new())
 }
 
 fn read_file(path: &Path) -> io::Result<Entries> {
@@ -294,7 +453,7 @@ pub(super) fn handles(name: &str, args: &[String], current: Option<Position>) ->
 
 pub(super) fn reply(result: io::Result<Option<Text>>) -> Option<Text> {
     result.unwrap_or_else(|error| {
-        Some(Text::translate(
+        Some(waypoint_text(
             "sextant.waypoints.error",
             vec![Text::literal(&error.to_string())],
         ))

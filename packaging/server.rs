@@ -9,6 +9,10 @@ impl Hooks for SextantMod {
         ensure_control_server();
     }
 
+    fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
+        waypoints::server_death(host, event.player);
+    }
+
     fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
         if let HostSide::Server(server) = host {
             tick_server_player(server, event);

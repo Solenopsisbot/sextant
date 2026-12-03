@@ -13,6 +13,36 @@ impl Hooks for SextantMod {
         ensure_control_server();
     }
 
+    fn screen_init_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenInitPostEvent<'_>,
+    ) {
+        if event.screen.id == "dead" {
+            waypoints::death_screen(host);
+        }
+    }
+
+    fn client_player_clone(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut mod_api::ClientPlayerCloneEvent,
+    ) {
+        waypoints::client_clone(host, event.died);
+    }
+
+    fn client_player_logging_out(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut mod_api::ClientPlayerLoggingOutEvent,
+    ) {
+        waypoints::reset_client_death();
+    }
+
+    fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
+        waypoints::server_death(host, event.player);
+    }
+
     fn player_tick_pre(&self, host: HostSide<'_>, event: &mut mod_api::PlayerTickPreEvent) {
         match host {
             HostSide::Client(client) => tick_client_player(client, event),

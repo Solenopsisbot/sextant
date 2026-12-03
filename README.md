@@ -58,6 +58,7 @@ current loaded column. `explore x z` uses an explicit exploration origin while r
 `explorefilter <path> [invert]` loads a JSON array of chunk coordinates such as
 `[{"x":0,"z":0}]`. Listed chunks are skipped in normal mode, while `invert` restricts exploration to listed chunks.
 When a route to a block fails, Sextant tries another standing position with a clear view. If it exhausts those approaches, `mine` skips that block and tries the next matching ore. `goto <block>` and `find` skip its connected vein. These exclusions last for the current job and level. Set `blacklistClosestOnFailure` to false to end the job on a route failure. A search that runs out of its node budget keeps its target.
+Sextant records player deaths by default. Use `#wp list death` to see the saved locations in this dimension. With one match, `#wp goal death` sets the goal and `#path` starts walking. With several matches, select a named location from chat. `#wp go death <id>` starts the return walk immediately. `#set doDeathWaypoints false` turns off future recordings and keeps existing waypoints.
 Use bare `blacklist` to skip the current target manually. The explicit `blacklist <block>`, `blacklist remove <block>`, and `blacklist clear` forms manage the submitting player’s excluded block types. Waypoints can be saved, revisited, listed, and deleted with `waypoint save|go|goal|delete <name>`
 or the tagged `waypoint save|go|goal|delete <tag> <name>` form, plus `waypoint list`
 for the current world and dimension. `waypoint list <tag>` filters by tag, `waypoint info <name>` reports a saved position,
@@ -173,6 +174,7 @@ The build fetches the pinned SDK, compiles the native library, and writes the lo
 To exercise mining and bridging in fresh survival worlds on Linux, point the regression tests at a client installation with the combined mod loaded and at its prepared game resources.
 
 ```sh
+python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_mine_quantity.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_target_recovery.py --client /path/to/sunrise-client --resources /path/to/resources
