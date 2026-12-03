@@ -86,6 +86,10 @@ path. `tunnel <height> <width> <length>` clears a finite volume in deterministic
 
 and places its validated blocks in deterministic support-first order on the server.
 Put a schematic in the Sunrise instance’s `schematics/` folder and run `#build house.schem`. Add coordinates to set an origin, for example `#build house.schem ~3 ~ ~-1`. Without coordinates, building starts relative to the player’s feet. Server-directed builds read the server instance’s folder. Explicit paths such as `@house.schem` and inline JSON also work.
+A name without an extension first checks for an exact file, then tries `.schematic`. Set `#set schematicFallbackExtension schem` to prefer Sponge files. Classic MCEdit Alpha files use the installed game's data fixer to convert vanilla numeric block IDs and metadata, including material variants and log axes. Sextant reads WorldEdit offsets and Schematica ID mappings for named vanilla blocks. Block-entity contents, entities, and mod-specific legacy states are outside this reader’s block placement stream.
+
+Set `schematicOrientationX`, `schematicOrientationY`, or `schematicOrientationZ` to true to align that axis's highest included coordinate with the build origin. Other axes retain their file offsets, and the blocks keep their facing. For example, setting only `schematicOrientationY` makes the Y argument to `#build` the top of the schematic.
+
 The Sponge v3 reader places the block palette at the file’s signed offset from that origin and clears occupied cells marked as air. Clients use a visible support face and the matching inventory item. For a horizontal log, the builder needs a support face on the requested axis. Entity, block-entity and biome data are outside the block placement stream.
 Sponge and Litematic regions include their air cells. In JSON blueprints, only listed coordinates take part. Use `#set buildSkipBlocks air` to leave schematic air untouched, or `#set buildIgnoreBlocks gold_block` to preserve gold in otherwise empty cells. `buildSkipBlocks` matches the material requested by the schematic. `buildIgnoreExisting` preserves all occupied cells and fills missing blocks. `okIfAir` names schematic materials to clear, and `okIfWater` preserves existing water. Break restrictions apply to clearing and replacement. With `allowPlace` off, Sextant can still clear schematic air. All five builder settings are available in the HTTP and WebSocket controls.
 
@@ -187,6 +191,7 @@ python3 tools/test_column_crops.py --client /path/to/sunrise-client --resources 
 python3 tools/test_replant.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_farm_range.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_build_substitutes.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

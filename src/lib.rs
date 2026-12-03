@@ -33,10 +33,10 @@ pub use planner::{Coordinates, Grid, PlanError, Planner, Position, Route, Tile};
 pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use mod_api::{
@@ -46,6 +46,20 @@ use mod_api::{
     Text,
 };
 use serde::Deserialize;
+
+// A stock client on a modded server has no Sextant language pack. Keep the
+// key for clients that translate it, and carry the bundled English fallback.
+fn localized_text(key: &str, arguments: Vec<Text>) -> Text {
+    static ENGLISH: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../assets/sextant/lang/en_us.json"))
+            .expect("Sextant English translations")
+    });
+    Text::new(mod_api::text::TextContent::Translatable {
+        key: key.to_owned(),
+        fallback: ENGLISH.get(key).cloned(),
+        arguments,
+    })
+}
 
 // The integrated server and client may run player hooks concurrently. Each tick
 // works on its thread's copy until it publishes the submitting player's state.
@@ -745,8 +759,8 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
             {
                 let pos = event.player.entity().position(client).map(block_position);
-                if let Err(reason) = start_blueprint(&args, &client.instance_dir(), pos, None) {
-                    let text = Text::translate("sextant.build.error", vec![Text::literal(reason)]);
+                if let Err(reason) = start_blueprint(&args, client, pos, None) {
+                    let text = localized_text("sextant.build.error", vec![Text::literal(reason)]);
                     let _ = client.chat_line(text);
                 }
             }
@@ -1279,10 +1293,8 @@ fn tick_server_player_inner(
                 if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
             {
                 let pos = event.player.entity().position(server).map(block_position);
-                if let Err(reason) =
-                    start_blueprint(&args, &server.instance_dir(), pos, Some(player_id))
-                {
-                    let text = Text::translate("sextant.build.error", vec![Text::literal(reason)]);
+                if let Err(reason) = start_blueprint(&args, server, pos, Some(player_id)) {
+                    let text = localized_text("sextant.build.error", vec![Text::literal(reason)]);
                     let _ = event.player.tell(server, text);
                 }
             }
@@ -3065,7 +3077,7 @@ fn apply_server_portal(server: &mut dyn ServerHost, player: mod_api::PlayerRef, 
 
 fn start_blueprint(
     args: &[String],
-    instance: &std::path::Path,
+    host: &dyn mod_api::Host,
     current: Option<Position>,
     scope: Option<u128>,
 ) -> Result<(), String> {
@@ -3076,9 +3088,18 @@ fn start_blueprint(
         parse_relative_position(coords, current)
     }
     .ok_or("invalid build origin")?;
-    let blueprint = Blueprint::from_argument(source, instance)?;
+    let settings = navigation_settings();
+    let blueprint =
+        Blueprint::from_argument(source, host, settings.schematic_fallback_extension.as_ref())?;
     let placements: Vec<_> = blueprint
-        .actions(origin)
+        .oriented_actions(
+            origin,
+            [
+                settings.schematic_orientation_x,
+                settings.schematic_orientation_y,
+                settings.schematic_orientation_z,
+            ],
+        )?
         .into_iter()
         .map(|action| BuildPlacement {
             position: action.position,

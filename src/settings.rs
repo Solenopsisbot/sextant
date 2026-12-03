@@ -3,6 +3,37 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SchematicExtension(Arc<str>);
+
+impl TryFrom<String> for SchematicExtension {
+    type Error = &'static str;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s.is_empty()
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err("expected a filename extension without a dot or path separator");
+        }
+        Ok(Self(s.into()))
+    }
+}
+
+impl Serialize for SchematicExtension {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl AsRef<str> for SchematicExtension {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Sorted resource locations. Settings snapshots share the list between player ticks.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Vec<String>")]
@@ -169,6 +200,14 @@ pub struct NavigationSettings {
     pub build_substitutes: BlockMap,
     #[serde(rename = "buildValidSubstitutes")]
     pub build_valid_substitutes: BlockMap,
+    #[serde(rename = "schematicFallbackExtension")]
+    pub schematic_fallback_extension: SchematicExtension,
+    #[serde(rename = "schematicOrientationX")]
+    pub schematic_orientation_x: bool,
+    #[serde(rename = "schematicOrientationY")]
+    pub schematic_orientation_y: bool,
+    #[serde(rename = "schematicOrientationZ")]
+    pub schematic_orientation_z: bool,
     #[serde(rename = "buildIgnoreExisting")]
     pub build_ignore_existing: bool,
     #[serde(rename = "buildSkipBlocks")]
@@ -271,6 +310,10 @@ impl Default for NavigationSettings {
             .unwrap(),
             build_substitutes: BlockMap::default(),
             build_valid_substitutes: BlockMap::default(),
+            schematic_fallback_extension: SchematicExtension("schematic".into()),
+            schematic_orientation_x: false,
+            schematic_orientation_y: false,
+            schematic_orientation_z: false,
             build_ignore_existing: false,
             build_skip_blocks: BlockList::default(),
             build_ignore_blocks: BlockList::default(),
@@ -314,6 +357,7 @@ impl Default for NavigationSettings {
 pub enum SettingValue {
     Bool(bool),
     Number(f64),
+    Extension(SchematicExtension),
     Blocks(BlockList),
     Map(BlockMap),
 }
@@ -323,6 +367,7 @@ impl std::fmt::Display for SettingValue {
         match self {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Number(n) => write!(f, "{n}"),
+            Self::Extension(ext) => f.write_str(ext.as_ref()),
             Self::Map(map) => write!(f, "{map}"),
             Self::Blocks(items) if items.0.is_empty() => f.write_str("[]"),
             Self::Blocks(items) => f.write_str(&items.0.join(",")),
@@ -356,6 +401,9 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "schematicFallbackExtension" => SchematicExtension::try_from(text.to_owned())
+                .ok()
+                .map(SettingValue::Extension),
             "buildSubstitutes" | "buildValidSubstitutes" => {
                 BlockMap::parse(text).map(SettingValue::Map)
             }
@@ -436,6 +484,12 @@ impl NavigationSettings {
             "buildValidSubstitutes" => {
                 Some(SettingValue::Map(self.build_valid_substitutes.clone()))
             }
+            "schematicFallbackExtension" => Some(SettingValue::Extension(
+                self.schematic_fallback_extension.clone(),
+            )),
+            "schematicOrientationX" => Some(SettingValue::Bool(self.schematic_orientation_x)),
+            "schematicOrientationY" => Some(SettingValue::Bool(self.schematic_orientation_y)),
+            "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
             "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
             "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
             "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
@@ -522,6 +576,18 @@ impl NavigationSettings {
             ("buildSubstitutes", SettingValue::Map(value)) => self.build_substitutes = value,
             ("buildValidSubstitutes", SettingValue::Map(value)) => {
                 self.build_valid_substitutes = value
+            }
+            ("schematicFallbackExtension", SettingValue::Extension(value)) => {
+                self.schematic_fallback_extension = value
+            }
+            ("schematicOrientationX", SettingValue::Bool(value)) => {
+                self.schematic_orientation_x = value
+            }
+            ("schematicOrientationY", SettingValue::Bool(value)) => {
+                self.schematic_orientation_y = value
+            }
+            ("schematicOrientationZ", SettingValue::Bool(value)) => {
+                self.schematic_orientation_z = value
             }
             ("buildIgnoreExisting", SettingValue::Bool(value)) => {
                 self.build_ignore_existing = value
@@ -647,6 +713,10 @@ const SETTING_NAMES: &[&str] = &[
     "jumpPenalty",
     "buildSubstitutes",
     "buildValidSubstitutes",
+    "schematicFallbackExtension",
+    "schematicOrientationX",
+    "schematicOrientationY",
+    "schematicOrientationZ",
     "buildIgnoreExisting",
     "buildSkipBlocks",
     "buildIgnoreBlocks",

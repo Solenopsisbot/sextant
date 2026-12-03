@@ -32,9 +32,13 @@ impl Blueprint {
         Ok(blueprint)
     }
 
-    pub(crate) fn from_argument(argument: &str, instance: &Path) -> Result<Self, String> {
+    pub(crate) fn from_argument(
+        argument: &str,
+        host: &dyn mod_api::Host,
+        extension: &str,
+    ) -> Result<Self, String> {
         if let Some(path) = argument.strip_prefix('@') {
-            return Self::load(path);
+            return Self::load_named(Path::new(path), host, extension);
         }
         if argument.trim_start().starts_with('{') {
             return Self::parse(argument);
@@ -46,7 +50,29 @@ impl Blueprint {
         {
             return Err("expected a filename in schematics/".to_owned());
         }
-        Self::load(instance.join("schematics").join(path))
+        Self::load_named(
+            &host.instance_dir().join("schematics").join(path),
+            host,
+            extension,
+        )
+    }
+
+    fn load_named(path: &Path, host: &dyn mod_api::Host, extension: &str) -> Result<Self, String> {
+        let (bytes, source) = match std::fs::read(path) {
+            Ok(bytes) => (bytes, path.to_owned()),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && path.extension().is_none()
+                    && path.file_name().is_some() =>
+            {
+                let fallback = path.with_extension(extension);
+                let bytes = std::fs::read(&fallback)
+                    .map_err(|e| format!("blueprint {}: {e}", fallback.display()))?;
+                (bytes, fallback)
+            }
+            Err(e) => return Err(format!("blueprint {}: {e}", path.display())),
+        };
+        Self::decode(&bytes, Some(host)).map_err(|e| format!("blueprint {}: {e}", source.display()))
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -57,6 +83,10 @@ impl Blueprint {
     }
 
     pub fn load_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode(bytes, None)
+    }
+
+    fn decode(bytes: &[u8], host: Option<&dyn mod_api::Host>) -> Result<Self, String> {
         if bytes
             .iter()
             .copied()
@@ -67,10 +97,10 @@ impl Blueprint {
                 std::str::from_utf8(bytes).map_err(|error| format!("blueprint JSON: {error}"))?,
             );
         }
-        Self::parse_schematic(bytes)
+        Self::parse_schematic(bytes, host)
     }
 
-    fn parse_schematic(bytes: &[u8]) -> Result<Self, String> {
+    fn parse_schematic(bytes: &[u8], host: Option<&dyn mod_api::Host>) -> Result<Self, String> {
         let bytes = decompress_litematic(bytes)?;
         let root = nbt::parse(&bytes)?;
         if root.get("Regions").is_some() {
@@ -81,22 +111,88 @@ impl Blueprint {
             .map(|_| &root)
             .or_else(|| root.get("Schematic"))
             .ok_or_else(|| "schematic root is not a compound".to_owned())?;
+        if matches!(view.get("Blocks"), Some(Nbt::ByteArray(_))) {
+            return Self::parse_classic(
+                view,
+                host.ok_or("classic schematics require Sunrise's legacy block registry")?,
+            );
+        }
         Self::parse_sponge(view)
     }
 
-    fn parse_sponge(view: &Nbt) -> Result<Self, String> {
-        let dimension = |key| match view.get(key) {
-            Some(Nbt::Short(value)) if *value != 0 => Ok(i32::from(*value as u16)),
-            Some(Nbt::Int(value)) if (1..=65535).contains(value) => Ok(*value),
-            _ => Err(format!("invalid schematic {key}")),
-        };
-        let width = dimension("Width")?;
-        let height = dimension("Height")?;
-        let length = dimension("Length")?;
-        let volume = i64::from(width) * i64::from(height) * i64::from(length);
-        if volume > 1_000_000 {
-            return Err("schematic exceeds the build volume limit".to_owned());
+    fn parse_classic(view: &Nbt, host: &dyn mod_api::Host) -> Result<Self, String> {
+        if view.get("Materials").and_then(Nbt::as_string) != Some("Alpha") {
+            return Err("expected an Alpha-materials classic schematic".into());
         }
+        let ([width, _, length], volume) = schematic_size(view)?;
+        let array = |name: &str, length: usize| {
+            view.get(name)
+                .and_then(Nbt::as_bytes)
+                .filter(|data| data.len() == length)
+                .ok_or_else(|| format!("invalid classic schematic {name} length"))
+        };
+        let blocks = array("Blocks", volume)?;
+        let metadata = array("Data", volume)?;
+        let high = view
+            .get("AddBlocks")
+            .map(|_| array("AddBlocks", volume.div_ceil(2)))
+            .transpose()?;
+        let offset = |key: &str| match view.get(key) {
+            Some(Nbt::Int(x)) => Ok(*x),
+            None => Ok(0),
+            _ => Err(format!("invalid classic schematic {key}")),
+        };
+        let origin = Position {
+            x: offset("WEOffsetX")?,
+            y: offset("WEOffsetY")?,
+            z: offset("WEOffsetZ")?,
+        };
+        let mut aliases = std::collections::HashMap::new();
+        if let Some(mapping) = view.get("SchematicaMapping") {
+            for (name, value) in mapping.as_compound().ok_or("invalid SchematicaMapping")? {
+                let id = value
+                    .as_i32()
+                    .filter(|id| (0..4096).contains(id))
+                    .ok_or("invalid mapped block ID")? as u16;
+                if aliases.insert(id, name.as_str()).is_some() {
+                    return Err(format!("duplicate mapped block ID {id}"));
+                }
+            }
+        }
+        let mut states = std::collections::HashMap::new();
+        let mut decoded = Vec::with_capacity(volume);
+        for (i, (&low, &data)) in blocks.iter().zip(metadata).enumerate() {
+            let upper = high.map_or(0, |n| {
+                if i % 2 == 0 {
+                    n[i / 2] >> 4
+                } else {
+                    n[i / 2] & 15
+                }
+            });
+            let id = (u16::from(upper) << 8) | u16::from(low);
+            let state = match states.entry((id, data & 15)) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    legacy_block_state(host, id, data & 15, aliases.get(&id).copied())?,
+                ),
+            };
+            let i = i as i32;
+            let offset = origin
+                .offset(i % width, i / (width * length), (i / width) % length)
+                .ok_or("classic schematic offset overflows")?;
+            decoded.push(BlueprintBlock {
+                offset,
+                block: state.clone(),
+            });
+        }
+        Ok(Self {
+            name: String::new(),
+            blocks: decoded,
+        })
+    }
+
+    fn parse_sponge(view: &Nbt) -> Result<Self, String> {
+        let ([width, _, length], volume) = schematic_size(view)?;
         let (container, data_key, offset) = if view.get("Version").and_then(Nbt::as_i32) == Some(3)
         {
             let offset = match view.get("Offset") {
@@ -303,9 +399,7 @@ impl Blueprint {
 
     /// Returns world-space placements in deterministic low-to-high support order.
     pub fn actions(&self, origin: Position) -> Vec<BuildAction<'_>> {
-        let mut blocks: Vec<_> = self.blocks.iter().collect();
-        blocks.sort_by_key(|block| (block.offset.y, block.offset.z, block.offset.x));
-        blocks
+        self.ordered_blocks()
             .into_iter()
             .map(|block| BuildAction {
                 position: Position {
@@ -318,6 +412,54 @@ impl Blueprint {
             .collect()
     }
 
+    fn ordered_blocks(&self) -> Vec<&BlueprintBlock> {
+        let mut blocks: Vec<_> = self.blocks.iter().collect();
+        blocks.sort_unstable_by_key(|block| (block.offset.y, block.offset.z, block.offset.x));
+        blocks
+    }
+
+    fn oriented_origin(&self, origin: Position, high: [bool; 3]) -> [i64; 3] {
+        let mut base = [origin.x, origin.y, origin.z].map(i64::from);
+        if !self.blocks.is_empty() && high.contains(&true) {
+            let max = self.blocks.iter().fold([i32::MIN; 3], |max, b| {
+                let p = b.offset;
+                [max[0].max(p.x), max[1].max(p.y), max[2].max(p.z)]
+            });
+            for i in 0..3 {
+                if high[i] {
+                    base[i] -= i64::from(max[i]);
+                }
+            }
+        }
+        base
+    }
+
+    pub(crate) fn oriented_actions(
+        &self,
+        origin: Position,
+        high: [bool; 3],
+    ) -> Result<Vec<BuildAction<'_>>, String> {
+        let base = self.oriented_origin(origin, high);
+        let coordinate = |i: usize, delta: i32| {
+            i32::try_from(base[i] + i64::from(delta))
+                .map_err(|_| "schematic exceeds the world coordinate range".to_owned())
+        };
+        self.ordered_blocks()
+            .into_iter()
+            .map(|cell| {
+                let p = cell.offset;
+                Ok(BuildAction {
+                    position: Position {
+                        x: coordinate(0, p.x)?,
+                        y: coordinate(1, p.y)?,
+                        z: coordinate(2, p.z)?,
+                    },
+                    block: &cell.block,
+                })
+            })
+            .collect()
+    }
+
     pub fn rotate_y(&mut self, quarter_turns: u8) {
         for block in &mut self.blocks {
             for _ in 0..quarter_turns % 4 {
@@ -326,6 +468,93 @@ impl Blueprint {
             }
         }
     }
+}
+
+// A saved 1.12 falling block carries both the numeric block ID and metadata.
+// Let Sunrise resolve each distinct pair using the installed game's data fixers.
+fn legacy_block_state(
+    host: &dyn mod_api::Host,
+    id: u16,
+    data: u8,
+    mapped: Option<&str>,
+) -> Result<String, String> {
+    use mod_api::{Compound, NbtDataType, Tag};
+    if mapped == Some("minecraft:air") || (id == 0 && mapped.is_none()) {
+        return Ok("minecraft:air".into());
+    }
+    let unknown = || {
+        format!(
+            "unsupported classic block {id}:{data} ({})",
+            mapped.unwrap_or("numeric ID")
+        )
+    };
+    let mut saved = Compound::new();
+    saved.insert("id".into(), Tag::String("minecraft:falling_block".into()));
+    match mapped {
+        Some(name) if name.starts_with("minecraft:") => {
+            saved.insert("Block".into(), Tag::String(name.into()));
+        }
+        Some(_) => return Err(unknown()),
+        None if id <= 255 => {
+            saved.insert("TileID".into(), Tag::Int(i32::from(id)));
+        }
+        None => return Err(unknown()),
+    }
+    saved.insert("Data".into(), Tag::Byte(data as i8));
+    let fixed = host
+        .upgrade_nbt(NbtDataType::Entity, 1343, saved)
+        .map_err(|e| format!("upgrading classic block {id}:{data}: {e:?}"))?;
+    let tag = Tag::Compound(fixed);
+    let state = tag
+        .get("block_state")
+        .or_else(|| tag.get("BlockState"))
+        .ok_or_else(unknown)?;
+    let Some(Tag::String(name)) = state.get("id").or_else(|| state.get("Name")) else {
+        return Err(unknown());
+    };
+    let mut name = String::from_utf16(&name.0).map_err(|_| unknown())?;
+    if name == "minecraft:air" {
+        return Err(unknown());
+    }
+    if let Some(Tag::Compound(props)) = state.get("properties").or_else(|| state.get("Properties"))
+    {
+        let mut properties = Vec::new();
+        for (key, value) in props {
+            let Tag::String(value) = value else {
+                return Err(unknown());
+            };
+            properties.push(format!(
+                "{}={}",
+                String::from_utf16(&key.0).map_err(|_| unknown())?,
+                String::from_utf16(&value.0).map_err(|_| unknown())?
+            ));
+        }
+        if !properties.is_empty() {
+            properties.sort_unstable();
+            name.push('[');
+            name.push_str(&properties.join(","));
+            name.push(']');
+        }
+    }
+    Ok(name)
+}
+
+fn schematic_size(view: &Nbt) -> Result<([i32; 3], usize), String> {
+    let dimension = |key| match view.get(key) {
+        Some(Nbt::Short(value)) if *value != 0 => Ok(i32::from(*value as u16)),
+        Some(Nbt::Int(value)) if (1..=65535).contains(value) => Ok(*value),
+        _ => Err(format!("invalid schematic {key}")),
+    };
+    let size = [
+        dimension("Width")?,
+        dimension("Height")?,
+        dimension("Length")?,
+    ];
+    let volume = size.map(i64::from).into_iter().product::<i64>();
+    if volume > 1_000_000 {
+        return Err("schematic exceeds the build volume limit".into());
+    }
+    Ok((size, volume as usize))
 }
 
 fn decompress_litematic(bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -741,6 +970,42 @@ mod tests {
                 y: 65,
                 z: -2
             }
+        );
+    }
+
+    #[test]
+    fn high_origin_aligns_selected_axes_without_reflecting_or_clamping() {
+        let bp = Blueprint::parse(r#"{"blocks":[{"offset":{"x":-3,"y":4,"z":6},"block":"oak_log[axis=x]"},{"offset":{"x":-1,"y":7,"z":9},"block":"air"}]}"#).unwrap();
+        let origin = Position {
+            x: 10,
+            y: 20,
+            z: 30,
+        };
+        let actions = bp.oriented_actions(origin, [true, false, true]).unwrap();
+        assert_eq!(
+            actions[0],
+            BuildAction {
+                position: Position { x: 8, y: 24, z: 27 },
+                block: "oak_log[axis=x]"
+            }
+        );
+        assert_eq!(
+            actions[1].position,
+            Position {
+                x: 10,
+                y: 27,
+                z: 30
+            }
+        );
+        assert!(
+            bp.oriented_actions(
+                Position {
+                    x: i32::MIN,
+                    ..origin
+                },
+                [true, false, false]
+            )
+            .is_err()
         );
     }
 

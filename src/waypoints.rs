@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mod_api::{ClientHost, Host, LevelRef, PlayerRef, ServerHost, Text};
 use sha1::{Digest, Sha1};
 
-use crate::{ActiveTask, BlockSearch, Position};
+use crate::{ActiveTask, BlockSearch, Position, localized_text};
 
 type Entries = BTreeMap<String, Position>;
 type SessionEntries = HashMap<Option<u128>, (LevelRef, Entries)>;
@@ -259,7 +259,7 @@ impl Collection {
                         .map(|(key, _)| key)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    return Ok(Some(waypoint_text(
+                    return Ok(Some(localized_text(
                         "sextant.waypoints.list",
                         vec![Text::literal(&names)],
                     )));
@@ -283,7 +283,7 @@ impl Collection {
             return Ok(Some(if list.is_empty() {
                 none()
             } else {
-                waypoint_text("sextant.waypoints.list", vec![Text::literal(&list)])
+                localized_text("sextant.waypoints.list", vec![Text::literal(&list)])
             }));
         }
         if action == "clear" {
@@ -343,12 +343,15 @@ impl Collection {
                         ));
                         choices.children.push(choice);
                     }
-                    return Ok(Some(waypoint_text("sextant.waypoints.list", vec![choices])));
+                    return Ok(Some(localized_text(
+                        "sextant.waypoints.list",
+                        vec![choices],
+                    )));
                 }
                 let target = matches.first().map(|(_, position)| *position);
                 if action == "info" {
                     return Ok(Some(target.map_or_else(none, |pos| {
-                        waypoint_text(
+                        localized_text(
                             "sextant.waypoint.info",
                             vec![
                                 Text::literal(&name),
@@ -507,22 +510,8 @@ pub(super) fn server_death(host: &dyn ServerHost, uuid: u128) {
     }
 }
 
-// A stock client on a modded server has no Sextant language pack. Keep the
-// key for clients that translate it, and carry the bundled English fallback.
-fn waypoint_text(key: &str, arguments: Vec<Text>) -> Text {
-    static ENGLISH: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../assets/sextant/lang/en_us.json"))
-            .expect("Sextant English translations")
-    });
-    Text::new(mod_api::text::TextContent::Translatable {
-        key: key.to_owned(),
-        fallback: ENGLISH.get(key).cloned(),
-        arguments,
-    })
-}
-
 fn none() -> Text {
-    waypoint_text("sextant.waypoints.none", Vec::new())
+    localized_text("sextant.waypoints.none", Vec::new())
 }
 
 fn read_file(path: &Path) -> io::Result<Entries> {
@@ -545,7 +534,7 @@ pub(super) fn handles(name: &str, args: &[String], current: Option<Position>) ->
 
 pub(super) fn reply(result: io::Result<Option<Text>>) -> Option<Text> {
     result.unwrap_or_else(|error| {
-        Some(waypoint_text(
+        Some(localized_text(
             "sextant.waypoints.error",
             vec![Text::literal(&error.to_string())],
         ))
