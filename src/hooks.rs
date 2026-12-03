@@ -51,8 +51,7 @@ impl Hooks for SextantMod {
         host: &dyn ClientHost,
         event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
     ) {
-        goal_display::draw(host, event.view, event.draw);
-        path_display::draw(event.draw);
+        overlay::draw(host, event.view, event.draw);
     }
 
     fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {

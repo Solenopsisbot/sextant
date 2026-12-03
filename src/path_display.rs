@@ -1,14 +1,10 @@
-use crate::{CLIENT_NAVIGATION, live_settings, planner::Position, settings::PathDisplay};
+use crate::{CLIENT_NAVIGATION, planner::Position, settings::PathDisplay};
 use mod_api::{WorldDepth, WorldDrawContext, WorldLine};
 
-pub(crate) fn draw(draw: &mut dyn WorldDrawContext) {
+pub(crate) fn draw(draw: &mut dyn WorldDrawContext, settings: PathDisplay) {
     let Some(engine) = CLIENT_NAVIGATION.get() else {
         return;
     };
-    let settings = live_settings().path_display;
-    if !settings.render_path {
-        return;
-    }
     let engine = engine.lock().expect("Sextant navigation state poisoned");
     let path = engine.remaining_path();
     if path.len() >= 2 {

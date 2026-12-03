@@ -269,7 +269,7 @@ pub enum ControlResponse {
     },
     Settings {
         request_id: String,
-        settings: NavigationSettings,
+        settings: Box<NavigationSettings>,
     },
     Rejected {
         request_id: String,

@@ -141,7 +141,7 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
         }
         ("GET", "/settings") => json_response(&ControlResponse::Settings {
             request_id: "http-settings".to_owned(),
-            settings: crate::navigation_settings(),
+            settings: Box::new(crate::navigation_settings()),
         }),
         ("POST", "/settings") => {
             match serde_json::from_slice::<crate::NavigationSettings>(&request.body) {
@@ -152,7 +152,7 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
                     crate::replace_navigation_settings(settings.clone());
                     json_response(&ControlResponse::Settings {
                         request_id: "http-settings".to_owned(),
-                        settings,
+                        settings: Box::new(settings),
                     })
                 }
                 Err(_) => (400, r#"{"error":"invalid_settings"}"#.to_owned()),
@@ -185,7 +185,7 @@ fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlR
         RequestKind::Command { ref name, ref args } if name == "get" && args.len() == 1 => {
             ControlResponse::Settings {
                 request_id,
-                settings: crate::navigation_settings(),
+                settings: Box::new(crate::navigation_settings()),
             }
         }
         kind => hub.submit_for_player(request_id, player, kind),

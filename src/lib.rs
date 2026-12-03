@@ -26,6 +26,7 @@ mod mine_quantity;
 mod mining;
 pub mod navigation;
 pub mod observation;
+mod overlay;
 mod path_display;
 mod placement_aim;
 pub mod planner;

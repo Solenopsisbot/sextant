@@ -19,22 +19,17 @@ def check_display(ctl, command, send, wait, folder):
     wait(lambda: ctl("state")["player"]["position"][2] > z+1.0, "starting the route")
     send("pause")
 
-    def settle():
+    def frame(label):
         tick = ctl("state")["time"]["day_time"]
         wait(lambda: ctl("state")["time"]["day_time"] >= tick+4, "apply the display change")
-
-    def mask(label, cyan=False):
-        settle()
         file = Path(folder) / (label + ".png")
         ctl(f"screenshot {file}")
         wait(lambda: file.exists() and file.read_bytes().endswith(b"IEND\xaeB`\x82"), "capture frame")
-        # Exclude chat, hotbar and screen edges, and isolate the selected path color.
-        raw = subprocess.check_output(["magick", str(file), "-gravity", "center", "-crop",
-                                       "50%x70%+0+0", "+repage", "-alpha", "off", "-depth", "8", "rgb:-"])
-        red, green, blue = raw[::3], raw[1::3], raw[2::3]
-        if cyan:
-            red, green = green, red
-        return bytes(r > 175 and g < 85 and b > 175 for r, g, b in zip(red, green, blue))
+        return subprocess.check_output(["magick", str(file), "-gravity", "center", "-crop",
+                                        "50%x70%+0+0", "+repage", "-alpha", "off", "-depth", "8", "rgb:-"])
+
+    def mask(label, cyan=False):
+        return tint_mask(frame(label), "cyan" if cyan else "magenta")
 
     def pixels(label):
         return sum(mask(label))
@@ -111,6 +106,72 @@ def check_display(ctl, command, send, wait, folder):
     send("stop")
     assert pixels("goal-highways-cleared") < highways // 10
     print(f"Goal pixels: block {sum(box)}, column {sum(column)}, beacon {sum(beam)}, height {sum(level)}.")
+
+    check_selection(ctl, command, send, wait, frame, y)
+
+
+def tint_mask(raw, color):
+    # Exclude natural grays by requiring both bright channels and a dark third one.
+    r, g, b = raw[::3], raw[1::3], raw[2::3]
+    high1, high2, low = {"magenta": (r, b, g), "cyan": (g, b, r), "yellow": (r, g, b)}[color]
+    return bytes(a > 175 and b > 175 and c < 85 for a, b, c in zip(high1, high2, low))
+
+
+def check_selection(ctl, command, send, wait, frame, y):
+    command(f"fill -8 {y-1} -1 8 {y-1} 16 stone")
+    command(f"fill -12 {y-7} 14 12 {y+10} 14 stone")
+    command(f"setblock 5 {y+3} 11 barrier")
+    command(f"fill -5 {y} 0 5 {y+3} 11 air")
+    command(f"tp @s 0.5 {y} 0.5")
+    wait(lambda: ctl("state")["player"]["block_pos"] == [0, y, 0], "selection viewpoint")
+    assert ctl("look 0 6")["ok"]
+    send("sel clear")
+    send("set selectionOpacity 1")
+    send("set selectionLineWidth 5")
+    send("set colorSelection 255,0,255")
+    send("set colorSelectionPos1 0,255,255")
+    send("set colorSelectionPos2 255,255,0")
+    # Select the higher, farther corner first, so sorting the handles would swap them.
+    send(f"sel pos1 1 {y+1} 9")
+    pending = tint_mask(frame("selection-pending"), "cyan")
+    assert sum(pending) > 100, sum(pending)
+    send(f"sel pos2 -1 {y} 6")
+    selected = frame("selection-complete")
+    box, first, second = (tint_mask(selected, c) for c in ("magenta", "cyan", "yellow"))
+    assert min(map(sum, (box, first, second))) > 100
+    assert sum(a and b for a,b in zip(first, pending)) > sum(pending) // 2
+    send("set renderSelectionCorners false")
+    edges = frame("selection-outline")
+    assert sum(tint_mask(edges, "magenta")) >= sum(box)
+    assert sum(tint_mask(edges, "yellow")) < sum(second) // 10
+    send("set selectionLineWidth 2")
+    narrow = tint_mask(frame("selection-thin"), "magenta")
+    assert 100 < sum(narrow) < sum(box)
+    send("set selectionOpacity 0.1")
+    assert sum(tint_mask(frame("selection-faint"), "magenta")) < sum(narrow) // 10
+    send("set selectionOpacity 1")
+    send("set renderSelectionCorners true")
+    send("sel shift oldest west 2")
+    moved = tint_mask(frame("selection-shifted"), "cyan")
+    assert sum(moved) > 100 and sum(a and b for a,b in zip(moved, first)) < sum(first) // 5
+    command(f"fill -5 {y-1} 3 5 {y+4} 3 stone")
+    send("set renderSelectionIgnoreDepth false")
+    assert sum(tint_mask(frame("selection-occluded"), "magenta")) < sum(narrow) // 10
+    send("set renderSelectionIgnoreDepth true")
+    send(f"sel pos1 2 {y} 7")
+    send(f"sel pos2 3 {y+1} 10")
+    multiple = tint_mask(frame("selection-multiple"), "magenta")
+    send("sel undo")
+    undone = frame("selection-undo")
+    assert sum(tint_mask(undone, "magenta")) < sum(multiple)
+    assert sum(tint_mask(undone, "cyan")) > sum(moved)
+    send("set renderSelection false")
+    assert sum(tint_mask(frame("selection-hidden"), "magenta")) < sum(narrow) // 10
+    send("set renderSelection true")
+    send("sel clear")
+    cleared = frame("selection-cleared")
+    assert max(sum(tint_mask(cleared, c)) for c in ("magenta", "cyan", "yellow")) < 100
+    print(f"Selection pixels: outline {sum(box)}, first corner {sum(first)}, second corner {sum(second)}.")
 
 
 

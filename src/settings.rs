@@ -166,6 +166,14 @@ impl BlockList {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PathDisplay {
+    pub render_selection: bool,
+    pub render_selection_corners: bool,
+    pub render_selection_ignore_depth: bool,
+    pub color_selection: [u8; 3],
+    pub color_selection_pos1: [u8; 3],
+    pub color_selection_pos2: [u8; 3],
+    pub selection_opacity: f32,
+    pub selection_line_width: f32,
     pub render_goal: bool,
     pub render_goal_animated: bool,
     pub render_goal_ignore_depth: bool,
@@ -186,6 +194,14 @@ pub struct PathDisplay {
 impl Default for PathDisplay {
     fn default() -> Self {
         Self {
+            render_selection: true,
+            render_selection_corners: true,
+            render_selection_ignore_depth: true,
+            color_selection: [0, 255, 255],
+            color_selection_pos1: [0, 0, 0],
+            color_selection_pos2: [255, 200, 0],
+            selection_opacity: 0.5,
+            selection_line_width: 2.0,
             render_goal: true,
             render_goal_animated: true,
             render_goal_ignore_depth: true,
@@ -519,7 +535,13 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
-            "buildRepeat" | "colorCurrentPath" | "colorGoalBox" | "colorInvertedGoalBox" => {
+            "buildRepeat"
+            | "colorCurrentPath"
+            | "colorGoalBox"
+            | "colorInvertedGoalBox"
+            | "colorSelection"
+            | "colorSelectionPos1"
+            | "colorSelectionPos2" => {
                 let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
                 let value = [parts.next()??, parts.next()??, parts.next()??];
                 parts
@@ -569,7 +591,10 @@ impl NavigationSettings {
     }
 
     pub fn validate(&self) -> Result<(), SettingError> {
-        if !self.path_display.goal_render_line_width_pixels.is_finite()
+        if !(0.0..=1.0).contains(&self.path_display.selection_opacity)
+            || !self.path_display.selection_line_width.is_finite()
+            || self.path_display.selection_line_width <= 0.0
+            || !self.path_display.goal_render_line_width_pixels.is_finite()
             || self.path_display.goal_render_line_width_pixels <= 0.0
             || self.path_display.y_level_box_size < 0.0
             || !(self.path_display.y_level_box_size as f32).is_finite()
@@ -610,6 +635,28 @@ impl NavigationSettings {
 
     pub fn get(&self, name: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "renderSelection" => Some(SettingValue::Bool(self.path_display.render_selection)),
+            "renderSelectionCorners" => Some(SettingValue::Bool(
+                self.path_display.render_selection_corners,
+            )),
+            "renderSelectionIgnoreDepth" => Some(SettingValue::Bool(
+                self.path_display.render_selection_ignore_depth,
+            )),
+            "colorSelection" => Some(SettingValue::Vector(
+                self.path_display.color_selection.map(i32::from),
+            )),
+            "colorSelectionPos1" => Some(SettingValue::Vector(
+                self.path_display.color_selection_pos1.map(i32::from),
+            )),
+            "colorSelectionPos2" => Some(SettingValue::Vector(
+                self.path_display.color_selection_pos2.map(i32::from),
+            )),
+            "selectionOpacity" => Some(SettingValue::Number(f64::from(
+                self.path_display.selection_opacity,
+            ))),
+            "selectionLineWidth" => Some(SettingValue::Number(f64::from(
+                self.path_display.selection_line_width,
+            ))),
             "renderGoal" => Some(SettingValue::Bool(self.path_display.render_goal)),
             "renderGoalAnimated" => {
                 Some(SettingValue::Bool(self.path_display.render_goal_animated))
@@ -749,6 +796,18 @@ impl NavigationSettings {
     pub fn set(&mut self, name: &str, value: SettingValue) -> Result<(), SettingError> {
         let name = canonical_name(name).ok_or(SettingError::Unknown)?;
         match (name, value) {
+            ("renderSelection", SettingValue::Bool(value)) => {
+                self.path_display.render_selection = value
+            }
+            ("renderSelectionCorners", SettingValue::Bool(value)) => {
+                self.path_display.render_selection_corners = value
+            }
+            ("renderSelectionIgnoreDepth", SettingValue::Bool(value)) => {
+                self.path_display.render_selection_ignore_depth = value
+            }
+            ("selectionOpacity", SettingValue::Number(alpha)) if (0.0..=1.0).contains(&alpha) => {
+                self.path_display.selection_opacity = alpha as f32
+            }
             ("renderGoal", SettingValue::Bool(value)) => self.path_display.render_goal = value,
             ("renderGoalAnimated", SettingValue::Bool(value)) => {
                 self.path_display.render_goal_animated = value
@@ -768,10 +827,18 @@ impl NavigationSettings {
             }
             ("fadePath", SettingValue::Bool(value)) => self.path_display.fade_path = value,
             (
-                name @ ("colorCurrentPath" | "colorGoalBox" | "colorInvertedGoalBox"),
+                name @ ("colorCurrentPath"
+                | "colorGoalBox"
+                | "colorInvertedGoalBox"
+                | "colorSelection"
+                | "colorSelectionPos1"
+                | "colorSelectionPos2"),
                 SettingValue::Vector(rgb),
             ) if rgb.iter().all(|c| (0..=255).contains(c)) => {
                 let target = match name {
+                    "colorSelection" => &mut self.path_display.color_selection,
+                    "colorSelectionPos1" => &mut self.path_display.color_selection_pos1,
+                    "colorSelectionPos2" => &mut self.path_display.color_selection_pos2,
                     "colorGoalBox" => &mut self.path_display.color_goal_box,
                     "colorInvertedGoalBox" => &mut self.path_display.color_inverted_goal_box,
                     _ => &mut self.path_display.color_current_path,
@@ -779,14 +846,19 @@ impl NavigationSettings {
                 *target = rgb.map(|c| c as u8);
             }
             (
-                name @ ("goalRenderLineWidthPixels" | "pathRenderLineWidthPixels"),
+                name @ ("goalRenderLineWidthPixels"
+                | "pathRenderLineWidthPixels"
+                | "selectionLineWidth"),
                 SettingValue::Number(width),
             ) if (width as f32).is_finite() && (width as f32) > 0.0 => {
-                if name == "goalRenderLineWidthPixels" {
-                    self.path_display.goal_render_line_width_pixels = width as f32;
-                } else {
-                    self.path_display.path_render_line_width_pixels = width as f32;
-                }
+                let target = match name {
+                    "goalRenderLineWidthPixels" => {
+                        &mut self.path_display.goal_render_line_width_pixels
+                    }
+                    "selectionLineWidth" => &mut self.path_display.selection_line_width,
+                    _ => &mut self.path_display.path_render_line_width_pixels,
+                };
+                *target = width as f32;
             }
             ("yLevelBoxSize", SettingValue::Number(size))
                 if size >= 0.0 && (size as f32).is_finite() =>
@@ -999,6 +1071,14 @@ impl NavigationSettings {
 }
 
 const SETTING_NAMES: &[&str] = &[
+    "renderSelection",
+    "renderSelectionCorners",
+    "renderSelectionIgnoreDepth",
+    "colorSelection",
+    "colorSelectionPos1",
+    "colorSelectionPos2",
+    "selectionOpacity",
+    "selectionLineWidth",
     "renderGoal",
     "renderGoalAnimated",
     "renderGoalIgnoreDepth",

@@ -1,13 +1,13 @@
 //! Ordered cuboids, including the separate first corner of an unfinished selection.
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::{Position, selection_volume};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Selections {
     pending: Option<Position>,
-    regions: Vec<Region>,
+    regions: Arc<Vec<Region>>,
 }
 
 static SCOPES: LazyLock<Mutex<HashMap<Option<u128>, Selections>>> = LazyLock::new(Mutex::default);
@@ -89,12 +89,61 @@ impl Region {
     }
 }
 
+/// Snapshot the client selection so submitting a frame never holds the edit lock.
+pub(super) fn draw(draw: &mut dyn mod_api::WorldDrawContext, style: crate::settings::PathDisplay) {
+    let selection = SCOPES
+        .lock()
+        .expect("Sextant selection state poisoned")
+        .get(&None)
+        .cloned();
+    let Some(selection) = selection else { return };
+    let corners = style.render_selection_corners;
+    let pending = selection.pending.filter(|_| corners);
+    let usage = draw.usage();
+    // Each wire box submits twelve lines. Give the pending corner and newest cuboids priority.
+    let boxes = (usage.line_capacity.saturating_sub(usage.lines) / 12) as usize;
+    if boxes == 0 {
+        return;
+    }
+    let mut available = boxes - usize::from(pending.is_some());
+    let alpha = (style.selection_opacity * 255.0).round() as u8;
+    let depth = if style.render_selection_ignore_depth {
+        mod_api::WorldDepth::ThroughWalls
+    } else {
+        mod_api::WorldDepth::Tested
+    };
+    let mut outline = |min: Position, max: Position, [r, g, b]: [u8; 3]| {
+        let color = u32::from_be_bytes([alpha, r, g, b]);
+        let line = |a, b| mod_api::WorldLine::new(a, b, color, style.selection_line_width, depth);
+        // The high endpoint is inclusive. Expand slightly so a depth-tested face on stone stays visible.
+        let low = [min.x, min.y, min.z].map(|v| f64::from(v) - 0.002);
+        let high = [max.x, max.y, max.z].map(|v| f64::from(v) + 1.002);
+        crate::overlay::wire_box(draw, &line, low, high, None);
+    };
+    for region in selection.regions.iter().rev() {
+        if available == 0 {
+            break;
+        }
+        let (min, max) = region.bounds();
+        outline(min, max, style.color_selection);
+        available -= 1;
+        if corners && available >= 2 {
+            outline(region.first, region.first, style.color_selection_pos1);
+            outline(region.second, region.second, style.color_selection_pos2);
+            available -= 2;
+        }
+    }
+    if let Some(pos) = pending {
+        outline(pos, pos, style.color_selection_pos1);
+    }
+}
+
 pub(super) fn regions(scope: Option<u128>) -> Vec<Region> {
     SCOPES
         .lock()
         .expect("Sextant selection state poisoned")
         .get(&scope)
-        .map(|s| s.regions.clone())
+        .map(|s| s.regions.as_ref().clone())
         .unwrap_or_default()
 }
 
@@ -111,7 +160,7 @@ pub(super) fn corner(scope: Option<u128>, first: bool, pos: Position) {
     if first {
         selections.pending = Some(pos);
     } else if let Some(first) = selections.pending.take() {
-        selections.regions.push(Region::new(first, pos));
+        Arc::make_mut(&mut selections.regions).push(Region::new(first, pos));
     }
 }
 
@@ -120,7 +169,7 @@ pub(super) fn undo(scope: Option<u128>) {
     if let Some(s) = scopes.get_mut(&scope)
         && s.pending.take().is_none()
     {
-        s.pending = s.regions.pop().map(|r| r.first);
+        s.pending = Arc::make_mut(&mut s.regions).pop().map(|r| r.first);
     }
 }
 
@@ -135,7 +184,7 @@ pub(super) fn transform(
     let Some(s) = scopes.get_mut(&scope) else {
         return;
     };
-    let regions = &mut s.regions;
+    let regions = Arc::make_mut(&mut s.regions);
     match target {
         "all" | "a" => {
             for region in regions {
