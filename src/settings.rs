@@ -212,6 +212,10 @@ pub struct NavigationSettings {
     pub build_only_selection: bool,
     #[serde(rename = "mapArtMode")]
     pub map_art_mode: bool,
+    #[serde(rename = "buildIgnoreProperties")]
+    pub build_ignore_properties: Arc<[String]>,
+    #[serde(rename = "buildIgnoreDirection")]
+    pub build_ignore_direction: bool,
     #[serde(rename = "buildIgnoreExisting")]
     pub build_ignore_existing: bool,
     #[serde(rename = "buildSkipBlocks")]
@@ -321,6 +325,8 @@ impl Default for NavigationSettings {
             build_only_selection: false,
             map_art_mode: false,
             build_ignore_existing: false,
+            build_ignore_properties: Arc::default(),
+            build_ignore_direction: false,
             build_skip_blocks: BlockList::default(),
             build_ignore_blocks: BlockList::default(),
             ok_if_air: BlockList::default(),
@@ -365,6 +371,7 @@ pub enum SettingValue {
     Number(f64),
     Extension(SchematicExtension),
     Blocks(BlockList),
+    Properties(Arc<[String]>),
     Map(BlockMap),
 }
 
@@ -374,6 +381,8 @@ impl std::fmt::Display for SettingValue {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Number(n) => write!(f, "{n}"),
             Self::Extension(ext) => f.write_str(ext.as_ref()),
+            Self::Properties(names) if names.is_empty() => f.write_str("[]"),
+            Self::Properties(names) => f.write_str(&names.join(",")),
             Self::Map(map) => write!(f, "{map}"),
             Self::Blocks(items) if items.0.is_empty() => f.write_str("[]"),
             Self::Blocks(items) => f.write_str(&items.0.join(",")),
@@ -413,7 +422,8 @@ impl NavigationSettings {
             "buildSubstitutes" | "buildValidSubstitutes" => {
                 BlockMap::parse(text).map(SettingValue::Map)
             }
-            "acceptableThrowawayItems"
+            "buildIgnoreProperties"
+            | "acceptableThrowawayItems"
             | "buildSkipBlocks"
             | "buildIgnoreBlocks"
             | "okIfAir"
@@ -425,7 +435,11 @@ impl NavigationSettings {
                 } else {
                     text.split(',').map(|s| s.trim().to_owned()).collect()
                 };
-                BlockList::try_from(ids).ok().map(SettingValue::Blocks)
+                if name.eq_ignore_ascii_case("buildIgnoreProperties") {
+                    Some(SettingValue::Properties(ids.into()))
+                } else {
+                    BlockList::try_from(ids).ok().map(SettingValue::Blocks)
+                }
             }
             _ if text.eq_ignore_ascii_case("true") => Some(SettingValue::Bool(true)),
             _ if text.eq_ignore_ascii_case("false") => Some(SettingValue::Bool(false)),
@@ -498,6 +512,10 @@ impl NavigationSettings {
             "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
             "buildOnlySelection" => Some(SettingValue::Bool(self.build_only_selection)),
             "mapArtMode" => Some(SettingValue::Bool(self.map_art_mode)),
+            "buildIgnoreDirection" => Some(SettingValue::Bool(self.build_ignore_direction)),
+            "buildIgnoreProperties" => Some(SettingValue::Properties(
+                self.build_ignore_properties.clone(),
+            )),
             "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
             "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
             "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
@@ -599,6 +617,12 @@ impl NavigationSettings {
             }
             ("buildOnlySelection", SettingValue::Bool(value)) => self.build_only_selection = value,
             ("mapArtMode", SettingValue::Bool(value)) => self.map_art_mode = value,
+            ("buildIgnoreDirection", SettingValue::Bool(value)) => {
+                self.build_ignore_direction = value
+            }
+            ("buildIgnoreProperties", SettingValue::Properties(names)) => {
+                self.build_ignore_properties = names
+            }
             ("buildIgnoreExisting", SettingValue::Bool(value)) => {
                 self.build_ignore_existing = value
             }
@@ -730,6 +754,8 @@ const SETTING_NAMES: &[&str] = &[
     "buildOnlySelection",
     "mapArtMode",
     "buildIgnoreExisting",
+    "buildIgnoreDirection",
+    "buildIgnoreProperties",
     "buildSkipBlocks",
     "buildIgnoreBlocks",
     "okIfAir",

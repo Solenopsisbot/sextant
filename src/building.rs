@@ -70,6 +70,82 @@ fn substitute_state(host: &dyn Host, block: &str, template: &str) -> Option<Bloc
     Some(state)
 }
 
+// A name can describe several distinct Minecraft properties, such as horizontal
+// facing and six-way facing. Match the serialized domain as well as the name.
+fn orientation_property(name: &str, values: &[String]) -> bool {
+    let domain: &[&str] = match name {
+        "axis" => &["x", "y", "z"],
+        "facing" => &["north", "south", "east", "west"],
+        "half" => &["top", "bottom"],
+        "shape" => &[
+            "straight",
+            "inner_left",
+            "inner_right",
+            "outer_left",
+            "outer_right",
+        ],
+        "open" | "up" | "north" | "east" | "south" | "west" => &["true", "false"],
+        _ => return false,
+    };
+    values.len() == domain.len() && values.iter().all(|value| domain.contains(&value.as_str()))
+}
+
+fn ignores_property(settings: &NavigationSettings, property: mod_api::StateProperty<'_>) -> bool {
+    settings
+        .build_ignore_properties
+        .iter()
+        .any(|name| name == property.name)
+        || (settings.build_ignore_direction && orientation_property(property.name, property.values))
+}
+
+fn matches_state(
+    host: &dyn Host,
+    actual: BlockState,
+    wanted: BlockState,
+    settings: &NavigationSettings,
+) -> bool {
+    if actual == wanted {
+        return true;
+    }
+    if actual.block() != wanted.block()
+        || (!settings.build_ignore_direction && settings.build_ignore_properties.is_empty())
+    {
+        return false;
+    }
+    let metadata = host.block_states();
+    metadata
+        .definition(actual.block())
+        .is_some_and(|definition| {
+            definition.iter().all(|property| {
+                ignores_property(settings, property)
+                    || actual
+                        .property(&metadata, property.name)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|value| {
+                            wanted.property(&metadata, property.name).ok().flatten() == Some(value)
+                        })
+            })
+        })
+}
+
+fn placement_axis<'a>(
+    metadata: &'a mod_api::BlockStates<'_>,
+    state: BlockState,
+    settings: &NavigationSettings,
+) -> Option<&'a str> {
+    let axis = state.property(metadata, "axis").ok().flatten()?;
+    if (settings.build_ignore_direction || !settings.build_ignore_properties.is_empty())
+        && metadata.definition(state.block()).is_some_and(|def| {
+            def.iter()
+                .any(|p| p.name == "axis" && ignores_property(settings, p))
+        })
+    {
+        return None;
+    }
+    Some(axis)
+}
+
 pub(super) fn cell_action(
     host: &dyn Host,
     level: LevelRef,
@@ -147,7 +223,7 @@ pub(super) fn cell_action(
         let Some(state) = BlockStatesHost::block_state_id(host, &placement.block) else {
             return CellAction::Skip;
         };
-        if actual == state {
+        if matches_state(host, actual, state, settings) {
             return CellAction::Skip;
         }
         return prepare(state).unwrap_or(CellAction::Wait);
@@ -157,7 +233,7 @@ pub(super) fn cell_action(
         let Some(state) = substitute_state(host, block, &placement.block) else {
             continue;
         };
-        if actual == state {
+        if matches_state(host, actual, state, settings) {
             return CellAction::Skip;
         }
         if next.is_none() {
@@ -320,7 +396,7 @@ fn stance(
 ) -> Option<Position> {
     let metadata = host.block_states();
     let axis = match edit {
-        Edit::Place(state) => state.property(&metadata, "axis").ok().flatten(),
+        Edit::Place(state) => placement_axis(&metadata, state, settings),
         Edit::Break => None,
     };
     let terrain = WalkTerrain::new(host, level, settings, None);
@@ -379,7 +455,7 @@ pub(super) fn place(
         return;
     };
     let metadata = client.block_states();
-    let axis = state.property(&metadata, "axis").ok().flatten();
+    let axis = placement_axis(&metadata, state, settings);
     let Some(anchor) = support(client, level, eye, target, axis) else {
         return;
     };

@@ -95,6 +95,74 @@ def check_materials(ctl, command, dispatch, wait, instance, origin):
     assert state(1, 0) == "gold_block"
     dispatch("set blocksToDisallowBreaking []")
 
+    check_properties(ctl, command, dispatch, wait, folder, origin)
+
+
+def check_properties(ctl, command, dispatch, wait, folder, origin):
+    x, y, z = origin
+    z += 2
+    def state(dx, dz=0):
+        return ctl(f"block {x+dx} {y} {z+dz}")["state"].removeprefix("minecraft:")
+
+    def schematic(name, cells, base_z=z):
+        (folder / name).write_text(json.dumps({"blocks": [
+            {"offset": {"x":dx, "y":0, "z":dz}, "block":block} for dx, dz, block in cells
+        ]}))
+        return f"build {name} {x} {y} {base_z}"
+
+    # Missing materials make a misclassified cell hold the job before its next marker.
+    desired = ["oak_trapdoor[facing=east,half=top,open=true]", "white_glazed_terracotta[facing=east]",
+               "oak_log[axis=x]", "red_concrete", "dispenser[facing=up]", "lime_concrete",
+               "stone_slab[type=top]", "yellow_concrete"]
+    existing = ["oak_trapdoor[facing=north,half=bottom,open=false]", "white_glazed_terracotta[facing=north]",
+                "birch_log[axis=z]", "air", "dispenser[facing=north]", "air", "stone_slab[type=bottom]"]
+    command(f"setblock {x+8} {y+3} {z+5} barrier")
+    command(f"fill {x-1} {y} {z} {x+8} {y+3} {z+5} air")
+    command(f"fill {x-1} {y-1} {z} {x+8} {y-1} {z+5} stone")
+    for dx, block in enumerate(existing):
+        if block != "air":
+            command(f"setblock {x+dx} {y} {z} {block}")
+    wait(lambda: state(0).startswith("oak_trapdoor[") and state(6).startswith("stone_slab["),
+         "fixture block states")
+    before = [state(i) for i in (0,1,2,4,6)]
+    command("clear @s")
+    for i, block in enumerate(("red_concrete", "lime_concrete", "yellow_concrete", "birch_log")):
+        command(f"item replace entity @s hotbar.{i} with {block} 4")
+    dispatch("set buildSubstitutes oak_log->birch_log")
+    dispatch("set buildIgnoreDirection true")
+    build = schematic("properties.json", [(dx,0,block) for dx,block in enumerate(desired)])
+    dispatch(build)
+    wait(lambda: state(3) == "red_concrete", "accept horizontal facing, trapdoor properties and substitute axis")
+
+    def still_waiting(dx):
+        tick = ctl("state")["time"]["day_time"]
+        wait(lambda: ctl("state")["time"]["day_time"] >= tick+12, "waiting for a mismatched property")
+        assert state(dx) == "air", (dx, state(dx), ctl("messages 8")["chat"])
+
+    still_waiting(5)
+    dispatch("set buildIgnoreProperties facing")
+    wait(lambda: state(5) == "lime_concrete", "explicitly ignore six-way facing on the running build")
+    still_waiting(7)
+    dispatch("set buildIgnoreProperties facing,type")
+    wait(lambda: state(7) == "yellow_concrete", "explicitly ignore slab type as well")
+    assert [state(i) for i in (0,1,2,4,6)] == before
+    assert ctl("inventory")["counts"].get("minecraft:birch_log") == 4
+
+    # With an ignored axis, the floor can support a log even without a horizontal face.
+    dispatch("set buildIgnoreDirection false")
+    dispatch("set buildIgnoreProperties axis")
+    isolated = schematic("relaxed-axis.json", [(0,1,"oak_log[axis=x]"), (2,1,"red_concrete")], z+3)
+    # Use a fresh part of the platform with air on all four sides of the first cell.
+    command(f"tp @s {x+2.5} {y} {z+3.5}")
+    dispatch(isolated)
+    wait(lambda: state(2,4) == "red_concrete", "place a substitute log on the available floor face")
+    assert state(0,4) in ("birch_log[axis=y]", "birch_log[axis=x]")
+    dispatch("set buildIgnoreProperties []")
+    strict = schematic("exact-axis.json", [(2,0,"oak_log[axis=y]")])
+    dispatch(strict)
+    wait(lambda: state(2) == "birch_log[axis=y]", "restore exact axis comparison")
+    dispatch("set buildSubstitutes {}")
+
 
 def verify(game, path, host_path=None):
     def ctl(line):
@@ -123,4 +191,4 @@ def verify(game, path, host_path=None):
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantBuildMaterials")
-    print("Verified substitution order, accepted blocks, restocking and material consumption.")
+    print("Verified substitution order, accepted blocks, restocking, material consumption and builder property matching.")
