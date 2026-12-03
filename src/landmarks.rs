@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use mod_api::{BlockKey, Host, LevelRef, PlayerRef, Text, text::TextClick};
 
+use crate::control::{FindReport, Landmark};
 use crate::{Position, block_position, localized_text, observation::block_key};
 
 type Key = (Option<u128>, LevelRef);
@@ -22,6 +23,7 @@ fn survey(key: Key) -> Arc<Mutex<Survey>> {
 }
 
 pub(super) fn forget(scope: Option<u128>) {
+    crate::control_hub().forget_find_results(scope);
     SURVEYS
         .lock()
         .unwrap()
@@ -181,7 +183,7 @@ pub(super) fn find(
     player: PlayerRef,
     scope: Option<u128>,
     args: &[String],
-) -> Vec<Text> {
+) -> FindReport {
     let mut names: Vec<_> = args
         .iter()
         .flat_map(|a| a.split_whitespace())
@@ -190,22 +192,21 @@ pub(super) fn find(
     let page = names
         .last()
         .and_then(|s| s.parse::<usize>().ok())
-        .map(|page| {
+        .inspect(|_| {
             names.pop();
-            page
         })
         .unwrap_or(1);
     if names.is_empty() || page == 0 {
-        return vec![localized_text("sextant.find.usage", vec![])];
+        return FindReport::InvalidArguments;
     }
     if !crate::live_settings().chunk_caching {
-        return vec![localized_text("sextant.find.disabled", vec![])];
+        return FindReport::Disabled;
     }
     let Some((level, center)) = player
         .level(host)
         .zip(player.entity().position(host).map(block_position))
     else {
-        return Vec::new();
+        return FindReport::WorldUnavailable;
     };
     let handle = survey((scope, level));
     let mut cache = handle.lock().unwrap();
@@ -221,32 +222,73 @@ pub(super) fn find(
     }
     let matches = cache.matches(host, level, center, &names);
     drop(cache);
-    if matches.is_empty() {
-        return vec![localized_text("sextant.find.none", vec![])];
+    let total = matches.len();
+    let pages = total.div_ceil(8);
+    if page > pages.max(1) {
+        return FindReport::InvalidPage { pages };
     }
-    let pages = matches.len().div_ceil(8);
-    if page > pages {
-        return vec![localized_text(
-            "sextant.find.page",
-            vec![Text::literal(pages.to_string())],
-        )];
+    let locations = matches
+        .into_iter()
+        .skip((page - 1) * 8)
+        .take(8)
+        .filter_map(|(position, block)| {
+            Some(Landmark {
+                position,
+                block: block.id(host)?.to_owned(),
+            })
+        })
+        .collect();
+    FindReport::Matches {
+        dimension: level.dimension().id(host).map(str::to_owned),
+        page,
+        pages,
+        total,
+        locations,
     }
+}
+
+pub(super) fn messages(report: &FindReport) -> Vec<Text> {
+    let (page, pages, total, locations) = match report {
+        FindReport::Matches { total: 0, .. } => {
+            return vec![localized_text("sextant.find.none", vec![])];
+        }
+        FindReport::Matches {
+            page,
+            pages,
+            total,
+            locations,
+            ..
+        } => (page, pages, total, locations),
+        FindReport::InvalidArguments => return vec![localized_text("sextant.find.usage", vec![])],
+        FindReport::Disabled => return vec![localized_text("sextant.find.disabled", vec![])],
+        FindReport::InvalidPage { pages: 0 } => {
+            return vec![localized_text("sextant.find.none", vec![])];
+        }
+        FindReport::InvalidPage { pages } => {
+            return vec![localized_text(
+                "sextant.find.page",
+                vec![Text::literal(pages.to_string())],
+            )];
+        }
+        FindReport::WorldUnavailable => return Vec::new(),
+    };
     let mut lines = vec![localized_text(
         "sextant.find.header",
         vec![
-            Text::literal(matches.len().to_string()),
+            Text::literal(total.to_string()),
             Text::literal(page.to_string()),
             Text::literal(pages.to_string()),
         ],
     )];
-    for (pos, key) in matches.into_iter().skip((page - 1) * 8).take(8) {
+    for Landmark {
+        block,
+        position: pos,
+    } in locations
+    {
         let coords = format!("{} {} {}", pos.x, pos.y, pos.z);
         let mut line = localized_text(
             "sextant.find.result",
-            vec![
-                Text::literal(key.id(host).unwrap_or_default()),
-                Text::literal(&coords),
-            ],
+            vec![Text::literal(block), Text::literal(&coords)],
         );
         line.style.click = Some(TextClick::RunCommand(format!("/sextant goal {coords}")));
         lines.push(line);

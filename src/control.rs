@@ -63,10 +63,38 @@ pub fn parse_player_id(value: &str) -> Option<u128> {
     })
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Landmark {
+    pub block: String,
+    pub position: Position,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum FindReport {
+    Matches {
+        dimension: Option<String>,
+        page: usize,
+        pages: usize,
+        total: usize,
+        locations: Vec<Landmark>,
+    },
+    InvalidArguments,
+    Disabled,
+    WorldUnavailable,
+    InvalidPage {
+        pages: usize,
+    },
+}
+
+type FindHistory = VecDeque<(String, FindReport)>;
+const FIND_HISTORY_LIMIT: usize = 32;
+
 #[derive(Debug, Default)]
 pub struct ControlHub {
     queue: Mutex<VecDeque<ControlRequest>>,
     next_id: AtomicU64,
+    find_history: Mutex<HashMap<Option<u128>, FindHistory>>,
     states: Mutex<HashMap<Option<u128>, AgentState>>,
 }
 
@@ -134,6 +162,43 @@ impl ControlHub {
         queue.remove(index)
     }
 
+    pub(crate) fn record_find(&self, scope: Option<u128>, id: String, report: FindReport) {
+        let mut history = self.find_history.lock().unwrap();
+        let results = history.entry(scope).or_default();
+        results.retain(|(key, _)| *key != id);
+        if results.len() == FIND_HISTORY_LIMIT {
+            results.pop_front();
+        }
+        results.push_back((id, report));
+    }
+
+    pub(crate) fn forget_find_results(&self, scope: Option<u128>) {
+        self.find_history.lock().unwrap().remove(&scope);
+    }
+
+    pub(crate) fn find_result(
+        &self,
+        scope: Option<u128>,
+        request_id: String,
+        command_id: &str,
+    ) -> ControlResponse {
+        let history = self.find_history.lock().unwrap();
+        match history
+            .get(&scope)
+            .and_then(|results| results.iter().find(|(key, _)| key == command_id))
+        {
+            Some((id, report)) => ControlResponse::FindResult {
+                request_id,
+                command_id: id.clone(),
+                report: report.clone(),
+            },
+            None => ControlResponse::Rejected {
+                request_id,
+                code: "find_result_unavailable".into(),
+            },
+        }
+    }
+
     pub fn update_state(&self, state: AgentState) {
         self.states
             .lock()
@@ -181,6 +246,12 @@ impl ControlHub {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ControlResponse {
+    FindResult {
+        request_id: String,
+        command_id: String,
+        #[serde(flatten)]
+        report: FindReport,
+    },
     Accepted {
         request_id: String,
     },

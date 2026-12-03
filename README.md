@@ -182,6 +182,17 @@ server chunk path, fixing stale client chunk visuals without restarting the worl
 Common Baritone aliases are accepted, including `p`/`paws`, `r`/`unpause`/`unpaws`, `c`, `forward`, `highway`,
 `waypoints`, `wp`, `selection`, `s`, `process`, `default`, `destroy`, `mod`, and `modifiedsettings`. `paused` reports the current pause state.
 
+### Reading landmark coordinates through the API
+
+Send a `find` command to `POST /command` or `/ws` with a unique request ID. After the game processes it, use `find_result` on either transport with the same player and the original ID as its argument.
+
+```json
+{"request_id":"survey-7","type":"command","name":"find","args":["chest","furnace"]}
+{"request_id":"read-7","type":"command","name":"find_result","args":["survey-7"]}
+```
+
+A `find_result` response with `outcome: "matches"` carries `command_id`, `dimension`, `page`, `pages`, `total` and `locations`. Each location has a registry ID in `block` and integer `x`, `y`, `z` values in `position`. An empty list and a total of zero mean the survey found no matches. A disabled cache returns `outcome: "disabled"`. The server retains the latest 32 completed lookup IDs per player until logout. A read before completion or after eviction returns `find_result_unavailable`.
+
 ## Build
 
 Use the `cargo-sunrise-mod` executable from the SDK release matching `[native].sunrise` in `sunrise-mod.toml`.
@@ -207,6 +218,7 @@ python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /pa
 python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_landmarks.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_bed_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_death_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_waypoints.py --client /path/to/sunrise-client --resources /path/to/resources

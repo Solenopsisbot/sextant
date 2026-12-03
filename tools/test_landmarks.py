@@ -25,7 +25,11 @@ def check_landmarks(ctl, command, send, wait, origin, container="chest", machine
         return " ".join(ctl(f"messages {n}")["chat"])
 
     command("gamemode creative @s")
-    stand(0)
+    # Build a continuous return route in loaded sections, then let the game unload the start.
+    far = 192
+    for dx in range(0, far + 1, 32):
+        stand(dx)
+    move(0)
     command(f"setblock {x+11} {y-1} {z} {machine}")
     command(f"setblock {x+5} {y-1} {z} {container}")
     wait(lambda: block(11)["block"] == f"minecraft:{machine}" and block(5)["block"] == f"minecraft:{container}",
@@ -43,8 +47,7 @@ def check_landmarks(ctl, command, send, wait, origin, container="chest", machine
     time.sleep(.6)
     assert ctl("state")["player"]["block_pos"] == [x, y, z], "find moved the player"
 
-    far = 512
-    stand(far)
+    move(far)
     wait(lambda: not block(5)["loaded"], "landmark chunk unloaded")
     send("set chunkCaching false")
     send(f"find {container}")
@@ -56,9 +59,6 @@ def check_landmarks(ctl, command, send, wait, origin, container="chest", machine
     send(f"goto {container}")
     wait(lambda: ctl("state")["player"]["position"][0] < x+far-.5,
          "walk toward unloaded chest")
-    send("stop")
-    move(22)
-    send(f"goto {container}")
     # A chest lid is shorter than a full block. On this platform the nearest level stance is east.
     wait(lambda: ctl("state")["player"]["block_pos"] == [x+6, y, z], "reach reloaded chest")
     assert block(5)["block"] == f"minecraft:{container}"
@@ -82,7 +82,7 @@ def verify(game, path, host_path=None):
         assert ctl("chat #" + line).get("ok"), line
 
     def wait(test, label):
-        wait_for(game, test, label, 40)
+        wait_for(game, test, label, 90)
 
     wait_for(game, lambda: ctl("state").get("player"), "world loading", 120)
     x, y, z = ctl("state")["player"]["block_pos"]

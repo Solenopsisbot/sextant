@@ -175,6 +175,13 @@ fn handle_control_request(hub: &ControlHub, request: ControlRequest) -> ControlR
     let request_id = request.request_id;
     match request.kind {
         RequestKind::Status => hub.state_for_player(request_id, player),
+        RequestKind::Command { name, args } if name == "find_result" => match args.as_slice() {
+            [command_id] => hub.find_result(player, request_id, command_id),
+            _ => ControlResponse::Rejected {
+                request_id,
+                code: "invalid_request".into(),
+            },
+        },
         RequestKind::Command { ref name, ref args } if name == "get" && args.len() == 1 => {
             ControlResponse::Settings {
                 request_id,
@@ -390,6 +397,61 @@ fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_completed_find_by_request_and_player_on_either_transport() {
+        use crate::control::{FindReport, Landmark};
+        let hub = ControlHub::default();
+        let report = FindReport::Matches {
+            dimension: Some("minecraft:overworld".into()),
+            page: 1,
+            pages: 1,
+            total: 1,
+            locations: vec![Landmark {
+                block: "minecraft:chest".into(),
+                position: crate::Position { x: 7, y: 64, z: -2 },
+            }],
+        };
+        hub.record_find(Some(9), "chests".into(), report);
+        hub.record_find(None, "chests".into(), FindReport::Disabled);
+        let query = |player| ControlRequest {
+            request_id: "lookup".into(),
+            player,
+            kind: RequestKind::Command {
+                name: "find_result".into(),
+                args: vec!["chests".into()],
+            },
+        };
+        let http = HttpRequest {
+            method: "POST".into(),
+            path: "/command".into(),
+            headers: Default::default(),
+            body: serde_json::to_vec(&query(Some(9))).unwrap(),
+        };
+        let (status, body) = route_http(&http, &hub);
+        assert_eq!(status, 200);
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "request_id":"lookup","status":"find_result","command_id":"chests",
+                "outcome":"matches","page":1,"pages":1,"total":1,"dimension":"minecraft:overworld",
+                "locations":[{"block":"minecraft:chest","position":{"x":7,"y":64,"z":-2}}]
+            })
+        );
+        hub.forget_find_results(Some(9));
+        assert!(matches!(
+            handle_control_request(&hub, query(Some(9))),
+            ControlResponse::Rejected { .. }
+        ));
+        assert!(matches!(
+            handle_control_request(&hub, query(None)),
+            ControlResponse::FindResult {
+                report: FindReport::Disabled,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn websocket_accept_key_matches_protocol_example() {

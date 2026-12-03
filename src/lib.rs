@@ -739,9 +739,11 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 }
             }
             RequestKind::Command { name, args } if name == "find" => {
-                for text in landmarks::find(client, event.player, None, &args) {
+                let report = landmarks::find(client, event.player, None, &args);
+                for text in landmarks::messages(&report) {
                     let _ = client.chat_line(text);
                 }
+                control_hub().record_find(None, request.request_id, report);
             }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(client, event.player, None, &args);
@@ -1293,9 +1295,11 @@ fn tick_server_player_inner(
                 }
             }
             RequestKind::Command { name, args } if name == "find" => {
-                for text in landmarks::find(server, event.player, Some(player_id), &args) {
+                let report = landmarks::find(server, event.player, Some(player_id), &args);
+                for text in landmarks::messages(&report) {
                     let _ = event.player.tell(server, text);
                 }
+                control_hub().record_find(Some(player_id), request.request_id, report);
             }
             RequestKind::Command { name, args } if clipboard::handles(&name, &args) => {
                 let text = clipboard::command(server, event.player, Some(player_id), &args);
