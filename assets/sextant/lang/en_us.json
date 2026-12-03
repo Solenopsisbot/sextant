@@ -1,4 +1,5 @@
 {
+  "sextant.build.selection_required": "Set both corners of a selection before building with buildOnlySelection enabled.",
   "sextant.build.error": "Could not load schematic: %1$s",
   "sextant.clipboard.anchor": "Use your current position or supply three coordinates.",
   "sextant.clipboard.empty": "Copy a selection before pasting.",

@@ -762,8 +762,7 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
             {
                 let pos = event.player.entity().position(client).map(block_position);
-                if let Err(reason) = start_blueprint(&args, client, pos, None) {
-                    let text = localized_text("sextant.build.error", vec![Text::literal(reason)]);
+                if let Err(text) = start_blueprint(&args, client, pos, None) {
                     let _ = client.chat_line(text);
                 }
             }
@@ -1309,8 +1308,7 @@ fn tick_server_player_inner(
                 if matches!(name.as_str(), "build" | "schematica" | "litematica") =>
             {
                 let pos = event.player.entity().position(server).map(block_position);
-                if let Err(reason) = start_blueprint(&args, server, pos, Some(player_id)) {
-                    let text = localized_text("sextant.build.error", vec![Text::literal(reason)]);
+                if let Err(text) = start_blueprint(&args, server, pos, Some(player_id)) {
                     let _ = event.player.tell(server, text);
                 }
             }
@@ -3137,18 +3135,29 @@ fn start_blueprint(
     host: &dyn mod_api::Host,
     current: Option<Position>,
     scope: Option<u128>,
-) -> Result<(), String> {
-    let (source, coords) = args.split_first().ok_or("missing schematic")?;
+) -> Result<(), Text> {
+    let error = |reason: String| localized_text("sextant.build.error", vec![Text::literal(reason)]);
+    let (source, coords) = args
+        .split_first()
+        .ok_or_else(|| error("missing schematic".into()))?;
     let origin = if coords.is_empty() {
         current
     } else {
         parse_relative_position(coords, current)
     }
-    .ok_or("invalid build origin")?;
+    .ok_or_else(|| error("invalid build origin".into()))?;
     let settings = navigation_settings();
     let blueprint =
-        Blueprint::from_argument(source, host, settings.schematic_fallback_extension.as_ref())?;
-    queue_blueprint(&blueprint, origin, scope, &settings)
+        Blueprint::from_argument(source, host, settings.schematic_fallback_extension.as_ref())
+            .map_err(error)?;
+    let regions = settings
+        .build_only_selection
+        .then(|| selections::regions(scope));
+    queue_blueprint(&blueprint, origin, scope, &settings, regions.as_deref()).map_err(error)?;
+    if regions.as_deref().is_some_and(<[_]>::is_empty) {
+        return Err(localized_text("sextant.build.selection_required", vec![]));
+    }
+    Ok(())
 }
 
 fn queue_blueprint(
@@ -3156,6 +3165,7 @@ fn queue_blueprint(
     origin: Position,
     scope: Option<u128>,
     settings: &NavigationSettings,
+    regions: Option<&[selections::Region]>,
 ) -> Result<(), String> {
     let placements: Vec<_> = blueprint
         .oriented_actions(
@@ -3165,6 +3175,7 @@ fn queue_blueprint(
                 settings.schematic_orientation_y,
                 settings.schematic_orientation_z,
             ],
+            |p| regions.is_none_or(|regions| regions.iter().any(|r| r.contains(p))),
         )?
         .into_iter()
         .map(|action| BuildPlacement {
@@ -3172,16 +3183,15 @@ fn queue_blueprint(
             block: action.block.to_owned(),
         })
         .collect();
-    if !placements.is_empty() {
-        begin_task_for_scope(
-            ActiveTask::Build {
-                placements: placements.into(),
-                replacement: None,
-                index: 0,
-            },
-            scope,
-        );
-    }
+    // A successful build supersedes the preceding job even if its mask is empty.
+    begin_task_for_scope(
+        ActiveTask::Build {
+            placements: placements.into(),
+            replacement: None,
+            index: 0,
+        },
+        scope,
+    );
     Ok(())
 }
 

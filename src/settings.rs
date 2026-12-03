@@ -208,6 +208,8 @@ pub struct NavigationSettings {
     pub schematic_orientation_y: bool,
     #[serde(rename = "schematicOrientationZ")]
     pub schematic_orientation_z: bool,
+    #[serde(rename = "buildOnlySelection")]
+    pub build_only_selection: bool,
     #[serde(rename = "buildIgnoreExisting")]
     pub build_ignore_existing: bool,
     #[serde(rename = "buildSkipBlocks")]
@@ -314,6 +316,7 @@ impl Default for NavigationSettings {
             schematic_orientation_x: false,
             schematic_orientation_y: false,
             schematic_orientation_z: false,
+            build_only_selection: false,
             build_ignore_existing: false,
             build_skip_blocks: BlockList::default(),
             build_ignore_blocks: BlockList::default(),
@@ -490,6 +493,7 @@ impl NavigationSettings {
             "schematicOrientationX" => Some(SettingValue::Bool(self.schematic_orientation_x)),
             "schematicOrientationY" => Some(SettingValue::Bool(self.schematic_orientation_y)),
             "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
+            "buildOnlySelection" => Some(SettingValue::Bool(self.build_only_selection)),
             "buildIgnoreExisting" => Some(SettingValue::Bool(self.build_ignore_existing)),
             "buildSkipBlocks" => Some(SettingValue::Blocks(self.build_skip_blocks.clone())),
             "buildIgnoreBlocks" => Some(SettingValue::Blocks(self.build_ignore_blocks.clone())),
@@ -589,6 +593,7 @@ impl NavigationSettings {
             ("schematicOrientationZ", SettingValue::Bool(value)) => {
                 self.schematic_orientation_z = value
             }
+            ("buildOnlySelection", SettingValue::Bool(value)) => self.build_only_selection = value,
             ("buildIgnoreExisting", SettingValue::Bool(value)) => {
                 self.build_ignore_existing = value
             }
@@ -717,6 +722,7 @@ const SETTING_NAMES: &[&str] = &[
     "schematicOrientationX",
     "schematicOrientationY",
     "schematicOrientationZ",
+    "buildOnlySelection",
     "buildIgnoreExisting",
     "buildSkipBlocks",
     "buildIgnoreBlocks",

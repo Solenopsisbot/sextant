@@ -40,6 +40,13 @@ impl Region {
         )
     }
 
+    pub(super) fn contains(self, position: Position) -> bool {
+        let (min, max) = self.bounds();
+        (min.x..=max.x).contains(&position.x)
+            && (min.y..=max.y).contains(&position.y)
+            && (min.z..=max.z).contains(&position.z)
+    }
+
     fn transform(&mut self, operation: &str, direction: [i32; 3], blocks: i32) {
         let (first, second, sign) = match direction {
             [d, 0, 0] => (&mut self.first.x, &mut self.second.x, d),

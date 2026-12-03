@@ -91,6 +91,91 @@ def check_origin(ctl, command, dispatch, wait, instance, origin):
            "explicit classic filename")
     dispatch("set schematicFallbackExtension schematic")
 
+    check_selected_build(ctl, command, dispatch, wait, folder, origin)
+
+
+def check_selected_build(ctl, command, dispatch, wait, folder, origin):
+    x, y, z = origin
+
+    def write(name, cells):
+        blueprint = {"blocks": [
+            {"offset":{"x":dx, "y":dy, "z":dz}, "block":block}
+            for dx,dy,dz,block in cells
+        ]}
+        (folder / name).write_text(json.dumps(blueprint))
+
+    def at(dx, dy=0, dz=-1):
+        return ctl(f"block {x+dx} {y+dy} {z+dz}")["block"].removeprefix("minecraft:")
+
+    def ticks(n):
+        tick = ctl("state")["time"]["day_time"]
+        wait(lambda: ctl("state")["time"]["day_time"] >= tick+n, "builder ticks")
+
+    colors = ["yellow_concrete","air","cyan_terracotta","cyan_terracotta","pink_concrete","cyan_terracotta"]
+    cells = [(i-7,-2,3,block) for i,block in enumerate(colors)]
+    cells.extend([(-7,-1,3,"pink_concrete"), (-7,-2,2,"pink_concrete")])
+    write("selected.json", cells)
+    write("waiting.json", [(0,0,0,"lime_concrete")])
+    command(f"tp @s {x+.5} {y} {z+.5}")
+    wait(lambda: ctl("state")["player"]["block_pos"] == [x,y,z], "selection platform")
+    command(f"setblock {x+2} {y} {z-1} dirt")
+    command(f"setblock {x+3} {y} {z-1} dirt")
+    if ctl("inventory")["counts"]:
+        command("clear @s")
+    command("item replace entity @s hotbar.7 with diamond_shovel")
+    dispatch("sel clear")
+    dispatch(f"build waiting.json {x} {y} {z-2}")
+    ticks(5)
+    dispatch("set buildOnlySelection true")
+    dispatch("set schematicOrientationX true")
+    dispatch(f"sel pos1 {x+2} {y} {z-1}")
+    build = f"build selected.json {x+6} {y+2} {z-4}"
+    dispatch(build)
+    wait(lambda: any("both corners of a selection before building" in line
+                     for line in ctl("messages 16")["chat"]), "incomplete selection diagnostic")
+    command("item replace entity @s hotbar.8 with lime_concrete")
+    ticks(8)
+    assert at(0,0,-2) == "air" and at(1) == "air" and at(2) == "dirt"
+
+    # Close the reversed first cuboid, then add a disjoint and an overlapping one.
+    dispatch(f"sel pos2 {x+1} {y} {z-1}")
+    for dx in (5,1):
+        dispatch(f"sel pos1 {x+dx} {y} {z-1}")
+        dispatch(f"sel pos2 {x+dx} {y} {z-1}")
+    dispatch(build)
+    dispatch("sel clear")
+    command("item replace entity @s hotbar.2 with yellow_concrete 3")
+    command("item replace entity @s hotbar.3 with pink_concrete 5")
+    command("item replace entity @s hotbar.4 with cyan_terracotta 5")
+    selected = ["yellow_concrete","air","dirt","air","pink_concrete","air"]
+    wait(lambda: [at(i) for i in range(1,7)] == selected, "world-space selection snapshot")
+    assert at(1,1) == "air" and at(1,0,-2) == "air"
+    counts = ctl("inventory")["counts"]
+    assert counts.get("minecraft:yellow_concrete") == 2 and counts.get("minecraft:cyan_terracotta") == 5, counts
+
+    # Clipboard pastes keep their independent anchor, even after clearing the selection.
+    dispatch(f"sel pos1 {x+1} {y} {z-1}")
+    dispatch(f"sel pos2 {x+1} {y} {z-1}")
+    dispatch(f"sel copy {x+1} {y} {z-1}")
+    dispatch("sel clear")
+    dispatch(f"sel paste {x+3} {y} {z+2}")
+    wait(lambda: at(3,0,2) == "yellow_concrete", "unrestricted clipboard paste")
+
+    # A region can span many chunks without sharing any world Y with this build.
+    dispatch(f"sel pos1 {x+6000} {y+20} {z+6000}")
+    dispatch(f"sel pos2 {x-6000} {y+9} {z-6000}")
+    dispatch(f"build waiting.json {x} {y} {z-2}")
+    ticks(15)
+    assert at(0,0,-2) == "air" and ctl("inventory")["counts"].get("minecraft:lime_concrete") == 1
+
+    # Disabling the mask restores the full, still high-anchored blueprint.
+    dispatch("set buildOnlySelection false")
+    dispatch(build)
+    wait(lambda: [at(i) for i in range(1,7)] == colors and at(1,1) == at(1,0,-2) == "pink_concrete",
+         "full build after disabling the selection mask")
+    dispatch("set schematicOrientationX false")
+    dispatch("sel clear")
+
 
 def verify(game, path, host_path=None):
     def ctl(line):
@@ -119,4 +204,4 @@ def verify(game, path, host_path=None):
 
 if __name__ == "__main__":
     run_world(verify, __doc__, "SextantSchematicOrigins")
-    print("Verified classic blocks, fallback extensions and schematic origins.")
+    print("Verified classic blocks, fallback extensions, schematic origins and selection-limited builds.")

@@ -438,26 +438,33 @@ impl Blueprint {
         &self,
         origin: Position,
         high: [bool; 3],
+        include: impl Fn(Position) -> bool,
     ) -> Result<Vec<BuildAction<'_>>, String> {
         let base = self.oriented_origin(origin, high);
         let coordinate = |i: usize, delta: i32| {
             i32::try_from(base[i] + i64::from(delta))
                 .map_err(|_| "schematic exceeds the world coordinate range".to_owned())
         };
-        self.ordered_blocks()
-            .into_iter()
-            .map(|cell| {
-                let p = cell.offset;
-                Ok(BuildAction {
-                    position: Position {
-                        x: coordinate(0, p.x)?,
-                        y: coordinate(1, p.y)?,
-                        z: coordinate(2, p.z)?,
-                    },
+        let mut actions = Vec::new();
+        for cell in &self.blocks {
+            let p = cell.offset;
+            let position = Position {
+                x: coordinate(0, p.x)?,
+                y: coordinate(1, p.y)?,
+                z: coordinate(2, p.z)?,
+            };
+            if include(position) {
+                actions.push(BuildAction {
+                    position,
                     block: &cell.block,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        actions.sort_unstable_by_key(|action| {
+            let p = action.position;
+            (p.y, p.z, p.x)
+        });
+        Ok(actions)
     }
 
     pub fn rotate_y(&mut self, quarter_turns: u8) {
@@ -981,7 +988,9 @@ mod tests {
             y: 20,
             z: 30,
         };
-        let actions = bp.oriented_actions(origin, [true, false, true]).unwrap();
+        let actions = bp
+            .oriented_actions(origin, [true, false, true], |_| true)
+            .unwrap();
         assert_eq!(
             actions[0],
             BuildAction {
@@ -1003,7 +1012,8 @@ mod tests {
                     x: i32::MIN,
                     ..origin
                 },
-                [true, false, false]
+                [true, false, false],
+                |_| true,
             )
             .is_err()
         );
