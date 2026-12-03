@@ -149,7 +149,10 @@ fn route_http(request: &HttpRequest, hub: &ControlHub) -> (u16, String) {
                     if settings.validate().is_err() {
                         return (400, r#"{"error":"invalid_settings"}"#.to_owned());
                     }
-                    crate::replace_navigation_settings(settings.clone());
+                    if let Err(err) = crate::replace_navigation_settings(settings.clone()) {
+                        crate::settings_file::report(&err);
+                        return (500, r#"{"error":"settings_save_failed"}"#.to_owned());
+                    }
                     json_response(&ControlResponse::Settings {
                         request_id: "http-settings".to_owned(),
                         settings: Box::new(settings),

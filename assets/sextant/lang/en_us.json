@@ -38,6 +38,7 @@
   "sextant.goal.changed": "Sextant goal %1$s",
   "sextant.eta": "Sextant route has %1$s planned steps remaining.",
   "sextant.eta.none": "Sextant has no planned route.",
+  "sextant.settings.load_failed": "Could not reload Sextant settings. See the game log for the file error.",
   "sextant.settings.reloaded": "Sextant settings reloaded.",
   "sextant.rendered": "Sextant resent %1$s nearby chunks.",
   "sextant.paused": "Sextant paused: %1$s.",

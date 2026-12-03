@@ -9,8 +9,8 @@ impl Hooks for SextantMod {
         landmarks::stop_server();
     }
 
-    fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
-        ensure_control_server();
+    fn server_tick(&self, host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
+        ensure_control_server(host);
     }
 
     fn player_logged_out(
@@ -60,7 +60,8 @@ impl Hooks for SextantMod {
         }
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+    fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        settings_file::bind(host);
         register_server_commands(event);
     }
 }

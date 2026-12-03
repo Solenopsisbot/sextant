@@ -35,6 +35,7 @@ mod route_actions;
 mod selections;
 pub mod server;
 pub mod settings;
+mod settings_file;
 pub mod transform;
 mod waypoints;
 mod world_data;
@@ -49,7 +50,7 @@ pub use settings::{NavigationSettings, SettingError, SettingValue};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::io;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -212,73 +213,55 @@ pub fn navigation_settings() -> NavigationSettings {
 
 fn live_settings() -> std::sync::MutexGuard<'static, NavigationSettings> {
     NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(load_navigation_settings()))
+        .get_or_init(|| {
+            Mutex::new(settings_file::load().unwrap_or_else(|err| {
+                settings_file::report(&err);
+                SextantConfig::from_env().navigation
+            }))
+        })
         .lock()
         .expect("Sextant settings poisoned")
 }
 
 /// Replaces the live navigation settings and refreshes every client and server planner.
-pub fn replace_navigation_settings(settings: NavigationSettings) {
-    if settings.validate().is_err() {
-        return;
-    }
+pub fn replace_navigation_settings(settings: NavigationSettings) -> io::Result<()> {
+    settings
+        .validate()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid navigation settings"))?;
     update_live_settings(|current| {
         *current = settings;
         Ok(())
-    });
+    })
 }
 
 fn update_live_settings(
     change: impl FnOnce(&mut NavigationSettings) -> Result<(), settings::SettingError>,
-) {
-    let (settings, replan) = {
-        let mut current = live_settings();
-        let mut previous = current.clone();
-        if change(&mut current).is_err() {
-            return;
-        }
-        // A paused route cannot be replanned until resume. Keep it when only its appearance changes.
-        previous.path_display = current.path_display;
-        (current.clone(), previous != *current)
-    };
-    persist_navigation_settings(&settings);
+) -> io::Result<()> {
+    let _edit = settings_file::EDITS
+        .lock()
+        .expect("Sextant settings writer poisoned");
+    let mut previous = navigation_settings();
+    let mut next = previous.clone();
+    if change(&mut next).is_err() {
+        return Ok(());
+    }
+    settings_file::save(&next)?;
+    // A paused route cannot be replanned until resume. Keep it when only its appearance changes.
+    previous.path_display = next.path_display;
+    let replan = previous != next;
+    *live_settings() = next;
     if replan {
         refresh_navigation_settings();
     }
+    Ok(())
 }
 
-fn load_navigation_settings() -> NavigationSettings {
-    let defaults = SextantConfig::from_env().navigation;
-    let Some(path) = settings_path() else {
-        return defaults;
-    };
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(|settings: &NavigationSettings| settings.validate().is_ok())
-        .unwrap_or(defaults)
-}
-
-fn settings_path() -> Option<PathBuf> {
-    std::env::var_os("SEXTANT_SETTINGS_FILE").map(PathBuf::from)
-}
-
-fn persist_navigation_settings(settings: &NavigationSettings) {
-    let Some(path) = settings_path() else {
-        return;
-    };
-    let Ok(bytes) = serde_json::to_vec_pretty(settings) else {
-        return;
-    };
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temporary = path.with_extension("json.tmp");
-    if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(temporary, path);
+fn save_navigation_settings() {
+    let _edit = settings_file::EDITS
+        .lock()
+        .expect("Sextant settings writer poisoned");
+    if let Err(err) = settings_file::save(&navigation_settings()) {
+        settings_file::report(&err);
     }
 }
 
@@ -336,8 +319,9 @@ pub fn take_pending_request() -> Option<ControlRequest> {
     control_hub().take()
 }
 
-fn ensure_control_server() {
+fn ensure_control_server(host: &dyn mod_api::Host) {
     CONTROL_SERVER.get_or_init(|| {
+        settings_file::bind(host);
         let config = SextantConfig::from_env();
         if config.api_enabled {
             server::ControlServer::start(config, control_hub()).ok()
@@ -3223,8 +3207,7 @@ fn apply_client_selection_get(client: &mut dyn ClientHost, scope: Option<u128>) 
 }
 
 fn apply_client_reload(client: &mut dyn ClientHost) {
-    reload_navigation_settings();
-    let _ = client.chat_line(Text::translate("sextant.settings.reloaded", Vec::new()));
+    let _ = client.chat_line(reload_message());
 }
 
 fn apply_server_help(server: &mut dyn ServerHost, player: mod_api::PlayerRef, args: &[String]) {
@@ -3307,11 +3290,7 @@ fn apply_server_selection_get(
 }
 
 fn apply_server_reload(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
-    reload_navigation_settings();
-    let _ = player.tell(
-        server,
-        Text::translate("sextant.settings.reloaded", Vec::new()),
-    );
+    let _ = player.tell(server, reload_message());
 }
 
 fn apply_server_render(server: &mut dyn ServerHost, player: mod_api::PlayerRef) {
@@ -3766,14 +3745,16 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
         "default" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 1 && matches!(args[0].as_str(), "list" | "modified" | "save") => {
             if args[0] == "save" {
-                persist_navigation_settings(&navigation_settings());
+                save_navigation_settings();
             }
         }
         "setting" | "settings" if args.is_empty() => {}
         "reset" if args.is_empty() => reset_all_settings(),
         "set" if args.len() == 2 && args[0] == "reset" => reset_setting(&args[1]),
         "set" if args.len() == 2 && args[0] == "toggle" => toggle_setting(&args[1]),
-        "reload" if args.is_empty() => reload_navigation_settings(),
+        "reload" if args.is_empty() => {
+            reload_navigation_settings();
+        }
         "repack" if args.is_empty() => {
             replan_navigation_for_scope(scope);
         }
@@ -3788,7 +3769,7 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
             replan_navigation_for_scope(scope);
         }
         "saveall" if args.is_empty() => {
-            persist_navigation_settings(&navigation_settings());
+            save_navigation_settings();
         }
         "set" if args.len() == 2 => {
             if let Some(value) = NavigationSettings::parse_value(&args[0], &args[1]) {
@@ -3812,23 +3793,42 @@ fn apply_command(name: &str, args: &[String], scope: Option<u128>, current: Opti
 }
 
 fn reset_all_settings() {
-    let settings = NavigationSettings::default();
-    *NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(settings.clone()))
-        .lock()
-        .expect("Sextant settings poisoned") = settings.clone();
-    persist_navigation_settings(&settings);
-    refresh_navigation_settings();
+    if let Err(err) = replace_navigation_settings(NavigationSettings::default()) {
+        settings_file::report(&err);
+    }
 }
 
-fn reload_navigation_settings() {
-    let settings = load_navigation_settings();
-    let initial_settings = settings.clone();
-    *NAVIGATION_SETTINGS
-        .get_or_init(|| Mutex::new(initial_settings))
+fn install_loaded_settings(settings: NavigationSettings) {
+    // The instance can become known after an early hook read the defaults.
+    if let Err(loaded) = NAVIGATION_SETTINGS.set(Mutex::new(settings)) {
+        *live_settings() = loaded.into_inner().expect("fresh settings mutex");
+        refresh_navigation_settings();
+    }
+}
+
+fn reload_navigation_settings() -> bool {
+    let _edit = settings_file::EDITS
         .lock()
-        .expect("Sextant settings poisoned") = settings;
-    refresh_navigation_settings();
+        .expect("Sextant settings writer poisoned");
+    match settings_file::load() {
+        Ok(settings) => {
+            install_loaded_settings(settings);
+            true
+        }
+        Err(err) => {
+            settings_file::report(&err);
+            false
+        }
+    }
+}
+
+fn reload_message() -> Text {
+    let key = if reload_navigation_settings() {
+        "sextant.settings.reloaded"
+    } else {
+        "sextant.settings.load_failed"
+    };
+    localized_text(key, Vec::new())
 }
 
 fn reset_setting(name: &str) {
@@ -3840,11 +3840,15 @@ fn reset_setting(name: &str) {
 }
 
 fn assign_setting(name: &str, value: SettingValue) {
-    update_live_settings(|settings| settings.set(name, value));
+    if let Err(err) = update_live_settings(|settings| settings.set(name, value)) {
+        settings_file::report(&err);
+    }
 }
 
 fn toggle_setting(name: &str) {
-    update_live_settings(|settings| settings.toggle(name));
+    if let Err(err) = update_live_settings(|settings| settings.toggle(name)) {
+        settings_file::report(&err);
+    }
 }
 
 fn waypoint_key(names: &[String]) -> Option<String> {

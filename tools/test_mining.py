@@ -139,7 +139,7 @@ def verify_backpack_wall(game, ctl, command, chat, x, y, z):
 
 
 @contextmanager
-def game_session(client, resources, arguments, *, instance=None):
+def game_session(client, resources, arguments, *, instance=None, extra_env=None, cwd=None):
     with tempfile.TemporaryDirectory(prefix="sextant-survival-") as temporary:
         root = Path(temporary)
         env = {k: v for k, v in os.environ.items() if not k.startswith("SEXTANT_")}
@@ -147,6 +147,7 @@ def game_session(client, resources, arguments, *, instance=None):
             folder = root / key
             folder.mkdir(mode=0o700)
             env[key] = str(folder)
+        env.update(extra_env or {})
         env.update(SUNRISE_NO_AUDIO="1", SUNRISE_LAUNCHER_NO_SELF_UPDATE="1", SUNRISE_TEST_LOOPBACK="1")
         env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(client.parent), env.get("LD_LIBRARY_PATH"))))
         game_dir = instance or root / "game"
@@ -155,7 +156,7 @@ def game_session(client, resources, arguments, *, instance=None):
         with (root / "game.log").open("w+") as log:
             game = subprocess.Popen([str(client), *arguments, "--render-distance", "2", "--control-socket", str(ctl_path),
                                      "--game-dir", str(game_dir), "--resources", str(resources)],
-                                    cwd=game_dir, env=env, stdout=log, stderr=subprocess.STDOUT)
+                                    cwd=cwd or game_dir, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 yield game, ctl_path
             except Exception:

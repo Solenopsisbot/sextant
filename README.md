@@ -173,7 +173,7 @@ Both transports are enabled by default. Set `SEXTANT_API_HTTP=false` or
 HTTP exposes `GET /health`, `GET /state`, `GET /settings`, `POST /settings`, `GET /commands`, and `POST /command`. WebSocket clients connect to
 `/ws`. Requests use the same JSON shape on both transports. A `get` command returns the live settings object.
 `POST /settings` accepts the JSON object returned by `GET /settings`, applies it immediately, refreshes active planners,
-and persists it when `SEXTANT_SETTINGS_FILE` is configured.
+and saves it to the instance settings file before acknowledging the change.
 Use `/state?player=<uuid-as-decimal-or-uuid>` or include `"player"` in a `status` request to read an individual
 server player's snapshot. JSON requests accept either a decimal player id or a conventional UUID string. An unqualified state request reads the client snapshot. State responses include
 position, goal, pathing state, active movement, pause state, the current task kind, and `remaining`, which reports planned route
@@ -188,7 +188,7 @@ Set `Authorization: Bearer <key>` or `X-Sextant-Key` when an API key is configur
 from both the client and authoritative server tick hooks, so it works in single-player, integrated-server, and
 dedicated-server runs.
 
-Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible navigation settings. `set reset` restores
+Sextant automatically saves navigation and chat settings in `config/sextant/settings.json` under the Sunrise game directory. Worlds in the same instance share this file. Set `SEXTANT_SETTINGS_FILE` to use another JSON file. Use `reload` after editing it. An invalid file leaves the current settings in effect when reloading. `set reset` restores
 all defaults, `reset` is its Baritone alias, and `set reset <name>` restores one setting. Boolean settings can also
 be toggled directly, for example `#allowBreak`. Use `#followRadius 6` to assign a value or `#followRadius reset` to restore its default. `prefix` sets the literal command prefix. For example, after `#set prefix !!`, use `!!goto 10 64 -4` and `!!set reset prefix`. For a prefix containing spaces, use a quoted string such as `#set prefix "bot: "`.
 `prefixControl` enables prefixed commands. `chatControl` enables bare commands such as `stop`. Both default to true for new settings files. Set `chatControl false` for prefix-only commands. `chatControlAnyway` can independently enable bare commands and defaults to false. Ordinary chat passes through. In the server-only installation, stock players can use the server’s configured prefix and their commands apply to their own player. Server settings are shared. With Sextant installed on the client, the client handles chat locally.

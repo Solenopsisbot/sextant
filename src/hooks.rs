@@ -54,12 +54,12 @@ impl Hooks for SextantMod {
         overlay::draw(host, event.view, event.draw);
     }
 
-    fn client_tick_pre(&self, _host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
-        ensure_control_server();
+    fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
+        ensure_control_server(host);
     }
 
-    fn server_tick(&self, _host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
-        ensure_control_server();
+    fn server_tick(&self, host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
+        ensure_control_server(host);
     }
 
     fn screen_init_post(
@@ -173,9 +173,10 @@ impl Hooks for SextantMod {
 
     fn register_client_commands(
         &self,
-        _host: &mut dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut RegisterClientCommandsEvent<'_>,
     ) {
+        settings_file::bind(host);
         register_client_commands(event);
     }
 
@@ -187,7 +188,8 @@ impl Hooks for SextantMod {
         handle_client_chat(host, event.message)
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+    fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        settings_file::bind(host);
         register_server_commands(event);
     }
 }
