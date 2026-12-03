@@ -239,6 +239,9 @@ pub struct NavigationSettings {
     pub path_display: PathDisplay,
     #[serde(rename = "chatControl")]
     pub chat_control: bool,
+    #[serde(rename = "chatControlAnyway")]
+    pub chat_control_anyway: bool,
+    pub prefix: Arc<str>,
     #[serde(rename = "prefixControl")]
     pub prefix_control: bool,
     #[serde(rename = "allowBreak")]
@@ -391,7 +394,9 @@ impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
             path_display: PathDisplay::default(),
-            chat_control: false,
+            chat_control: true,
+            chat_control_anyway: false,
+            prefix: Arc::from("#"),
             prefix_control: true,
             allow_break: true,
             allow_break_anyway: BlockList::default(),
@@ -481,6 +486,7 @@ impl Default for NavigationSettings {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingValue {
+    Text(Arc<str>),
     Bool(bool),
     Vector([i32; 3]),
     Number(f64),
@@ -495,6 +501,7 @@ pub enum SettingValue {
 impl std::fmt::Display for SettingValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Text(text) => f.write_str(text),
             Self::Bool(b) => write!(f, "{b}"),
             Self::Vector([x, y, z]) => write!(f, "{x},{y},{z}"),
             Self::Number(n) => write!(f, "{n}"),
@@ -545,6 +552,14 @@ impl NavigationSettings {
 
     pub(crate) fn parse_value(name: &str, text: &str) -> Option<SettingValue> {
         match canonical_name(name)? {
+            "prefix" => {
+                let value = if text.starts_with('"') {
+                    serde_json::from_str::<String>(text).ok()?.into()
+                } else {
+                    Arc::from(text)
+                };
+                Some(SettingValue::Text(value))
+            }
             "buildRepeat"
             | "colorCurrentPath"
             | "colorGoalBox"
@@ -718,6 +733,8 @@ impl NavigationSettings {
                 self.path_display.path_render_line_width_pixels,
             ))),
             "chatControl" => Some(SettingValue::Bool(self.chat_control)),
+            "prefix" => Some(SettingValue::Text(self.prefix.clone())),
+            "chatControlAnyway" => Some(SettingValue::Bool(self.chat_control_anyway)),
             "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowBreakAnyway" => Some(SettingValue::Blocks(self.allow_break_anyway.clone())),
@@ -906,6 +923,8 @@ impl NavigationSettings {
                 self.path_display.y_level_box_size = size
             }
             ("chatControl", SettingValue::Bool(value)) => self.chat_control = value,
+            ("prefix", SettingValue::Text(value)) => self.prefix = value,
+            ("chatControlAnyway", SettingValue::Bool(value)) => self.chat_control_anyway = value,
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowBreakAnyway", SettingValue::Blocks(items)) => self.allow_break_anyway = items,
@@ -1140,6 +1159,8 @@ const SETTING_NAMES: &[&str] = &[
     "pathRenderLineWidthPixels",
     "chatControl",
     "prefixControl",
+    "prefix",
+    "chatControlAnyway",
     "allowBreak",
     "allowBreakAnyway",
     "blocksToAvoidBreaking",
@@ -1376,7 +1397,7 @@ mod tests {
             settings.get("axisHeight"),
             Some(SettingValue::Number(120.0))
         );
-        assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(false)));
+        assert_eq!(settings.get("chatControl"), Some(SettingValue::Bool(true)));
         assert_eq!(
             settings.get("allowDownward"),
             Some(SettingValue::Bool(true))

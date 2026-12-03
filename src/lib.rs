@@ -4394,14 +4394,37 @@ fn command_path_arguments(literals: &[String], values: Vec<String>) -> Vec<Strin
 }
 
 fn parse_client_command(command: &str) -> Option<ControlRequest> {
-    let mut words = command.trim_start_matches('/').split_whitespace();
-    let root = words.next()?;
+    let (root, body) = command
+        .trim_start_matches('/')
+        .trim_start()
+        .split_once(char::is_whitespace)?;
     if root != "sextant" {
         return None;
     }
-    let action = words.next()?;
+    parse_command_body(body)
+}
+
+fn parse_command_body(body: &str) -> Option<ControlRequest> {
+    let body = body.trim_start();
+    let (action, tail) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
+    if action.is_empty() {
+        return None;
+    }
     let action = commands::find_command(action).map_or(action, |command| command.name);
-    let args: Vec<String> = words.map(str::to_owned).collect();
+    let tail = tail.trim_start();
+    // The prefix is a string. Preserve the value (including spaces inside quotes)
+    // until the setting parser sees it, as the server's greedy text argument does.
+    let args: Vec<String> = if action.eq_ignore_ascii_case("prefix") && !tail.is_empty() {
+        vec![tail.to_owned()]
+    } else if action == "set"
+        && let Some((setting, value)) = tail.split_once(char::is_whitespace)
+        && setting.eq_ignore_ascii_case("prefix")
+        && !value.trim_start().is_empty()
+    {
+        vec![setting.to_owned(), value.trim_start().to_owned()]
+    } else {
+        tail.split_whitespace().map(str::to_owned).collect()
+    };
     if matches!(action, "goto" | "go") && !matches!(args.len(), 1 | 2 | 3) {
         return None;
     }
@@ -4452,35 +4475,103 @@ fn parse_client_command(command: &str) -> Option<ControlRequest> {
     })
 }
 
-fn parse_baritone_chat(message: &str) -> Option<ControlRequest> {
-    let message = message.strip_prefix('#')?.trim();
-    if message.is_empty() {
-        return None;
-    }
-    parse_client_command(&format!("sextant {message}"))
+enum ChatInput {
+    Message,
+    Command(ControlRequest),
+    Invalid,
 }
 
-fn parse_chat_request(message: &str) -> Option<ControlRequest> {
-    if message.trim_start().starts_with('#') {
-        if !navigation_settings().prefix_control {
-            return None;
+fn chat_input(message: &str, settings: &NavigationSettings) -> ChatInput {
+    let prefix = &*settings.prefix;
+    let prefixed = !prefix.is_empty() && message.starts_with(prefix);
+    let body = if prefixed {
+        if !settings.prefix_control {
+            return ChatInput::Message;
         }
-        return parse_baritone_chat(message);
+        &message[prefix.len()..]
+    } else if settings.chat_control
+        || settings.chat_control_anyway
+        || (prefix.is_empty() && settings.prefix_control)
+    {
+        message
+    } else {
+        return ChatInput::Message;
+    };
+    let action = body.split_whitespace().next().unwrap_or("");
+    if (commands::find_command(action).is_some() || settings::canonical_name(action).is_some())
+        && let Some(request) = parse_command_body(body)
+    {
+        return ChatInput::Command(request);
     }
-    if !navigation_settings().chat_control {
-        return None;
+    if prefixed {
+        ChatInput::Invalid
+    } else {
+        ChatInput::Message
     }
-    let message = message.trim();
-    let action = message.split_whitespace().next()?;
-    if commands::find_command(action).is_none() && navigation_settings().get(action).is_none() {
-        return None;
+}
+
+fn handle_client_chat(host: &mut dyn ClientHost, message: &str) -> Flow {
+    let input = chat_input(message, &live_settings());
+    match input {
+        ChatInput::Message => Flow::Continue,
+        ChatInput::Command(request) => submit_client_input(host, Some(request)),
+        ChatInput::Invalid => {
+            let _ = host.chat_line(Text::translate("sextant.command.invalid", Vec::new()));
+            Flow::Cancel
+        }
     }
-    parse_client_command(&format!("sextant {message}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_baritone_chat(message: &str) -> Option<ControlRequest> {
+        match chat_input(message, &NavigationSettings::default()) {
+            ChatInput::Command(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn chat_routes_only_the_configured_prefix_and_enabled_bare_commands() {
+        let mut settings = NavigationSettings {
+            prefix: "⇒ ".into(),
+            chat_control: false,
+            ..Default::default()
+        };
+        assert!(matches!(
+            chat_input("⇒ goto 10 64 -4", &settings),
+            ChatInput::Command(_)
+        ));
+        assert!(matches!(
+            chat_input("⇒ goto", &settings),
+            ChatInput::Invalid
+        ));
+        assert!(matches!(chat_input("#stop", &settings), ChatInput::Message));
+        assert!(matches!(chat_input("stop", &settings), ChatInput::Message));
+        settings.chat_control_anyway = true;
+        assert!(matches!(
+            chat_input("stop", &settings),
+            ChatInput::Command(_)
+        ));
+        settings.prefix_control = false;
+        assert!(matches!(
+            chat_input("⇒ stop", &settings),
+            ChatInput::Message
+        ));
+        settings.prefix = "".into();
+        settings.chat_control_anyway = false;
+        settings.prefix_control = true;
+        assert!(matches!(
+            chat_input("hello world", &settings),
+            ChatInput::Message
+        ));
+        assert!(matches!(
+            chat_input("stop", &settings),
+            ChatInput::Command(_)
+        ));
+    }
 
     #[test]
     fn parses_client_navigation_commands() {
@@ -5336,7 +5427,7 @@ mod tests {
             Some(Coordinates::Column { x: 9, z: 7 }.into())
         );
         assert!(parse_baritone_chat("hello world").is_none());
-        assert!(parse_chat_request("goto 1 2 3").is_none());
+        assert!(parse_baritone_chat("goto 1 2 3").is_some());
     }
 
     #[test]

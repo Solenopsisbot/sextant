@@ -45,6 +45,21 @@ impl Hooks for SextantMod {
         }
     }
 
+    fn server_chat(&self, _host: &mut dyn ServerHost, event: &mut mod_api::ServerChatEvent<'_>) -> Flow {
+        let input = chat_input(event.raw_text, &live_settings());
+        match input {
+            ChatInput::Message => Flow::Continue,
+            ChatInput::Command(request) => {
+                enqueue_server_request(event.player, request.kind);
+                Flow::Cancel
+            }
+            ChatInput::Invalid => {
+                event.replies.push(localized_text("sextant.command.invalid", Vec::new()));
+                Flow::Cancel
+            }
+        }
+    }
+
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         register_server_commands(event);
     }

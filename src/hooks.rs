@@ -184,7 +184,7 @@ impl Hooks for SextantMod {
     }
 
     fn client_chat(&self, host: &mut dyn ClientHost, event: &mut ClientChatEvent<'_>) -> Flow {
-        submit_client_input(host, parse_chat_request(event.message))
+        handle_client_chat(host, event.message)
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {

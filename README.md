@@ -9,7 +9,7 @@ the Sunrise mod API.
 ## Design goals
 
 - Baritone-compatible command names, settings, and task vocabulary.
-- Baritone's `#` chat prefix is accepted alongside the `/sextant` command namespace.
+- Baritone's configurable chat prefix (default `#`) is accepted alongside the `/sextant` command namespace.
 - Deterministic, testable navigation and world-model code independent of the game hooks.
 - Optional localhost or configured HTTP and WebSocket control endpoints.
 - An explicit API key option for deployments that bind beyond loopback.
@@ -190,8 +190,8 @@ dedicated-server runs.
 
 Set `SEXTANT_SETTINGS_FILE` to a JSON path to persist Baritone-compatible navigation settings. `set reset` restores
 all defaults, `reset` is its Baritone alias, and `set reset <name>` restores one setting. Boolean settings can also
-be toggled directly, for example `#allowBreak`. Use `#followRadius 6` to assign a value or `#followRadius reset` to restore its default. `chatControl` enables unprefixed chat commands, and
-`prefixControl` controls the `#` form. Their defaults are `false` and `true`.
+be toggled directly, for example `#allowBreak`. Use `#followRadius 6` to assign a value or `#followRadius reset` to restore its default. `prefix` sets the literal command prefix. For example, after `#set prefix !!`, use `!!goto 10 64 -4` and `!!set reset prefix`. For a prefix containing spaces, use a quoted string such as `#set prefix "bot: "`.
+`prefixControl` enables prefixed commands. `chatControl` enables bare commands such as `stop`. Both default to true for new settings files. Set `chatControl false` for prefix-only commands. `chatControlAnyway` can independently enable bare commands and defaults to false. Ordinary chat passes through. In the server-only installation, stock players can use the server’s configured prefix and their commands apply to their own player. Server settings are shared. With Sextant installed on the client, the client handles chat locally.
 `set list` lists every supported setting, while `modified` and `set modified` list settings that differ from
 their defaults. `set toggle <name>` toggles a boolean setting, `set save` writes the current settings file, and
 `setting` and `settings` are aliases for the settings listing.
