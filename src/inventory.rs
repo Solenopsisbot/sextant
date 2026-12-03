@@ -34,32 +34,72 @@ pub(crate) fn client_hotbar_slot(
     if slot >= 36 || !settings.allow_inventory {
         return None;
     }
-    let tick = player.entity().tick_count(client)?;
+    let hotbar = destination(client, player)?;
+    click_inventory(client, player, settings, &[swap(usize::from(slot), hotbar)]);
+    None
+}
+
+fn swap(slot: usize, hotbar: u8) -> MenuClick {
+    MenuClick::Swap {
+        slot,
+        with: SwapWith::Hotbar(hotbar),
+    }
+}
+
+pub(crate) fn equip_chest(
+    client: &mut dyn ClientHost,
+    player: PlayerRef,
+    slot: u8,
+    settings: &NavigationSettings,
+) -> bool {
+    const CHEST: usize = 6;
+    if slot < 9 {
+        return click_inventory(client, player, settings, &[swap(CHEST, slot)]);
+    }
+    let Some(hotbar) = destination(client, player) else {
+        return false;
+    };
+    // Use the hotbar as temporary storage and put its original contents back.
+    let source = usize::from(slot);
+    click_inventory(
+        client,
+        player,
+        settings,
+        &[
+            swap(source, hotbar),
+            swap(CHEST, hotbar),
+            swap(source, hotbar),
+        ],
+    )
+}
+
+fn click_inventory(
+    client: &mut dyn ClientHost,
+    player: PlayerRef,
+    settings: &NavigationSettings,
+    clicks: &[MenuClick],
+) -> bool {
+    let Some(tick) = player.entity().tick_count(client) else {
+        return false;
+    };
     if CLIENT_TRANSFER.get().is_some_and(|(who, last)| {
         who == player && !transfer_ready(last, tick, settings.ticks_between_inventory_moves)
     }) {
-        return None;
+        return false;
     }
-    let menu = player.container_menu(client)?;
-    // While playing, slots 9..=35 of window zero are main storage. Leave open
-    // screens alone, including the player's own inventory and a mount's menu.
+    let Some(menu) = player.container_menu(client) else {
+        return false;
+    };
+    // Only manipulate the player's ordinary inventory while playing.
     if menu.kind(client) != Some(None)
         || menu.slot_count(client) != Some(46)
         || menu.slot_kinds(client).is_some()
+        || !menu.click(client, clicks)
     {
-        return None;
+        return false;
     }
-    let hotbar = destination(client, player)?;
-    if menu.click(
-        client,
-        &[MenuClick::Swap {
-            slot: usize::from(slot),
-            with: SwapWith::Hotbar(hotbar),
-        }],
-    ) {
-        CLIENT_TRANSFER.set(Some((player, tick)));
-    }
-    None
+    CLIENT_TRANSFER.set(Some((player, tick)));
+    true
 }
 
 pub(crate) fn server_hotbar_slot(

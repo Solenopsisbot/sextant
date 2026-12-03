@@ -397,6 +397,10 @@ pub struct NavigationSettings {
     pub follow_radius: u32,
     #[serde(rename = "followOffsetDistance")]
     pub follow_offset_distance: f64,
+    #[serde(rename = "elytraAutoSwap")]
+    pub elytra_auto_swap: bool,
+    #[serde(rename = "elytraMinimumDurability")]
+    pub elytra_minimum_durability: u32,
     #[serde(rename = "elytraAutoJump")]
     pub elytra_auto_jump: bool,
     #[serde(rename = "elytraFireworkSpeed")]
@@ -513,6 +517,8 @@ impl Default for NavigationSettings {
             max_search_nodes: 100_000,
             follow_radius: 3,
             follow_offset_distance: 0.0,
+            elytra_auto_swap: true,
+            elytra_minimum_durability: 5,
             elytra_auto_jump: false,
             elytra_firework_speed: 1.2,
             elytra_min_fireworks: 5,
@@ -884,6 +890,10 @@ impl NavigationSettings {
             "maxSearchNodes" => Some(SettingValue::Number(self.max_search_nodes as f64)),
             "followRadius" => Some(SettingValue::Number(self.follow_radius as f64)),
             "followOffsetDistance" => Some(SettingValue::Number(self.follow_offset_distance)),
+            "elytraAutoSwap" => Some(SettingValue::Bool(self.elytra_auto_swap)),
+            "elytraMinimumDurability" => {
+                Some(SettingValue::Number(self.elytra_minimum_durability.into()))
+            }
             "elytraAutoJump" => Some(SettingValue::Bool(self.elytra_auto_jump)),
             "elytraFireworkSpeed" => Some(SettingValue::Number(self.elytra_firework_speed)),
             "elytraMinFireworksBeforeLanding" => {
@@ -1155,6 +1165,12 @@ impl NavigationSettings {
             {
                 self.follow_radius = value as u32
             }
+            ("elytraAutoSwap", SettingValue::Bool(value)) => self.elytra_auto_swap = value,
+            ("elytraMinimumDurability", SettingValue::Number(value))
+                if (0.0..=u32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.elytra_minimum_durability = value as u32
+            }
             ("elytraAutoJump", SettingValue::Bool(value)) => self.elytra_auto_jump = value,
             ("elytraFireworkSpeed", SettingValue::Number(value))
                 if value.is_finite() && value >= 0.0 =>
@@ -1346,6 +1362,8 @@ const SETTING_NAMES: &[&str] = &[
     "maxSearchNodes",
     "followRadius",
     "followOffsetDistance",
+    "elytraAutoSwap",
+    "elytraMinimumDurability",
     "elytraAutoJump",
     "elytraFireworkSpeed",
     "elytraMinFireworksBeforeLanding",

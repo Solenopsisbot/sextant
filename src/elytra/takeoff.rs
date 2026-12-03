@@ -1,7 +1,7 @@
 //! Find a reachable lip with room to jump, then open the wings beyond its edge.
 use mod_api::{ClientHost, Host, LevelRef, PlayerRef};
 
-use super::{Flight, FlightTick, equipped};
+use super::{Flight, FlightTick};
 use crate::{
     NavigationSettings, Planner, Position, Tile, block_position, observation::WalkTerrain,
 };
@@ -101,9 +101,10 @@ impl Flight {
         client: &mut dyn ClientHost,
         player: PlayerRef,
         pos: [f64; 3],
+        settings: &NavigationSettings,
+        wings_ready: bool,
     ) -> FlightTick {
-        let settings = crate::navigation_settings();
-        if !settings.elytra_auto_jump || !settings.allow_jump || !equipped(client, player) {
+        if !settings.elytra_auto_jump || !settings.allow_jump || !wings_ready {
             if self.takeoff.ledge.is_some() {
                 crate::stop_navigation_for_scope(None);
             }
@@ -126,7 +127,7 @@ impl Flight {
             if self.takeoff.scan_delay > 0 {
                 self.takeoff.scan_delay -= 1;
             } else if grounded {
-                self.choose_ledge(client, player, current, &settings);
+                self.choose_ledge(client, player, current, settings);
             }
         }
         let Some(ledge) = self.takeoff.ledge else {
@@ -152,8 +153,8 @@ impl Flight {
             return FlightTick::Walk(ledge.feet);
         }
         if grounded {
-            if !ledge.open(client, self.level, &settings)
-                || WalkTerrain::new(client, self.level, &settings, Some(player)).tile(current)
+            if !ledge.open(client, self.level, settings)
+                || WalkTerrain::new(client, self.level, settings, Some(player)).tile(current)
                     != Tile::Open
             {
                 self.takeoff = Takeoff::default();
