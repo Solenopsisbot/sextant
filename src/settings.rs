@@ -376,6 +376,8 @@ pub struct NavigationSettings {
     pub allow_only_exposed_ores_distance: i32,
     #[serde(rename = "legitMine")]
     pub legit_mine: bool,
+    #[serde(rename = "legitMineYLevel")]
+    pub legit_mine_y_level: i32,
     #[serde(rename = "legitMineIncludeDiagonals")]
     pub legit_mine_include_diagonals: bool,
     #[serde(rename = "maxFallHeightNoWater", alias = "maxFallHeight")]
@@ -484,6 +486,7 @@ impl Default for NavigationSettings {
             allow_only_exposed_ores: false,
             allow_only_exposed_ores_distance: 1,
             legit_mine: false,
+            legit_mine_y_level: -59,
             legit_mine_include_diagonals: false,
             max_fall_height: 3,
             max_search_nodes: 100_000,
@@ -841,6 +844,7 @@ impl NavigationSettings {
                 self.allow_only_exposed_ores_distance.into(),
             )),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
+            "legitMineYLevel" => Some(SettingValue::Number(self.legit_mine_y_level.into())),
             "legitMineIncludeDiagonals" => {
                 Some(SettingValue::Bool(self.legit_mine_include_diagonals))
             }
@@ -1145,6 +1149,7 @@ impl NavigationSettings {
                 name @ ("axisHeight"
                 | "allowOnlyExposedOresDistance"
                 | "minYLevelWhileMining"
+                | "legitMineYLevel"
                 | "maxYLevelWhileMining"),
                 SettingValue::Number(value),
             ) if value.is_finite()
@@ -1154,6 +1159,7 @@ impl NavigationSettings {
                 let field = match name {
                     "allowOnlyExposedOresDistance" => &mut self.allow_only_exposed_ores_distance,
                     "minYLevelWhileMining" => &mut self.min_y_level_while_mining,
+                    "legitMineYLevel" => &mut self.legit_mine_y_level,
                     "maxYLevelWhileMining" => &mut self.max_y_level_while_mining,
                     _ => &mut self.axis_height,
                 };
@@ -1270,6 +1276,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowOnlyExposedOres",
     "allowOnlyExposedOresDistance",
     "legitMine",
+    "legitMineYLevel",
     "legitMineIncludeDiagonals",
     "minYLevelWhileMining",
     "maxYLevelWhileMining",

@@ -1,4 +1,4 @@
-//! Inventory tool selection using the loaded world's block and item components.
+//! Mining tools and strip search movement.
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
@@ -7,7 +7,7 @@ use mod_api::{
     Tag,
 };
 
-use crate::{NavigationSettings, Position};
+use crate::{Coordinates, Goal, LOCAL_PLAN_RADIUS, NavigationSettings, Position};
 
 static ENCHANTMENTS: LazyLock<ComponentId> =
     LazyLock::new(|| ComponentId::new("minecraft:enchantments").unwrap());
@@ -156,6 +156,56 @@ pub(crate) fn tool_slot(
             .filter(|slot| *slot < 9);
     }
     tool_choice(host, player, level, target, state, settings, select).map(|(slot, _)| slot)
+}
+
+/// The heading belongs to the job. Aiming the pickaxe while mining must not turn
+/// the next strip toward the block the player just broke.
+#[derive(Clone, Debug)]
+pub(crate) struct StripMine {
+    heading: [i32; 2],
+    end: Option<Position>,
+}
+
+impl StripMine {
+    pub(crate) fn new(yaw: f32) -> Self {
+        let heading = match ((yaw / 90.0).round() as i32).rem_euclid(4) {
+            0 => [0, 1],
+            1 => [-1, 0],
+            2 => [0, -1],
+            _ => [1, 0],
+        };
+        Self { heading, end: None }
+    }
+
+    pub(crate) fn goal(&mut self, current: Position, y: i32) -> Goal {
+        if let Some(end) = self.end
+            && end.y == y
+            && end != current
+        {
+            return end.into();
+        }
+        self.end = None;
+        if current.y != y {
+            return Coordinates::Height { y }.into();
+        }
+        let [dx, dz] = self.heading;
+        let end = Position {
+            x: current.x.saturating_add(dx * LOCAL_PLAN_RADIUS),
+            y,
+            z: current.z.saturating_add(dz * LOCAL_PLAN_RADIUS),
+        };
+        self.end = Some(end);
+        end.into()
+    }
+
+    pub(crate) fn turn_from(&mut self, refused: Goal) -> bool {
+        if self.end.map(Goal::from) != Some(refused) {
+            return false;
+        }
+        self.end = None;
+        self.heading = [-self.heading[1], self.heading[0]];
+        true
+    }
 }
 
 #[cfg(test)]

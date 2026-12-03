@@ -935,6 +935,13 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                 .is_some_and(|id| !navigation_settings().can_break(id))
             {
                 skip_denied_target();
+            } else if wanted.is_some() {
+                if let Some(point) = level.and_then(|level| {
+                    let eye = event.player.entity().eye_position(client)?;
+                    observation::ore_aim_point(client, level, eye, position)
+                }) {
+                    dig_client_block_at(client, event.player, position, point, previous_dig);
+                }
             } else {
                 dig_client_block(client, event.player, position, previous_dig);
             }
@@ -1723,6 +1730,15 @@ fn resolve_find_task(
                 stop_navigation_for_scope(scope);
                 return;
             }
+            if live_settings().legit_mine {
+                search
+                    .strip
+                    .get_or_insert_with(|| mining::StripMine::new(rotation.map_or(0.0, |r| r[0])));
+            } else if search.strip.take().is_some() && search.target.is_none() {
+                search.last_scan = None;
+                ACTIVE_GOAL.set(None);
+                stop_navigation_for_scope(scope);
+            }
             if let Some(target) = search.target {
                 let mined = block_id_at(host, level, target)
                     .is_some_and(|id| !observation::block_id_matches_any(id, &search.block));
@@ -1804,11 +1820,14 @@ fn resolve_find_task(
             }
             _ => false,
         };
-        if !loaded_destination {
+        let surveying = matches!(task.as_ref(), Some(ActiveTask::Mine { search, .. })
+            if search.target.is_none() && search.strip.is_some());
+        if loaded_destination {
+            ACTIVE_GOAL.set(None);
+            stop_navigation_for_scope(scope);
+        } else if !surveying {
             return;
         }
-        ACTIVE_GOAL.set(None);
-        stop_navigation_for_scope(scope);
     }
     let current_block = Position {
         x: current[0].floor() as i32,
@@ -1837,6 +1856,7 @@ fn resolve_find_task(
                     .get(&scope)
                     .cloned()
                     .unwrap_or_default();
+                let mut strip_y = None;
                 let mode = if mining {
                     blacklist.extend(
                         search
@@ -1848,6 +1868,19 @@ fn resolve_find_task(
                     let Some(bounds) = level.height(host) else {
                         return;
                     };
+                    if search.strip.is_some()
+                        && bounds.1 >= 2
+                        && search
+                            .block
+                            .split('\0')
+                            .any(|id| !blacklist.contains(observation::block_key(id)))
+                    {
+                        strip_y = Some(
+                            settings
+                                .legit_mine_y_level
+                                .clamp(bounds.0, bounds.0.saturating_add(bounds.1 - 2)),
+                        );
+                    }
                     SearchMode::Mine {
                         sight: settings.legit_mine.then(|| OreSight {
                             eye: actor.entity().eye_position(host),
@@ -1861,6 +1894,16 @@ fn resolve_find_task(
                 };
                 search.target =
                     search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, mode);
+                if mining
+                    && search.target.is_none()
+                    && let Some(strip) = &mut search.strip
+                {
+                    let goal = strip_y.map(|y| strip.goal(current_block, y));
+                    if ACTIVE_GOAL.replace(goal) != goal {
+                        stop_navigation_for_scope(scope);
+                    }
+                    return;
+                }
                 if !mining
                     && search.target.is_none()
                     && !blacklist.contains(observation::block_key(&search.block))
@@ -2810,6 +2853,17 @@ fn planned_step(
     }
     if unreachable && let Some(ActiveTask::Explore(job)) = active_task().borrow_mut().as_mut() {
         job.refuse_target();
+        ACTIVE_GOAL.set(None);
+        engine.stop();
+    }
+    if unreachable
+        && let Some(ActiveTask::Mine { search, .. }) = active_task().borrow_mut().as_mut()
+        && search.target.is_none()
+        && search
+            .strip
+            .as_mut()
+            .is_some_and(|strip| strip.turn_from(target))
+    {
         ACTIVE_GOAL.set(None);
         engine.stop();
     }

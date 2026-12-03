@@ -91,6 +91,20 @@ def verify(game, path, host_path=None):
              and ctl("inventory")["counts"].get("minecraft:emerald", 0) > 0,
              "Disabling itemSaver did not make the worn diamond pickaxe available")
 
+    chat("stop")
+    # Selection outlines inside a cell can miss a ray aimed at its center or outer faces.
+    shelf = y + 24
+    command(f"fill {x-2} {shelf-1} {z-2} {x+8} {shelf-1} {z+2} stone")
+    command(f"tp @s {x+.5} {shelf} {z+.5}")
+    for dx, small in [(3, "torch"), (6, "redstone_wire")]:
+        command(f"setblock {x+dx} {shelf} {z} {small}")
+        def on_shelf():
+            return ctl(f"block {x+dx} {shelf} {z}")["block"]
+        wait_for(game, lambda: on_shelf() == "minecraft:" + small, f"place {small}")
+        chat("mine " + small)
+        wait_for(game, lambda: on_shelf() == "minecraft:air", f"mine {small} using its outline")
+        chat("stop")
+
     verify_backpack_wall(game, ctl, command, chat, x, y + 8, z)
     if host_path:
         chat("stop")

@@ -100,6 +100,7 @@ pub(crate) struct BlockSearch {
     rejected: Arc<HashSet<Position>>,
     discovered: Arc<HashMap<Position, Discovery>>,
     failed_stances: Arc<Vec<Position>>,
+    pub(crate) strip: Option<crate::mining::StripMine>,
     level: Option<LevelRef>,
 }
 
@@ -121,6 +122,7 @@ impl BlockSearch {
             self.last_scan = None;
             self.rejected = Default::default();
             self.discovered = Default::default();
+            self.strip = None;
             return true;
         }
         false
@@ -227,9 +229,9 @@ impl BlockSearch {
                         } = &mode
                         {
                             if self.discovered.get(&pos) != Some(&Discovery::Seen)
-                                && sight
-                                    .eye
-                                    .is_some_and(|eye| ore_in_sight(host, level, eye, pos))
+                                && sight.eye.is_some_and(|eye| {
+                                    ore_aim_point(host, level, eye, pos).is_some()
+                                })
                             {
                                 Arc::make_mut(&mut self.discovered).insert(pos, Discovery::Seen);
                             }
@@ -276,7 +278,12 @@ fn touches_seen_ore(pos: Position, discoveries: &HashMap<Position, Discovery>) -
     })
 }
 
-fn ore_in_sight(host: &dyn Host, level: LevelRef, eye: [f64; 3], ore: Position) -> bool {
+pub(crate) fn ore_aim_point(
+    host: &dyn Host,
+    level: LevelRef,
+    eye: [f64; 3],
+    ore: Position,
+) -> Option<[f64; 3]> {
     let block = [ore.x, ore.y, ore.z];
     let center = block.map(|n| f64::from(n) + 0.5);
     if eye
@@ -284,8 +291,20 @@ fn ore_in_sight(host: &dyn Host, level: LevelRef, eye: [f64; 3], ore: Position) 
         .zip(center)
         .all(|(eye, c)| (*eye - c).abs() < 0.5)
     {
-        return true;
+        return Some(center);
     }
+    let visible = |point| {
+        level
+            .clip(
+                host,
+                eye,
+                point,
+                mod_api::ClipBlock::Outline,
+                mod_api::ClipFluid::None,
+            )
+            .is_some_and(|hit| !hit.miss && hit.block == block)
+    };
+    let mut open_face = false;
     for axis in 0..3 {
         let offset = eye[axis] - center[axis];
         if offset.abs() < 0.5 {
@@ -303,6 +322,10 @@ fn ore_in_sight(host: &dyn Host, level: LevelRef, eye: [f64; 3], ore: Position) 
         if host.block_states().is_solid_render(state) == Some(true) {
             continue;
         }
+        if !open_face && visible(center) {
+            return Some(center);
+        }
+        open_face = true;
         // Aim just inside the face. The extra samples cover partially occluded blocks.
         for (u, v) in [
             (0.0, 0.0),
@@ -315,21 +338,27 @@ fn ore_in_sight(host: &dyn Host, level: LevelRef, eye: [f64; 3], ore: Position) 
             point[axis] += f64::from(dir) * 0.499;
             point[(axis + 1) % 3] += u;
             point[(axis + 2) % 3] += v;
-            if level
-                .clip(
-                    host,
-                    eye,
-                    point,
-                    mod_api::ClipBlock::Outline,
-                    mod_api::ClipFluid::None,
-                )
-                .is_some_and(|hit| !hit.miss && hit.block == block)
-            {
-                return true;
+            if visible(point) {
+                return Some(point);
             }
         }
     }
-    false
+    // Small targets such as dust lie wholly inside the cell. Aim within their
+    // actual outline when neither the cell center nor its faces intersect them.
+    if open_face {
+        let state = level.block_state(host, block)?;
+        if host.block_states().is_solid_render(state) != Some(true) {
+            for bounds in level.block_shape(host, state, block, mod_api::BlockShapeKind::Outline)? {
+                let point = std::array::from_fn(|i| {
+                    f64::from(block[i]) + (bounds[i] + bounds[i + 3]) * 0.5
+                });
+                if visible(point) {
+                    return Some(point);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn adjacent(pos: Position) -> impl Iterator<Item = Position> {
@@ -752,8 +781,6 @@ fn select_stance(
     if !failed.contains(&above) && terrain.tile(above) == Tile::Open {
         return Some(above);
     }
-    let block = [target.x, target.y, target.z];
-    let center = block.map(|v| f64::from(v) + 0.5);
     let mut best = None;
     for dy in [0, 1, -1] {
         for (dx, dz) in [
@@ -783,16 +810,7 @@ fn select_stance(
                 f64::from(pos.y) + 1.62,
                 f64::from(pos.z) + 0.5,
             ];
-            if level
-                .clip(
-                    host,
-                    eye,
-                    center,
-                    mod_api::ClipBlock::Outline,
-                    mod_api::ClipFluid::None,
-                )
-                .is_some_and(|hit| !hit.miss && hit.block == block)
-            {
+            if ore_aim_point(host, level, eye, target).is_some() {
                 best = Some((distance, pos));
             }
         }
