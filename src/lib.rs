@@ -2970,7 +2970,7 @@ fn planned_step(
                 );
             result
         },
-        |next| terrain.tile(next),
+        |next| terrain.tile_at(next, next == current_block),
         |from| terrain.shaft(from),
     );
     if unreachable

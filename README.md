@@ -32,6 +32,8 @@ Goal markers have independent `renderGoal`, `renderGoalAnimated`, `renderGoalIgn
 
 With `allowBreak` enabled, a route can clear head and feet obstructions on supported, level cardinal steps. The planner weighs block hardness against the cost of walking around. With `allowBreak` off, `allowBreakAnyway` lists the exceptions. For example, `#set allowBreakAnyway dirt,sand` lets Sextant clear either block. Use `#set blocksToDisallowBreaking chest,trapped_chest` to protect blocks even when a task targets them. The disallow list takes precedence over exceptions.
 
+`blocksToAvoid` lists blocks the player should route around at foot or head height. The default is `tripwire`. A listed full block can still support the player. To cross tripwire, clear the list with `#set blocksToAvoid []`. To avoid both tripwire and torches, use `#set blocksToAvoid tripwire,torch`.
+
 `blocksToAvoidBreaking` makes routes prefer preserving crafting tables, furnaces, chests, and trapped chests by default. `avoidBreakingMultiplier` scales their estimated mining speed (default 0.1). Use comma-separated block IDs in chat and JSON arrays in the settings API. `[]` clears a list and `#set reset <name>` restores its default.
 
 With `allowPlace` enabled, client-directed routes can bridge level gaps one block at a time in the four cardinal directions. The planner counts eligible building blocks for the route segment and weighs each placement using `blockPlacementPenalty` (default 20 ticks). The player places against the adjacent support and waits for the new floor before walking onto it. The default materials are dirt, cobblestone, netherrack and stone. Use `#set acceptableThrowawayItems oak_planks,cobblestone` to choose other solid, opaque building blocks. Server-directed routes require existing footing for these crossings.
@@ -253,6 +255,7 @@ python3 tools/test_clipboard.py --client /path/to/sunrise-client --resources /pa
 python3 tools/test_schematic_transform.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_origin.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_schematic_build.py --client /path/to/sunrise-client --resources /path/to/resources
+python3 tools/test_blocks_to_avoid.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_backfill.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_eta.py --client /path/to/sunrise-client --resources /path/to/resources
 python3 tools/test_landmarks.py --client /path/to/sunrise-client --resources /path/to/resources

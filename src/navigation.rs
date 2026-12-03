@@ -48,6 +48,20 @@ pub fn direct_step(current: [f64; 3], target: Position) -> [f64; 3] {
     delta
 }
 
+// A landing may remain open while the takeoff headroom or the drop column changes.
+fn vertical_passage_clear(from: Position, to: Position, tile: impl Fn(Position) -> Tile) -> bool {
+    let clear = |position| matches!(tile(position), Tile::Air | Tile::Bridgeable);
+    if from.y < to.y && (from.x != to.x || from.z != to.z) {
+        return from.offset(0, 1, 0).is_some_and(clear);
+    }
+    if to.y < from.y && (from.x == to.x || from.z == to.z) {
+        return (to.y + 1..=from.y)
+            .map(|y| Position { y, ..to })
+            .all(|crossed| crossed == from || clear(crossed));
+    }
+    true
+}
+
 pub struct NavigationEngine {
     planner: Planner,
     goal: Option<Goal>,
@@ -271,6 +285,13 @@ impl NavigationEngine {
         let landing = next.map(|to| (to, tile(to)));
         if landing
             .is_some_and(|(to, end)| !crate::planner::low_step_access(from, to, || tile(from), end))
+        {
+            self.replan();
+            return (self.state(), NavigationStep::Hold);
+        }
+        if let Some(to) = next
+            && !route.shafts.contains_key(&from)
+            && !vertical_passage_clear(from, to, &tile)
         {
             self.replan();
             return (self.state(), NavigationStep::Hold);
@@ -848,6 +869,24 @@ mod tests {
             engine.tick(&grid, start).1,
             NavigationStep::MoveTo(Position { z: 1, ..start })
         );
+    }
+
+    #[test]
+    fn a_changed_drop_column_invalidates_a_still_open_landing() {
+        let start = Position { x: 0, y: 3, z: 0 };
+        let landing = Position { x: 1, y: 0, z: 0 };
+        let mut grid = Grid::new();
+        grid.set(start, Tile::Open);
+        grid.set(landing, Tile::Open);
+        for y in 1..=3 {
+            grid.set(Position { y, ..landing }, Tile::Air);
+        }
+        let mut engine = NavigationEngine::new(&NavigationSettings::default());
+        engine.set_goal(landing.into());
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::MoveTo(landing));
+        grid.set(Position { y: 2, ..landing }, Tile::Blocked);
+        assert_eq!(engine.tick(&grid, start).1, NavigationStep::Hold);
+        assert!(engine.remaining_path().is_empty());
     }
 
     #[test]

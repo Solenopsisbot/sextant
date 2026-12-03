@@ -250,6 +250,8 @@ pub struct NavigationSettings {
     pub allow_break_anyway: BlockList,
     #[serde(rename = "blocksToDisallowBreaking")]
     pub blocks_to_disallow_breaking: BlockList,
+    #[serde(rename = "blocksToAvoid")]
+    pub blocks_to_avoid: BlockList,
     #[serde(rename = "blocksToAvoidBreaking")]
     pub blocks_to_avoid_breaking: BlockList,
     #[serde(rename = "avoidBreakingMultiplier")]
@@ -418,6 +420,8 @@ impl Default for NavigationSettings {
             allow_break: true,
             allow_break_anyway: BlockList::default(),
             blocks_to_disallow_breaking: BlockList::default(),
+            blocks_to_avoid: BlockList::try_from(vec!["tripwire".into()])
+                .expect("valid default block"),
             blocks_to_avoid_breaking: BlockList::try_from(
                 ["crafting_table", "furnace", "chest", "trapped_chest"]
                     .map(String::from)
@@ -626,6 +630,7 @@ impl NavigationSettings {
             | "okIfAir"
             | "allowBreakAnyway"
             | "blocksToDisallowBreaking"
+            | "blocksToAvoid"
             | "blocksToAvoidBreaking" => {
                 let ids = if text.is_empty() || text == "[]" {
                     Vec::new()
@@ -764,6 +769,7 @@ impl NavigationSettings {
             "prefixControl" => Some(SettingValue::Bool(self.prefix_control)),
             "allowBreak" => Some(SettingValue::Bool(self.allow_break)),
             "allowBreakAnyway" => Some(SettingValue::Blocks(self.allow_break_anyway.clone())),
+            "blocksToAvoid" => Some(SettingValue::Blocks(self.blocks_to_avoid.clone())),
             "blocksToAvoidBreaking" => {
                 Some(SettingValue::Blocks(self.blocks_to_avoid_breaking.clone()))
             }
@@ -971,6 +977,7 @@ impl NavigationSettings {
             ("prefixControl", SettingValue::Bool(value)) => self.prefix_control = value,
             ("allowBreak", SettingValue::Bool(value)) => self.allow_break = value,
             ("allowBreakAnyway", SettingValue::Blocks(items)) => self.allow_break_anyway = items,
+            ("blocksToAvoid", SettingValue::Blocks(items)) => self.blocks_to_avoid = items,
             ("blocksToAvoidBreaking", SettingValue::Blocks(items)) => {
                 self.blocks_to_avoid_breaking = items
             }
@@ -1230,6 +1237,7 @@ const SETTING_NAMES: &[&str] = &[
     "chatControlAnyway",
     "allowBreak",
     "allowBreakAnyway",
+    "blocksToAvoid",
     "blocksToAvoidBreaking",
     "blocksToDisallowBreaking",
     "avoidBreakingMultiplier",

@@ -740,25 +740,10 @@ pub(crate) fn bed_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> bool {
         .is_some_and(|block| host.block_in_tag(block, "minecraft:beds") == Some(true))
 }
 
-fn is_traversable(
-    host: &dyn Host,
-    level: LevelRef,
-    position: Position,
-    settings: &NavigationSettings,
-) -> bool {
-    walk_contents(
-        host,
-        level,
-        position,
-        settings.allow_water,
-        settings.allow_lava,
-    )
-    .is_some_and(|c| c != WalkContents::Solid)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WalkContents {
     Air,
+    Passable,
     PassableFluid,
     Solid,
 }
@@ -772,18 +757,51 @@ pub(crate) fn walk_contents(
 ) -> Option<WalkContents> {
     let at = [position.x, position.y, position.z];
     let block = level.block(host, at)?.id(host)?;
+    Some(classify_walk_contents(
+        host,
+        level,
+        at,
+        block,
+        allow_water,
+        allow_lava,
+    ))
+}
+
+fn classify_walk_contents(
+    host: &dyn Host,
+    level: LevelRef,
+    at: [i32; 3],
+    block: &str,
+    allow_water: bool,
+    allow_lava: bool,
+) -> WalkContents {
     if is_air_id(block) {
-        return Some(WalkContents::Air);
+        return WalkContents::Air;
+    }
+    // These have an outline for picking, but leave the player's collision space clear.
+    if matches!(
+        block,
+        "minecraft:tripwire"
+            | "minecraft:torch"
+            | "minecraft:wall_torch"
+            | "minecraft:soul_torch"
+            | "minecraft:soul_wall_torch"
+            | "minecraft:redstone_torch"
+            | "minecraft:redstone_wall_torch"
+            | "minecraft:short_grass"
+            | "minecraft:tall_grass"
+    ) {
+        return WalkContents::Passable;
     }
     if allow_water || allow_lava {
         let fluid = level.fluid_state(host, at).and_then(|f| f.fluid.id(host));
         if (allow_water && fluid == Some("minecraft:water"))
             || (allow_lava && fluid == Some("minecraft:lava"))
         {
-            return Some(WalkContents::PassableFluid);
+            return WalkContents::PassableFluid;
         }
     }
-    Some(WalkContents::Solid)
+    WalkContents::Solid
 }
 
 /// Prefer the top of a solid mining target for pickup. Blocks such as crops and
@@ -918,7 +936,7 @@ impl<'a> WalkTerrain<'a> {
             for y in center.y - vertical_radius..=center.y + vertical_radius {
                 for z in center.z - horizontal_radius..=center.z + horizontal_radius {
                     let position = Position { x, y, z };
-                    let tile = self.tile(position);
+                    let tile = self.tile_at(position, position == center);
                     if matches!(tile, Tile::Open | Tile::Excavate { .. })
                         && let Some(shaft) = self.shaft(position)
                         && shaft.landing.y >= center.y - vertical_radius
@@ -934,13 +952,36 @@ impl<'a> WalkTerrain<'a> {
         grid
     }
     pub(crate) fn tile(&self, position: Position) -> Tile {
+        self.tile_at(position, false)
+    }
+
+    // A player who is already inside an avoided block can still plan a way out.
+    pub(crate) fn tile_at(&self, position: Position, occupied: bool) -> Tile {
         let (host, level, settings) = (self.host, self.level, self.settings);
         let head = Position {
             y: position.y.saturating_add(1),
             ..position
         };
-        let feet_clear = is_traversable(host, level, position, settings);
-        let head_clear = is_traversable(host, level, head, settings);
+        let contents = |p: Position| {
+            let at = [p.x, p.y, p.z];
+            let id = level.block(host, at)?.id(host)?;
+            if !occupied && settings.blocks_to_avoid.contains(id) {
+                return None;
+            }
+            Some(classify_walk_contents(
+                host,
+                level,
+                at,
+                id,
+                settings.allow_water,
+                settings.allow_lava,
+            ))
+        };
+        let (Some(feet), Some(head_contents)) = (contents(position), contents(head)) else {
+            return Tile::Blocked;
+        };
+        let feet_clear = feet != WalkContents::Solid;
+        let head_clear = head_contents != WalkContents::Solid;
         // Beds and bottom slabs offer a stable top within the player's normal
         // step height. The raised body also needs space in the third block.
         let at = [position.x, position.y, position.z];
@@ -955,7 +996,7 @@ impl<'a> WalkTerrain<'a> {
             return if head_clear
                 && position
                     .offset(0, 2, 0)
-                    .is_some_and(|pos| is_air(host, level, pos))
+                    .is_some_and(|pos| contents(pos).is_some_and(|c| c != WalkContents::Solid))
             {
                 Tile::LowStep
             } else {
@@ -1044,6 +1085,9 @@ impl<'a> WalkTerrain<'a> {
                     && level.block_floor_height(host, at) == Some(1.0))
                 .then_some(Shaft { landing, cost });
             }
+            if self.settings.blocks_to_avoid.contains(id) {
+                return None;
+            }
             landing = below;
         }
         None
@@ -1078,7 +1122,7 @@ impl<'a> WalkTerrain<'a> {
         let (host, level, settings) = (self.host, self.level, self.settings);
         let at = [pos.x, pos.y, pos.z];
         let id = level.block(host, at)?.id(host)?;
-        if !settings.can_break(id) {
+        if !settings.can_break(id) || settings.blocks_to_avoid.contains(id) {
             return None;
         }
         let multiplier = settings.break_speed_multiplier(id);

@@ -411,6 +411,7 @@ pub const CLIENT_USAGES: &[&str] = &[
     "sextant set modified",
     "sextant set save",
     "sextant set reset",
+    "sextant set reset <setting:word>",
     "sextant setting",
     "sextant settings",
     "sextant reset",
