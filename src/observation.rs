@@ -985,23 +985,28 @@ impl<'a> WalkTerrain<'a> {
         // Beds and bottom slabs offer a stable top within the player's normal
         // step height. The raised body also needs space in the third block.
         let at = [position.x, position.y, position.z];
-        if !feet_clear
+        if matches!(feet, WalkContents::Solid | WalkContents::PassableFluid)
             && let Some(height) = level.block_floor_height(host, at)
             && matches!(height, 0.5 | 0.5625)
-            && level.block(host, at).is_some_and(|block| {
-                host.block_in_tag(block, "minecraft:beds") == Some(true)
-                    || host.block_in_tag(block, "minecraft:slabs") == Some(true)
-            })
+            && let Some(block) = level.block(host, at)
         {
-            return if head_clear
-                && position
-                    .offset(0, 2, 0)
-                    .is_some_and(|pos| contents(pos).is_some_and(|c| c != WalkContents::Solid))
-            {
-                Tile::LowStep
-            } else {
-                Tile::Blocked
-            };
+            let bottom_slab =
+                height == 0.5 && host.block_in_tag(block, "minecraft:slabs") == Some(true);
+            let bed = height == 0.5625 && host.block_in_tag(block, "minecraft:beds") == Some(true);
+            if bottom_slab && !occupied && !settings.allow_walk_on_bottom_slab {
+                return Tile::Blocked;
+            }
+            if bottom_slab || bed {
+                return if head_clear
+                    && position
+                        .offset(0, 2, 0)
+                        .is_some_and(|pos| contents(pos).is_some_and(|c| c != WalkContents::Solid))
+                {
+                    Tile::LowStep
+                } else {
+                    Tile::Blocked
+                };
+            }
         }
         if !feet_clear || !head_clear {
             if !settings.may_excavate() {

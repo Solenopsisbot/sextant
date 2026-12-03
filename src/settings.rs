@@ -341,6 +341,8 @@ pub struct NavigationSettings {
     pub allow_jump: bool,
     #[serde(rename = "assumeStep")]
     pub assume_step: bool,
+    #[serde(rename = "allowWalkOnBottomSlab")]
+    pub allow_walk_on_bottom_slab: bool,
     #[serde(rename = "allowParkour")]
     pub allow_parkour: bool,
     #[serde(rename = "allowParkourAscend")]
@@ -477,6 +479,7 @@ impl Default for NavigationSettings {
             sprint_jumping_diagonals: true,
             allow_jump: true,
             assume_step: false,
+            allow_walk_on_bottom_slab: true,
             allow_parkour: false,
             allow_parkour_ascend: true,
             allow_downward: true,
@@ -830,6 +833,7 @@ impl NavigationSettings {
             "sprintJumpingDiagonals" => Some(SettingValue::Bool(self.sprint_jumping_diagonals)),
             "allowJump" => Some(SettingValue::Bool(self.allow_jump)),
             "assumeStep" => Some(SettingValue::Bool(self.assume_step)),
+            "allowWalkOnBottomSlab" => Some(SettingValue::Bool(self.allow_walk_on_bottom_slab)),
             "allowParkour" => Some(SettingValue::Bool(self.allow_parkour)),
             "allowParkourAscend" => Some(SettingValue::Bool(self.allow_parkour_ascend)),
             "allowDownward" => Some(SettingValue::Bool(self.allow_downward)),
@@ -1076,6 +1080,9 @@ impl NavigationSettings {
             }
             ("allowJump", SettingValue::Bool(value)) => self.allow_jump = value,
             ("assumeStep", SettingValue::Bool(value)) => self.assume_step = value,
+            ("allowWalkOnBottomSlab", SettingValue::Bool(value)) => {
+                self.allow_walk_on_bottom_slab = value
+            }
             ("allowParkour", SettingValue::Bool(value)) => self.allow_parkour = value,
             ("allowParkourAscend", SettingValue::Bool(value)) => self.allow_parkour_ascend = value,
             ("allowDownward", SettingValue::Bool(value)) => self.allow_downward = value,
@@ -1284,6 +1291,7 @@ const SETTING_NAMES: &[&str] = &[
     "sprintJumpingDiagonals",
     "allowJump",
     "assumeStep",
+    "allowWalkOnBottomSlab",
     "allowParkour",
     "allowParkourAscend",
     "allowDownward",

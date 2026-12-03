@@ -3096,7 +3096,7 @@ fn planned_step(
             let mut relative = current;
             if standing_on_soil {
                 relative[1] = f64::from(current_block.y);
-            } else if terrain.tile(current_block) == Tile::LowStep {
+            } else if terrain.tile_at(current_block, true) == Tile::LowStep {
                 relative[1] -= level
                     .block_floor_height(host, [current_block.x, current_block.y, current_block.z])
                     .filter(|h| h.is_finite())
