@@ -1,11 +1,10 @@
 //! Resolve a counted mining job's possible drop items without rolling world loot.
 use std::collections::{BTreeSet, HashSet};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::Position;
 
-use mod_api::{Host, Identifier, ItemKey, LevelRef, PackType, PlayerRef, TagMembers};
+use mod_api::{Host, Identifier, ItemKey, PackType, PlayerRef, TagMembers};
 use serde_json::Value;
 
 /// Stay within pickup reach while the normal ten-tick block-drop delay runs.
@@ -34,30 +33,19 @@ impl PickupWindow {
 #[derive(Clone, Debug)]
 pub(crate) struct ItemGoal {
     pub(crate) total: u32,
-    drops: Option<(LevelRef, Arc<HashSet<ItemKey>>)>,
 }
 
 impl ItemGoal {
     pub(crate) fn new(total: u32) -> Self {
-        Self { total, drops: None }
+        Self { total }
     }
 
     pub(crate) fn reached(
-        &mut self,
+        &self,
         host: &dyn Host,
-        level: LevelRef,
         player: PlayerRef,
-        targets: &str,
+        items: &HashSet<ItemKey>,
     ) -> bool {
-        if self
-            .drops
-            .as_ref()
-            .is_none_or(|(cached, _)| *cached != level)
-        {
-            let first = targets.split('\0').next().unwrap_or(targets);
-            self.drops = Some((level, Arc::new(drop_items(host, first))));
-        }
-        let (_, items) = self.drops.as_ref().expect("drop items were resolved");
         player.with_inventory(host, |inventory| {
             inventory
                 .iter()
@@ -70,7 +58,7 @@ impl ItemGoal {
     }
 }
 
-fn drop_items(host: &dyn Host, block: &str) -> HashSet<ItemKey> {
+pub(crate) fn drop_items(host: &dyn Host, block: &str) -> HashSet<ItemKey> {
     let mut items = HashSet::new();
     let Ok(block) = Identifier::parse(block) else {
         return items;

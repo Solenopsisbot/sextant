@@ -22,6 +22,7 @@ mod landmarks;
 use observation::{BlockSearch, OreSight, SearchMode};
 use planner::jump_required;
 mod goal_display;
+mod ground_items;
 mod mine_quantity;
 mod mining;
 pub mod navigation;
@@ -1720,10 +1721,9 @@ fn resolve_find_task(
             last_mined,
         }) = task.as_mut()
         {
-            if quantity
-                .as_mut()
-                .is_some_and(|goal| goal.reached(host, level, actor, &search.block))
-            {
+            if quantity.as_mut().is_some_and(|goal| {
+                goal.reached(host, actor, search.ground.primary(host, &search.block))
+            }) {
                 *task = None;
                 ACTIVE_GOAL.set(None);
                 ACTIVE_PATHING.set(false);
@@ -1821,7 +1821,7 @@ fn resolve_find_task(
             _ => false,
         };
         let surveying = matches!(task.as_ref(), Some(ActiveTask::Mine { search, .. })
-            if search.target.is_none() && search.strip.is_some());
+            if (search.target.is_none() && search.strip.is_some()) || search.ground.pursuing() || live_settings().mine_scan_dropped_items);
         if loaded_destination {
             ACTIVE_GOAL.set(None);
             stop_navigation_for_scope(scope);
@@ -1838,17 +1838,20 @@ fn resolve_find_task(
     let Some(task) = task_state.as_mut() else {
         return;
     };
+    if task.block_search().is_some_and(|search| {
+        search
+            .last_scan
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(250))
+    }) {
+        return;
+    }
     let settings = navigation_settings();
     let mining = matches!(task, ActiveTask::Mine { .. });
     let goal = match task {
         ActiveTask::Find(search) | ActiveTask::Mine { search, .. } => {
-            if search
-                .last_scan
-                .is_some_and(|last| last.elapsed() < Duration::from_millis(250))
-            {
-                return;
-            }
             search.last_scan = Some(Instant::now());
+            let following_block = search.target.is_some() && ACTIVE_GOAL.get().is_some();
+            let mut strip_y = None;
             if search.target.is_none() {
                 let mut blacklist = blacklists()
                     .lock()
@@ -1856,7 +1859,6 @@ fn resolve_find_task(
                     .get(&scope)
                     .cloned()
                     .unwrap_or_default();
-                let mut strip_y = None;
                 let mode = if mining {
                     blacklist.extend(
                         search
@@ -1894,16 +1896,6 @@ fn resolve_find_task(
                 };
                 search.target =
                     search.nearest(host, level, current_block, FIND_RADIUS, &blacklist, mode);
-                if mining
-                    && search.target.is_none()
-                    && let Some(strip) = &mut search.strip
-                {
-                    let goal = strip_y.map(|y| strip.goal(current_block, y));
-                    if ACTIVE_GOAL.replace(goal) != goal {
-                        stop_navigation_for_scope(scope);
-                    }
-                    return;
-                }
                 if !mining
                     && search.target.is_none()
                     && !blacklist.contains(observation::block_key(&search.block))
@@ -1913,6 +1905,43 @@ fn resolve_find_task(
                             .into_iter()
                             .map(|(pos, _)| pos)
                             .find(|pos| !search.excludes(*pos));
+                }
+            }
+            if mining {
+                let was_pursuing = search.ground.pursuing();
+                let destination = if settings.mine_scan_dropped_items {
+                    search.ground.nearest(
+                        &side,
+                        level,
+                        actor,
+                        current_block,
+                        &search.block,
+                        search.target,
+                    )
+                } else {
+                    search.ground.cancel();
+                    None
+                };
+                if let Some(pos) = destination {
+                    search.target = None;
+                    ACTIVE_GOAL.set(Some(pos.into()));
+                    return;
+                }
+                if was_pursuing {
+                    ACTIVE_GOAL.set(None);
+                    stop_navigation_for_scope(scope);
+                }
+                if following_block {
+                    return;
+                }
+                if search.target.is_none()
+                    && let Some(strip) = &mut search.strip
+                {
+                    let goal = strip_y.map(|y| strip.goal(current_block, y));
+                    if ACTIVE_GOAL.replace(goal) != goal {
+                        stop_navigation_for_scope(scope);
+                    }
+                    return;
                 }
             }
             let Some(found) = search.target else {
@@ -2859,10 +2888,11 @@ fn planned_step(
     if unreachable
         && let Some(ActiveTask::Mine { search, .. }) = active_task().borrow_mut().as_mut()
         && search.target.is_none()
-        && search
-            .strip
-            .as_mut()
-            .is_some_and(|strip| strip.turn_from(target))
+        && (search.ground.refuse(target)
+            || search
+                .strip
+                .as_mut()
+                .is_some_and(|strip| strip.turn_from(target)))
     {
         ACTIVE_GOAL.set(None);
         engine.stop();

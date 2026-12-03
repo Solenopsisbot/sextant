@@ -100,6 +100,7 @@ pub(crate) struct BlockSearch {
     rejected: Arc<HashSet<Position>>,
     discovered: Arc<HashMap<Position, Discovery>>,
     failed_stances: Arc<Vec<Position>>,
+    pub(crate) ground: crate::ground_items::GroundItems,
     pub(crate) strip: Option<crate::mining::StripMine>,
     level: Option<LevelRef>,
 }
@@ -123,6 +124,7 @@ impl BlockSearch {
             self.rejected = Default::default();
             self.discovered = Default::default();
             self.strip = None;
+            self.ground = Default::default();
             return true;
         }
         false
