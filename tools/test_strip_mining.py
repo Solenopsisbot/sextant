@@ -24,6 +24,7 @@ def check_strip(ctl, command, send, wait):
     wait(lambda: ctl("state")["player"]["block_pos"] == [x, y+1, z]
          and cell(3, 0, 1) == cell(15, -1, 1) == "diamond_block", "load sealed galleries")
     initial = count()
+    send("set exploreForBlocks false")
     send("set legitMine true")
     send(f"set legitMineYLevel {y}")
     send(f"mine {initial+2} diamond_block")

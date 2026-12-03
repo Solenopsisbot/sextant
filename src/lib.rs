@@ -1820,8 +1820,15 @@ fn resolve_find_task(
             }
             _ => false,
         };
-        let surveying = matches!(task.as_ref(), Some(ActiveTask::Mine { search, .. })
-            if (search.target.is_none() && search.strip.is_some()) || search.ground.pursuing() || live_settings().mine_scan_dropped_items);
+        let surveying = match task.as_ref() {
+            Some(ActiveTask::Find(search)) => search.target.is_none() && search.roaming.is_some(),
+            Some(ActiveTask::Mine { search, .. }) => {
+                search.target.is_none() && (search.strip.is_some() || search.roaming.is_some())
+                    || search.ground.pursuing()
+                    || live_settings().mine_scan_dropped_items
+            }
+            _ => false,
+        };
         if loaded_destination {
             ACTIVE_GOAL.set(None);
             stop_navigation_for_scope(scope);
@@ -1852,6 +1859,7 @@ fn resolve_find_task(
             search.last_scan = Some(Instant::now());
             let following_block = search.target.is_some() && ACTIVE_GOAL.get().is_some();
             let mut strip_y = None;
+            let mut eligible = true;
             if search.target.is_none() {
                 let mut blacklist = blacklists()
                     .lock()
@@ -1870,13 +1878,13 @@ fn resolve_find_task(
                     let Some(bounds) = level.height(host) else {
                         return;
                     };
-                    if search.strip.is_some()
-                        && bounds.1 >= 2
+                    let heights = observation::mining_heights(bounds, &settings);
+                    eligible = !heights.is_empty()
                         && search
                             .block
                             .split('\0')
-                            .any(|id| !blacklist.contains(observation::block_key(id)))
-                    {
+                            .any(|id| !blacklist.contains(observation::block_key(id)));
+                    if search.strip.is_some() && bounds.1 >= 2 && eligible {
                         strip_y = Some(
                             settings
                                 .legit_mine_y_level
@@ -1889,9 +1897,10 @@ fn resolve_find_task(
                             diagonals: settings.legit_mine_include_diagonals,
                         }),
                         air_distance: observation::mining_air_distance(&settings),
-                        heights: observation::mining_heights(bounds, &settings),
+                        heights,
                     }
                 } else {
+                    eligible = !blacklist.contains(observation::block_key(&search.block));
                     SearchMode::Find
                 };
                 search.target =
@@ -1945,6 +1954,24 @@ fn resolve_find_task(
                 }
             }
             let Some(found) = search.target else {
+                let goal = if eligible && settings.explore_for_blocks {
+                    let roam = search.roaming.get_or_insert_with(|| {
+                        Arc::new(exploration::Explorer::for_blocks(current_block))
+                    });
+                    Arc::make_mut(roam).next_block_search(level, current_block, &settings)
+                } else {
+                    search.roaming = None;
+                    // An explicit blacklist or an impossible mining band can be
+                    // changed during the job. Leave those searches parked.
+                    if eligible {
+                        *task_state = None;
+                        ACTIVE_PATHING.set(false);
+                    }
+                    None
+                };
+                if ACTIVE_GOAL.replace(goal) != goal {
+                    stop_navigation_for_scope(scope);
+                }
                 return;
             };
             if !mining && block_id_at(host, level, found).is_none() {
@@ -2301,7 +2328,8 @@ fn finish_navigation_task() {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
     match task.as_mut() {
-        Some(ActiveTask::Find(_) | ActiveTask::Surface { .. } | ActiveTask::Build { .. }) => {
+        Some(ActiveTask::Find(search)) if search.target.is_some() => *task = None,
+        Some(ActiveTask::Surface { .. } | ActiveTask::Build { .. }) => {
             *task = None;
         }
         Some(ActiveTask::Tunnel { target, .. }) => *target = None,
@@ -2894,6 +2922,21 @@ fn planned_step(
                 .as_mut()
                 .is_some_and(|strip| strip.turn_from(target)))
     {
+        ACTIVE_GOAL.set(None);
+        engine.stop();
+    }
+    if unreachable
+        && matches!(
+            target,
+            Goal::Toward(Coordinates::Column { .. } | Coordinates::PreferredColumn { .. })
+        )
+        && let Some(search) = active_task()
+            .borrow_mut()
+            .as_mut()
+            .and_then(ActiveTask::block_search)
+        && let Some(roam) = &mut search.roaming
+    {
+        Arc::make_mut(roam).refuse_target();
         ACTIVE_GOAL.set(None);
         engine.stop();
     }

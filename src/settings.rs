@@ -378,6 +378,8 @@ pub struct NavigationSettings {
     pub legit_mine: bool,
     #[serde(rename = "mineScanDroppedItems")]
     pub mine_scan_dropped_items: bool,
+    #[serde(rename = "exploreForBlocks")]
+    pub explore_for_blocks: bool,
     #[serde(rename = "legitMineYLevel")]
     pub legit_mine_y_level: i32,
     #[serde(rename = "legitMineIncludeDiagonals")]
@@ -489,6 +491,7 @@ impl Default for NavigationSettings {
             allow_only_exposed_ores_distance: 1,
             legit_mine: false,
             mine_scan_dropped_items: true,
+            explore_for_blocks: true,
             legit_mine_y_level: -59,
             legit_mine_include_diagonals: false,
             max_fall_height: 3,
@@ -848,6 +851,7 @@ impl NavigationSettings {
             )),
             "legitMine" => Some(SettingValue::Bool(self.legit_mine)),
             "mineScanDroppedItems" => Some(SettingValue::Bool(self.mine_scan_dropped_items)),
+            "exploreForBlocks" => Some(SettingValue::Bool(self.explore_for_blocks)),
             "legitMineYLevel" => Some(SettingValue::Number(self.legit_mine_y_level.into())),
             "legitMineIncludeDiagonals" => {
                 Some(SettingValue::Bool(self.legit_mine_include_diagonals))
@@ -1089,6 +1093,7 @@ impl NavigationSettings {
                 self.allow_only_exposed_ores = value
             }
             ("legitMine", SettingValue::Bool(value)) => self.legit_mine = value,
+            ("exploreForBlocks", SettingValue::Bool(value)) => self.explore_for_blocks = value,
             ("mineScanDroppedItems", SettingValue::Bool(value)) => {
                 self.mine_scan_dropped_items = value
             }
@@ -1284,6 +1289,7 @@ const SETTING_NAMES: &[&str] = &[
     "allowOnlyExposedOresDistance",
     "legitMine",
     "mineScanDroppedItems",
+    "exploreForBlocks",
     "legitMineYLevel",
     "legitMineIncludeDiagonals",
     "minYLevelWhileMining",

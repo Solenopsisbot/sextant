@@ -162,6 +162,48 @@ impl Explorer {
         }
     }
 
+    /// Give each block job a starting direction. The frontier then expands to
+    /// unsearched columns around that origin, trying another route when refused.
+    pub(super) fn for_blocks(pos: Position) -> Self {
+        use rand::seq::SliceRandom;
+
+        let &[dx, dz] = [
+            [0, 1],
+            [1, 1],
+            [1, 0],
+            [1, -1],
+            [0, -1],
+            [-1, -1],
+            [-1, 0],
+            [-1, 1],
+        ]
+        .choose(&mut rand::thread_rng())
+        .unwrap();
+        Self::new(Some([
+            pos.x.saturating_add(dx * 32),
+            pos.z.saturating_add(dz * 32),
+        ]))
+    }
+
+    pub(super) fn next_block_search(
+        &mut self,
+        level: LevelRef,
+        pos: Position,
+        settings: &NavigationSettings,
+    ) -> Option<Goal> {
+        let actor = [pos.x >> 4, pos.z >> 4];
+        // A loaded or disk-cached column can still be outside the block scanner.
+        // Remember the columns this particular job has actually searched.
+        let result = self.update(level, pos, None, settings, &mut |c| c == actor);
+        if !self.visited.contains(actor) {
+            Arc::make_mut(&mut self.visited).insert(actor);
+        }
+        match result {
+            Directive::Walk(goal) => Some(goal),
+            Directive::Wait | Directive::Finished => None,
+        }
+    }
+
     pub(super) fn reset_targets(&mut self) {
         self.search = Search::default();
         self.target = None;
