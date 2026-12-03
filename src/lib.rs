@@ -5,7 +5,9 @@
 
 pub mod blueprint;
 mod bridge;
+mod build_queue;
 mod building;
+use build_queue::BuildQueue;
 mod clipboard;
 use building::{CellAction, Edit, Supply};
 pub mod commands;
@@ -138,9 +140,8 @@ enum ActiveTask {
         target: Option<Position>,
     },
     Build {
-        placements: Arc<[BuildPlacement]>,
+        queue: BuildQueue,
         replacement: Option<replacement::Replacement>,
-        index: usize,
     },
     Surface {
         target: Option<Position>,
@@ -939,9 +940,9 @@ fn tick_client_player_inner(client: &mut dyn ClientHost, event: &mut mod_api::Pl
                     Supply::Client(event.player),
                     replacement.as_ref(),
                 ) {
-                    CellAction::Skip => {
+                    action @ (CellAction::Skip | CellAction::Denied) => {
                         ACTIVE_GOAL.set(None);
-                        advance_build_task();
+                        advance_build_task(action == CellAction::Denied);
                     }
                     CellAction::Edit { from, .. } if from != block_position(current) => {
                         ACTIVE_GOAL.set(Some(from.into()))
@@ -1525,6 +1526,11 @@ fn tick_server_player_inner(
                 filter.as_ref(),
             ) {
                 CellAction::Skip => true,
+                CellAction::Denied => {
+                    ACTIVE_GOAL.set(None);
+                    advance_build_task(true);
+                    false
+                }
                 CellAction::Edit { from, .. } if from != block_position(current) => {
                     ACTIVE_GOAL.set(Some(from.into()));
                     false
@@ -1544,7 +1550,11 @@ fn tick_server_player_inner(
                     previous_dig,
                     excavation,
                 ) {
-                    BreakResult::Denied => true,
+                    BreakResult::Denied => {
+                        ACTIVE_GOAL.set(None);
+                        advance_build_task(true);
+                        false
+                    }
                     BreakResult::Waiting => false,
                     BreakResult::Broken => {
                         remember_replacement_dig(placement.position);
@@ -1572,7 +1582,7 @@ fn tick_server_player_inner(
             if mine.is_some() {
                 finish_block_task();
             } else if build.is_some() {
-                advance_build_task();
+                advance_build_task(false);
             } else {
                 finish_navigation_task();
             }
@@ -1738,10 +1748,8 @@ fn resolve_find_task(
             Some(ActiveTask::Find(search)) => search
                 .target
                 .is_some_and(|p| goal == Goal::from(p) && block_id_at(host, level, p).is_some()),
-            Some(ActiveTask::Build {
-                placements, index, ..
-            }) => {
-                placements.get(*index).is_some_and(|cell| {
+            Some(ActiveTask::Build { queue, .. }) => {
+                queue.current().is_some_and(|cell| {
                     let pos = cell.position;
                     // A build stance is always outside the cell. An exact goal here
                     // was used to approach an unloaded chunk. Recheck before the
@@ -1975,23 +1983,15 @@ fn resolve_find_task(
             }
             current_block
         }
-        ActiveTask::Build {
-            placements,
-            index,
-            replacement,
-        } => {
+        ActiveTask::Build { queue, replacement } => {
             // Skip a bounded run of satisfied cells so large air volumes cost
             // neither a tick per cell nor an unbounded full-volume scan.
-            let start = *index;
-            loop {
-                let Some(placement) = placements.get(*index) else {
+            for _ in 0..64 {
+                let Some(placement) = queue.current() else {
                     *task_state = None;
                     ACTIVE_PATHING.set(false);
                     return;
                 };
-                if *index - start == 64 {
-                    return;
-                }
                 let supply = if scope.is_some() {
                     Supply::Server(actor)
                 } else {
@@ -2006,12 +2006,31 @@ fn resolve_find_task(
                     replacement.as_ref(),
                 );
                 match action {
-                    CellAction::Skip => *index += 1,
-                    CellAction::Unloaded => break placement.position,
-                    CellAction::Wait => return,
-                    CellAction::Edit { from, .. } => break from,
+                    CellAction::Skip => {
+                        if let Some(filter) = replacement {
+                            filter.finish(placement.position);
+                        }
+                        queue.advance(false, settings.skip_failed_layers);
+                    }
+                    CellAction::Denied if !queue.layered() => queue.advance(false, false),
+                    CellAction::Wait | CellAction::Denied => {
+                        if queue.layered() {
+                            queue.advance(true, settings.skip_failed_layers);
+                        }
+                        return;
+                    }
+                    CellAction::Unloaded => {
+                        ACTIVE_GOAL.set(Some(placement.position.into()));
+                        return;
+                    }
+                    CellAction::Edit { from, .. } => {
+                        queue.target_edit();
+                        ACTIVE_GOAL.set(Some(from.into()));
+                        return;
+                    }
                 }
             }
+            return;
         }
         ActiveTask::Surface { target } => {
             if target.is_none() {
@@ -2246,15 +2265,10 @@ fn tick_client_planting(
 fn active_build_target() -> Option<(BuildPlacement, Option<replacement::Replacement>)> {
     let slot = active_task();
     let task = slot.borrow();
-    let ActiveTask::Build {
-        placements,
-        index,
-        replacement,
-    } = task.as_ref()?
-    else {
+    let ActiveTask::Build { queue, replacement } = task.as_ref()? else {
         return None;
     };
-    Some((placements.get(*index)?.clone(), replacement.clone()))
+    Some((queue.current()?.clone(), replacement.clone()))
 }
 
 fn remember_replacement_dig(position: Position) {
@@ -2263,7 +2277,7 @@ fn remember_replacement_dig(position: Position) {
         ..
     }) = active_task().borrow_mut().as_mut()
     {
-        filter.digging = Some(position);
+        filter.remember_dig(position);
     }
 }
 
@@ -2329,17 +2343,20 @@ fn place_build_block(
     true
 }
 
-fn advance_build_task() {
+fn advance_build_task(denied: bool) {
     let task_slot = active_task();
     let mut task = task_slot.borrow_mut();
-    let Some(ActiveTask::Build {
-        placements, index, ..
-    }) = task.as_mut()
-    else {
+    let Some(ActiveTask::Build { queue, replacement }) = task.as_mut() else {
         return;
     };
-    *index = index.saturating_add(1);
-    if *index >= placements.len() {
+    if !denied && let (Some(filter), Some(cell)) = (replacement, queue.current()) {
+        filter.finish(cell.position);
+    }
+    queue.advance(
+        denied && queue.layered(),
+        live_settings().skip_failed_layers,
+    );
+    if queue.current().is_none() {
         *task = None;
         ACTIVE_PATHING.set(false);
     }
@@ -2602,6 +2619,14 @@ fn planned_step(
         |next| terrain.tile(next),
         |from| terrain.shaft(from),
     );
+    if unreachable
+        && let Some(ActiveTask::Build { queue, .. }) = active_task().borrow_mut().as_mut()
+        && queue.layered()
+    {
+        queue.advance(true, settings.skip_failed_layers);
+        ACTIVE_GOAL.set(None);
+        engine.stop();
+    }
     if unreachable && let Some(ActiveTask::Explore(job)) = active_task().borrow_mut().as_mut() {
         job.refuse_target();
         ACTIVE_GOAL.set(None);
@@ -3321,6 +3346,7 @@ fn queue_blueprint(
     include: impl Fn(Position, Position) -> bool,
 ) -> Result<(), String> {
     let transform = transform::Transform::from_settings(settings);
+    let mut edge = None;
     let actions = blueprint.oriented_actions(
         origin,
         [
@@ -3329,7 +3355,16 @@ fn queue_blueprint(
             settings.schematic_orientation_z,
         ],
         transform,
-        include,
+        |local, world| {
+            if settings.build_in_layers {
+                edge = Some(build_queue::extend_edge(
+                    edge,
+                    world.y,
+                    settings.layer_order,
+                ));
+            }
+            include(local, world)
+        },
     )?;
     let mut palette = HashMap::new();
     let mut placements = Vec::with_capacity(actions.len());
@@ -3353,9 +3388,8 @@ fn queue_blueprint(
     // A successful build supersedes the preceding job even if its mask is empty.
     begin_task_for_scope(
         ActiveTask::Build {
-            placements: placements.into(),
+            queue: BuildQueue::new(placements, edge, settings),
             replacement: None,
-            index: 0,
         },
         scope,
     );
@@ -3753,6 +3787,13 @@ fn start_selection_cells(
     block: &str,
     replacement: Option<replacement::Replacement>,
 ) {
+    let settings = navigation_settings();
+    let edge = if settings.layer_order {
+        cells.last()
+    } else {
+        cells.first()
+    }
+    .map(|p| p.y);
     let placements = cells
         .into_iter()
         .map(|position| BuildPlacement {
@@ -3762,9 +3803,8 @@ fn start_selection_cells(
         .collect();
     begin_task_for_scope(
         ActiveTask::Build {
-            placements,
+            queue: BuildQueue::new(placements, edge, &settings),
             replacement,
-            index: 0,
         },
         scope,
     );

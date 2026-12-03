@@ -453,7 +453,7 @@ impl Blueprint {
         origin: Position,
         high: [bool; 3],
         transform: crate::transform::Transform,
-        include: impl Fn(Position, Position) -> bool,
+        mut include: impl FnMut(Position, Position) -> bool,
     ) -> Result<Vec<BuildAction<'_>>, String> {
         let base = self.oriented_origin(origin, high);
         let bounds = transform.active().then(|| {

@@ -12,6 +12,7 @@ use mod_api::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CellAction {
     Skip,
+    Denied,
     Edit { from: Position, edit: Edit },
     Unloaded,
     Wait,
@@ -191,20 +192,19 @@ pub(super) fn cell_action(
         return CellAction::Skip;
     }
     if to_air || (substitutions.is_empty() && observation::is_air_id(wanted)) {
-        if empty
-            || !settings.can_break(existing)
-            || (!to_air && settings.build_ignore_blocks.contains(existing))
-        {
+        if empty || (!to_air && settings.build_ignore_blocks.contains(existing)) {
             return CellAction::Skip;
+        }
+        if !settings.can_break(existing) {
+            return CellAction::Denied;
         }
         return reachable(Edit::Break).unwrap_or(CellAction::Wait);
     }
-    if !settings.allow_place || (!empty && !settings.can_break(existing)) {
-        return CellAction::Skip;
-    }
-
     let replaceable = empty || host.block_states().replaceable(actual) == Some(true);
     let prepare = |state| {
+        if !settings.allow_place || (!empty && !settings.can_break(existing)) {
+            return Some(CellAction::Denied);
+        }
         if !supply.available(host, state, settings) {
             return None;
         }
@@ -216,7 +216,7 @@ pub(super) fn cell_action(
     };
     if substitutions.is_empty() {
         let Some(state) = BlockStatesHost::block_state_id(host, &placement.block) else {
-            return CellAction::Skip;
+            return CellAction::Denied;
         };
         if matches_state(host, actual, state, settings) {
             return CellAction::Skip;

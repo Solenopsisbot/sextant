@@ -34,10 +34,22 @@ impl Source {
 #[derive(Clone, Debug)]
 pub(super) struct Replacement {
     sources: Arc<[Source]>,
-    pub(super) digging: Option<Position>,
+    digging: Arc<std::collections::HashSet<Position>>,
 }
 
 impl Replacement {
+    pub(super) fn remember_dig(&mut self, pos: Position) {
+        if !self.digging.contains(&pos) {
+            Arc::make_mut(&mut self.digging).insert(pos);
+        }
+    }
+
+    pub(super) fn finish(&mut self, pos: Position) {
+        if self.digging.contains(&pos) {
+            Arc::make_mut(&mut self.digging).remove(&pos);
+        }
+    }
+
     pub(super) fn accepts(
         &self,
         host: &dyn Host,
@@ -47,7 +59,7 @@ impl Replacement {
     ) -> bool {
         // Breaking and placing span ticks. Recognize the air left by this edit,
         // while checking a new occupant against the original source selectors.
-        (empty && self.digging == Some(pos))
+        (empty && self.digging.contains(&pos))
             || self.sources.iter().any(|s| {
                 s.block == actual.block()
                     && (s.constraints.is_empty()
@@ -91,7 +103,7 @@ pub(super) fn start(host: &dyn Host, scope: Option<u128>, args: &[String]) -> Re
         destination,
         Some(Replacement {
             sources,
-            digging: None,
+            digging: Arc::default(),
         }),
     );
     Ok(())

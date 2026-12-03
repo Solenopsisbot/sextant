@@ -213,6 +213,16 @@ pub struct NavigationSettings {
     pub schematic_orientation_y: bool,
     #[serde(rename = "schematicOrientationZ")]
     pub schematic_orientation_z: bool,
+    #[serde(rename = "buildInLayers")]
+    pub build_in_layers: bool,
+    #[serde(rename = "layerOrder")]
+    pub layer_order: bool,
+    #[serde(rename = "layerHeight")]
+    pub layer_height: u32,
+    #[serde(rename = "startAtLayer")]
+    pub start_at_layer: u32,
+    #[serde(rename = "skipFailedLayers")]
+    pub skip_failed_layers: bool,
     #[serde(rename = "buildOnlySelection")]
     pub build_only_selection: bool,
     #[serde(rename = "mapArtMode")]
@@ -337,6 +347,11 @@ impl Default for NavigationSettings {
             schematic_orientation_x: false,
             schematic_orientation_y: false,
             schematic_orientation_z: false,
+            build_in_layers: false,
+            layer_order: false,
+            layer_height: 1,
+            start_at_layer: 0,
+            skip_failed_layers: false,
             build_only_selection: false,
             map_art_mode: false,
             build_ignore_existing: false,
@@ -497,6 +512,8 @@ impl NavigationSettings {
             || !self.avoid_breaking_multiplier.is_finite()
             || self.avoid_breaking_multiplier < 0.0
             || self.explore_chunk_set_minimum_size == 0
+            || !(1..=i32::MAX as u32).contains(&self.layer_height)
+            || self.start_at_layer > i32::MAX as u32
             || self.max_search_nodes == 0
             || !self.follow_offset_distance.is_finite()
             || self.follow_offset_distance < 0.0
@@ -555,6 +572,11 @@ impl NavigationSettings {
             "schematicOrientationX" => Some(SettingValue::Bool(self.schematic_orientation_x)),
             "schematicOrientationY" => Some(SettingValue::Bool(self.schematic_orientation_y)),
             "schematicOrientationZ" => Some(SettingValue::Bool(self.schematic_orientation_z)),
+            "buildInLayers" => Some(SettingValue::Bool(self.build_in_layers)),
+            "layerOrder" => Some(SettingValue::Bool(self.layer_order)),
+            "layerHeight" => Some(SettingValue::Number(self.layer_height as f64)),
+            "startAtLayer" => Some(SettingValue::Number(self.start_at_layer as f64)),
+            "skipFailedLayers" => Some(SettingValue::Bool(self.skip_failed_layers)),
             "buildOnlySelection" => Some(SettingValue::Bool(self.build_only_selection)),
             "mapArtMode" => Some(SettingValue::Bool(self.map_art_mode)),
             "buildIgnoreDirection" => Some(SettingValue::Bool(self.build_ignore_direction)),
@@ -672,6 +694,19 @@ impl NavigationSettings {
             ("schematicOrientationZ", SettingValue::Bool(value)) => {
                 self.schematic_orientation_z = value
             }
+            ("buildInLayers", SettingValue::Bool(value)) => self.build_in_layers = value,
+            ("layerOrder", SettingValue::Bool(value)) => self.layer_order = value,
+            ("layerHeight", SettingValue::Number(value))
+                if (1.0..=i32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.layer_height = value as u32
+            }
+            ("startAtLayer", SettingValue::Number(value))
+                if (0.0..=i32::MAX as f64).contains(&value) && value.fract() == 0.0 =>
+            {
+                self.start_at_layer = value as u32
+            }
+            ("skipFailedLayers", SettingValue::Bool(value)) => self.skip_failed_layers = value,
             ("buildOnlySelection", SettingValue::Bool(value)) => self.build_only_selection = value,
             ("mapArtMode", SettingValue::Bool(value)) => self.map_art_mode = value,
             ("buildIgnoreDirection", SettingValue::Bool(value)) => {
@@ -830,6 +865,11 @@ const SETTING_NAMES: &[&str] = &[
     "schematicOrientationX",
     "schematicOrientationY",
     "schematicOrientationZ",
+    "buildInLayers",
+    "layerOrder",
+    "layerHeight",
+    "startAtLayer",
+    "skipFailedLayers",
     "buildOnlySelection",
     "mapArtMode",
     "buildIgnoreExisting",
